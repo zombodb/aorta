@@ -1,0 +1,183 @@
+/// What functions put into lists, and as what they read what is in them.
+///
+/// A list has a home: a field `Query.rtable`, a result `pull_var_clause()`, parameter 0 of a function `list_length(0)`, or a
+/// variable `12:rtable` of function 12. Lists go from home to home, and each says something about the others.
+namespace lists
+
+pub struct Evidence {
+    /// For each home, the types that somebody names, and whether that was a reader.
+    pub said: Map<str, Vec<(Type, bool)>> = Map.new()
+    /// Homes between which a list goes.
+    pub next: Map<str, Set<str>> = Map.new()
+}
+priv fn Evidence.link(mut e: Evidence, a: str, b: str) {
+    if a == b || a.is_empty() || b.is_empty() { return }
+    for (x, y) in [(a.clone(), b.clone()), (b.clone(), a.clone())] { let all = e.next.remove(x) ?? Set.new(); all.insert(y.clone()); e.next.insert(x.clone(), all) }
+}
+priv fn Evidence.say(mut e: Evidence, home: str, t: Option<Type>, reads: bool) {
+    let .Some(t) = t else { return }
+    if home.is_empty() || t.name == "void" { return }
+    let all = e.said.remove(home) ?? []
+    all.push((t.clone(), reads))
+    e.said.insert(home.clone(), all)
+}
+
+/// One function while it is read. `cells`: the list that each `ListCell` is in now.
+priv struct Reader { id: str, vars: Map<str, Type>, cells: Map<str, str> = Map.new() }
+
+const NUMBERS: [(str, str); 3] = [("_int", "int"), ("_oid", "Oid"), ("_xid", "xid")]
+/// `int` for `lappend_int`. A list of numbers is another kind of list.
+priv fn number_of(function: str) -> Option<Type> { for (end, t) in NUMBERS { if function.ends_with(end) { return .Some(Type { name: t.clone(), stars: 0 }) } }; .None }
+priv fn stem(function: str) -> str { for (end, _) in NUMBERS { if function.ends_with(end) { return function[0..function.len() - end.len()].clone() } }; function.clone() }
+
+/// They give back the list that they get, or a part of it.
+priv const SAME: str = " copyObject list_copy list_copy_deep list_copy_head list_copy_tail list_copy_move list_concat list_concat_copy list_concat_unique list_concat_unique_ptr list_truncate list_delete list_delete_ptr list_delete_first list_delete_first_n list_delete_last list_delete_cell list_delete_nth_cell list_union list_union_ptr list_difference list_difference_ptr list_intersection list_append_unique list_append_unique_ptr lappend lcons "
+/// Their first argument is the type of what they return.
+priv const MADE: str = " makeNode castNode palloc_object palloc0_object lfirst_node linitial_node lsecond_node lthird_node llast_node list_nth_node "
+priv const FIRST: str = " linitial lsecond lthird lfourth llast list_nth "
+
+/// The type and the home of an expression, as far as they are known.
+priv fn Source.known(s: Source, r: Reader, t: [Token], p: Part) -> (Option<Type>, str) {
+    let p = p
+    while p.from < p.to && t[p.from].text == "(" && past(t, p.from, p.to) == p.to { p = Part { from: p.from + 1, to: p.to - 1 } }
+    if p.from >= p.to { return (.None, "") }
+    let nothing: (Option<Type>, str) = (.None, "")
+    if t[p.from].text == "(" {
+        // A cast, if a type is all that is in the brackets.
+        let end = past(t, p.from, p.to)
+        if cast_in(t, p.from, end) is .Some(c) && (t[end].is_name() || t[end].text == "(" || t[end].text == "&") { return (.Some(s.real(c)), s.known(r, t, Part { from: end, to: p.to }).1) }
+    }
+    let last = t[p.to - 1].text.clone()
+    if p.to - p.from == 1 {
+        let v = r.vars.lookup(last) ?? return nothing
+        return (.Some(s.real(v)), if is_list(v) { "${r.id}:$last" } else { "" })
+    }
+    if t[p.from].is_name() && t[p.from + 1].text == "(" && past(t, p.from + 1, p.to) == p.to {
+        let f = t[p.from].text
+        let a = arguments(t, p.from + 1, p.to)
+        if a.is_empty() { a.push(Part { from: p.to, to: p.to }) }
+        if MADE.contains(" $f ") && a[0].from < p.to { return (.Some(s.real(Type { name: t[a[0].from].text.clone(), stars: 1 })), "") }
+        if SAME.contains(" ${stem(f)} ") { return s.known(r, t, if f.starts_with("lcons") { a[a.len() - 1] } else { a[0] }) }
+        let given = s.results.lookup(f) ?? return nothing
+        return (.Some(s.real(given)), if is_list(given) { "$f()" } else { "" })
+    }
+    if p.to - p.from >= 3 && t[p.to - 1].is_name() && (t[p.to - 2].text == "->" || t[p.to - 2].text == ".") {
+        let .Some(of) = s.known(r, t, Part { from: p.from, to: p.to - 2 }).0 else { return nothing }
+        let (owner, typ) = s.field(of, last) ?? return nothing
+        return (.Some(s.real(typ)), if is_list(typ) { "$owner.$last" } else { "" })
+    }
+    nothing
+}
+/// `(const Plan *)`
+priv fn cast_in(t: [Token], from: u64, end: u64) -> Option<Type> {
+    let i = from + 1
+    while t[i].text == "const" || t[i].text == "struct" { i += 1 }
+    if !t[i].is_name() { return .None }
+    let c = Type { name: t[i].text.clone(), stars: 0 }
+    i += 1
+    while t[i].text == "*" { c.stars += 1; i += 1 }
+    if i + 1 == end { .Some(c) } else { .None }
+}
+/// A pointer says what is in a list. `Datum` or `bool` do not.
+priv fn pointer(t: Option<Type>) -> Option<Type> { if t is .Some(x) && x.stars > 0 { .Some(x.clone()) } else { .None } }
+
+/// What the source around `t[at]`, which is an element of a list, takes it for: a cast, `strVal`,
+/// the first parameter of a function, or the variable that it goes into.
+priv fn Source.taken_as(s: Source, r: Reader, t: [Token], at: u64) -> Option<Type> {
+    if at < 2 { return .None }
+    let before = t[at - 1].text
+    if before == ")" {
+        let open = at - 1
+        while open > 0 && t[open].text != "(" { open -= 1 }
+        return pointer(match cast_in(t, open, at) { .Some(c) => .Some(s.real(c)), .None => .None })
+    }
+    if before == "(" && t[at - 2].text == "strVal" { return .Some(Type { name: "String", stars: 1 }) }
+    if before == "(" && t[at - 2].text == "intVal" { return .Some(Type { name: "Integer", stars: 1 }) }
+    if before == "(" && t[at - 2].text == "copyObject" { return s.taken_as(r, t, at - 2) }
+    // `Node *` there says nothing: any node is given to such a function with a cast.
+    if before == "(" && s.params.lookup(t[at - 2].text) is .Some(p) { return if p.is_empty() || p[0].typ.name == "Node" { .None } else { pointer(.Some(s.real(p[0].typ))) } }
+    if before == "=" && t[at - 2].is_name() && !(at > 2 && (t[at - 3].text == "->" || t[at - 3].text == ".")) { return pointer(match r.vars.lookup(t[at - 2].text) { .Some(v) => .Some(s.real(v)), .None => .None }) }
+    .None
+}
+/// Where the left side of the `=` at `at` begins.
+priv fn left_side(t: [Token], at: u64) -> u64 {
+    let i = at
+    while i > 0 && (t[i - 1].is_name() || t[i - 1].text == "->" || t[i - 1].text == ".") { i -= 1 }
+    i
+}
+
+/// Adds what function `n` of the source shows.
+pub fn Source.study(s: Source, n: u64, mut e: Evidence) {
+    let f = s.functions[n]
+    let t = f.body.view_of()
+    let r = Reader { id: "$n", vars: Map.new() }
+    for i in 0..f.params.len() {
+        r.vars.insert(f.params[i].name.clone(), f.params[i].typ.clone())
+        if is_list(f.params[i].typ) { e.link("$n:${f.params[i].name}", "${f.name}($i)") }
+    }
+    let from: u64 = 1
+    for i in 1..t.len() {
+        let w = t[i].text
+        if w == "{" || w == "}" { from = i + 1 }
+        if w == ";" { for d in declared(t, from, i) { if d.typ.name != "return" && d.typ.name != "goto" && !r.vars.contains(d.name) { r.vars.insert(d.name.clone(), d.typ.clone()) } }; from = i + 1 }
+        if (w == "foreach_node" || w == "foreach_ptr") && i + 4 < t.len() { r.vars.insert(t[i + 4].text.clone(), Type { name: t[i + 2].text.clone(), stars: 1 }) }
+    }
+    for i in 1..t.len() {
+        let w = t[i].text.clone()
+        if w == "=" {
+            let end = i + 1
+            while end < t.len() && t[end].text != ";" && t[end].text != "," { end = if t[end].text == "(" { past(t, end, t.len()) } else { end + 1 } }
+            e.link(s.known(r, t, Part { from: left_side(t, i), to: i }).1, s.known(r, t, Part { from: i + 1, to: end }).1)
+        }
+        if w == "return" && is_list(f.result) {
+            let end = i + 1
+            while end < t.len() && t[end].text != ";" { end += 1 }
+            e.link("${f.name}()", s.known(r, t, Part { from: i + 1, to: end }).1)
+        }
+        if t[i].is_name() && i + 1 < t.len() && t[i + 1].text == "(" { s.call(mut r, t, i, f.name, mut e) }
+    }
+}
+
+priv fn Source.home(s: Source, r: Reader, t: [Token], p: Part) -> str { s.known(r, t, p).1 }
+priv fn word(t: [Token], p: Part) -> str { t[p.from].text.clone() }
+priv fn Source.call(s: Source, mut r: Reader, t: [Token], i: u64, within: str, mut e: Evidence) {
+    let f = t[i].text.clone()
+    let a = arguments(t, i + 1, t.len())
+    if a.is_empty() { return }
+    if f == "foreach_node" || f == "foreach_ptr" { if a.len() == 3 { e.say(s.home(r, t, a[2]), .Some(s.real(Type { name: word(t, a[0]), stars: 1 })), true) }; return }
+    if f.starts_with("foreach_") { if a.len() == 2 { e.say(s.home(r, t, a[1]), number_of(f), true) }; return }
+    if f == "foreach" || f == "for_each_from" || f == "for_each_cell" { if a.len() > 1 { let h = s.home(r, t, a[1]); r.cells.insert(word(t, a[0]), h) }; return }
+    if ["forboth", "forthree", "forfour", "forfive", "for_both_cell"].any({ w => w == f }) {
+        let step: u64 = if f == "for_both_cell" { 3 } else { 2 }
+        let k: u64 = 0
+        while k + 1 < a.len() { let h = s.home(r, t, a[k + 1]); r.cells.insert(word(t, a[k]), h); k += step }
+        return
+    }
+    let assigned = if i > 1 && t[i - 1].text == "=" { Part { from: left_side(t, i - 1), to: i - 1 } } else { Part { from: 0, to: 0 } }
+    if ["list_head", "list_nth_cell", "list_second_cell", "list_last_cell", "lnext"].any({ w => w == f }) {
+        if assigned.to - assigned.from == 1 { let h = s.home(r, t, a[0]); r.cells.insert(word(t, assigned), h) }
+        return
+    }
+    let of = stem(f)
+    let number = number_of(f)
+    if (of == "lappend" || of == "lcons" || of == "list_append_unique" || of == "list_append_unique_ptr") && a.len() == 2 {
+        let (list, x) = if of == "lcons" { (a[1], a[0]) } else { (a[0], a[1]) }
+        e.say(s.home(r, t, list), if number is .Some(_) { number } else { pointer(s.known(r, t, x).0) }, false)
+        return
+    }
+    if of.starts_with("list_make") {
+        let h = if assigned.to > assigned.from { s.home(r, t, assigned) } else if t[i - 1].text == "return" { "$within()" } else { "" }
+        for x in a { e.say(h, if number is .Some(_) { number.clone() } else { pointer(s.known(r, t, x).0) }, false) }
+        return
+    }
+    let node = f.ends_with("_node")
+    let plain = if node { f[0..f.len() - 5].clone() } else { of.clone() }
+    if plain == "lfirst" || FIRST.contains(" $plain ") {
+        let at = a[if node && a.len() > 1 { 1 } else { 0 }]
+        let h = if plain == "lfirst" { r.cells.lookup(word(t, at)) ?? "" } else { s.home(r, t, at) }
+        e.say(h, if number is .Some(_) { number } else if node { .Some(s.real(Type { name: word(t, a[0]), stars: 1 })) } else { s.taken_as(r, t, i) }, true)
+        return
+    }
+    let params = s.params.lookup(f) ?? return
+    for k in 0..std.num.min(a.len(), params.len()) { if is_list(params[k].typ) { e.link(s.home(r, t, a[k]), "$f($k)") } }
+}

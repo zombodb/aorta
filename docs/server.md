@@ -83,6 +83,32 @@ For each function of `pgapi`, `aorta show NAME` and your editor say where its ru
 
 So code that compiles can still use such a function wrongly. Before you rely on one, read the comment above it in Postgres's sources, as you would in C.
 
+## What a `List` holds
+
+C does not say it, and neither does the type: `pgsys.list_nth` gives an address, and one that is read as the wrong thing ends the server process. `aorta show` says what Postgres itself puts into a list and takes out of it, for a field, a parameter or a result:
+
+```text
+$ aorta show Query.rtable
+  - It is a List of `RangeTblEntry *`. That is how Postgres's own source uses it.
+$ aorta show select_rtable_names_for_explain
+  - The result is a List of `char *`. That is how Postgres's own source uses it.
+```
+
+So an element of `rtable` is a `pgsys.RangeTblEntry`:
+
+```blood
+fn first_table(query: std.ffi.MutPtr<pgsys.Query>) -> pgsys.Oid needs { pgsys.Raw } fails { aorta.Error } {
+    let t: std.ffi.MutPtr<pgsys.RangeTblEntry> = std.ffi.MutPtr.from_raw(pgsys.list_nth(query.read().rtable, 0)?.raw())
+    t.read().relid
+}
+```
+
+Three things to know:
+
+- **`char *` and `String *` are not the same.** A `String` is a node with a `char *` in it, `sval`.
+- **`Node *`** means nodes of several kinds, or that nobody can say which. Ask with `pgsys.cast`, which looks at the tag of the node.
+- Where `show` says nothing about a list, nothing is known. An element can be NULL in some lists, and `show` does not say that either: `select_rtable_names_for_explain` has a NULL for each table that the plan does not use.
+
 ## The address of a C function
 
 Some functions of Postgres want a pointer to a function. For a callback of your own, `pgapi` has a layer ([Hooks and callbacks](callbacks.md)). For a function that exists in C already, declare a service with its name:

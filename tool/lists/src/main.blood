@@ -1,0 +1,48 @@
+/// The program that writes `rules/lists.txt`. See README.md.
+namespace lists
+
+@derive(cli.Command)
+priv struct Options {
+    @cli.Command(positional: true, value_name: "TREE", help: "Postgres source trees, one for each major") trees: Vec<str>,
+    @cli.Command(short: "o", value_name: "FILE", default: "", help: "write what the lists hold here") output: str,
+}
+
+priv const PLACES: str = "src/include src/backend src/pl contrib src/test/modules"
+pub const TITLE: str = "# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element."
+
+priv fn read_version(tree: str) -> (u32, Map<str, str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, base.Stop, std.Malformed } {
+    let configure = std.sys.Fs.read_text("$tree/configure")?
+    let at = (configure.find("PACKAGE_VERSION='") ?? fail base.Stop { code: 2, why: "$tree is no source tree of Postgres" }) + "PACKAGE_VERSION='".len()
+    let digits = at
+    while base.digit(configure.byte(digits)) { digits += 1 }
+    let major = (std.num.parse_u64(configure[at..digits]) ?? 0).to_u32()
+    let s = Source {}
+    for place in PLACES.split(" ") {
+        let files = base.files_in("$tree/$place")?
+        files.sort()
+        for f in files { if f.ends_with(".c") || f.ends_with(".h") { s.read(std.sys.Fs.read_text("$tree/$place/$f") catch { std.Malformed { .. } => continue, e => fail e }, place == "src/include") } }
+    }
+    let out = s.public_answers()
+    std.sys.Stdio.write_out("$major: ${s.functions.len()} functions, ${out.len()} lists\n")?
+    (major, move out)
+}
+
+priv fn run(o: Options) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, base.Stop } {
+    if o.trees.is_empty() { fail base.Stop { code: 2, why: "no TREE" } }
+    let all: Vec<(u32, Map<str, str>)> = []
+    for t in o.trees { all.push(read_version(t)?) }
+    all.sort_by_key { v => v.0 }
+    if o.output != "" { std.sys.write_text(o.output, "$TITLE\n${std.text.join(lines(all), "\n")}\n")? }
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+    try {
+        run(cli.parse<Options>(std.os.args())?)?
+        0
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("lists: $path: $kind"); 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("lists: a file is not UTF-8"); 2 },
+        base.Stop { why, .. } => { std.sys.Stdio.eprintln("lists: $why"); 2 },
+        usage => cli.report(usage),
+    }
+}

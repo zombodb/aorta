@@ -7,7 +7,7 @@ A framework and toolchain for writing PostgreSQL extensions in the Blood languag
 ## Where things are
 
 - [`docs/README.md`](docs/README.md): every document, with what it answers.
-- `tool/`: the command-line tools, in Blood. `tool/cli` is the command that authors use ([how to build and test it](tool/cli/README.md)); `tool/bindgen` generates bindings; `tool/macros` finds the types of its macros; `tool/analyze` infers how Postgres functions must be used; `tool/reread` lists the reviewed rules whose C code a new minor version changed.
+- `tool/`: the command-line tools, in Blood. `tool/cli` is the command that authors use ([how to build and test it](tool/cli/README.md)); `tool/bindgen` generates bindings; `tool/macros` finds the types of its macros; `tool/lists` finds what its lists hold; `tool/analyze` infers how Postgres functions must be used; `tool/reread` lists the reviewed rules whose C code a new minor version changed.
 - `rules/`: how each Postgres function must be used. [`rules/SKILL.md`](rules/SKILL.md) is the process for reading more of them, for a new version of Postgres, and for a rule that is wrong.
 - `runtime/aorta`: the handwritten part of every extension. `runtime/testing` is added to test builds only, and `runtime/tests` is the project that tests the runtime.
 - `templates/`: what `aorta new` writes, with an `AGENTS.md` for the author's project.

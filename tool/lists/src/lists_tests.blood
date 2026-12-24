@@ -1,0 +1,87 @@
+namespace lists
+
+const HEADER: str = """
+    typedef struct Node { NodeTag type; } Node;
+    typedef struct Expr { NodeTag type; } Expr;
+    typedef struct Var { Expr xpr; int no; } Var;
+    typedef struct Const { Expr xpr; } Const;
+    typedef struct String { NodeTag type; char *sval; } String;
+    typedef struct Plan { pg_node_attr(abstract) NodeTag type; List *targetlist; } Plan;
+    typedef struct Append { Plan plan; List *subplans; List *names pg_node_attr(ignore); } Append;
+    typedef struct RelationData { int id; } RelationData;
+    typedef struct RelationData *Relation;
+    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; } Query;
+    extern List *names_of(Query *q, List *plans);
+    extern List *rels_of(void);
+    extern List *given(List *private);
+    extern List *renamed(Query *q);
+    #define foreach(cell, list) for (ListCell *cell = 0; {
+    """
+const CODE: str = """
+    struct pocket { char *name; List *own; };
+    List *
+    names_of(Query *q, List *plans)
+    {
+    	List	   *out = NIL;		/* list of Var */
+    	ListCell   *lc, *other;
+    	foreach(lc, plans)
+    	{
+    		Append *a = lfirst(lc);
+    		lappend(q->mixed, a);
+    	}
+    	forboth(lc, q->rtable, other, q->oids)
+    	{
+    		Var *v = (Var *) lfirst(lc);
+    		int oid = lfirst_oid(other);
+    #if ONE
+    		if (v) {
+    #else
+    		if (oid) {
+    #endif
+    			out = lappend(out, pstrdup("{ (Var *)"));
+    		}
+    	}
+    	foreach_node(Const, c, q->mixed)
+    		use(c);
+    	lappend(q->both, makeString("a")); lappend(q->both, pstrdup("a"));
+    	return out;
+    }
+    static List *rels_of(void) { List *l = list_make2(table_open(1), table_open(2)); return l; }
+    List *given(List *private) { Query q; q.private = private; return NIL; }
+    int fills(Query *q, Append *a) { List *c = list_make1(makeNode(Const)); given(c); q->private = given(NIL); foreach_node(Plan, p, a->subplans) walk(p); list_make1(strVal(linitial(((Append *) a)->names))); a->subplans = q->plans; return 0; }
+    List *renamed(Query *q) { List *mine = list_copy(q->rtable); return mine; }
+    """
+const MORE: str = "extern Relation table_open(int id);\nextern char *pstrdup(const char *s);\nextern String *makeString(char *s);\n"
+fn read() -> Map<str, str> {
+    let s = Source {}
+    s.read(HEADER, true)
+    s.read(MORE, true)
+    s.read(CODE, false)
+    s.public_answers()
+}
+
+test "a list holds what its readers take it for, and what goes in where it is no node" {
+    let all = read()
+    assert all.lookup("Query.rtable") == .Some("Var *") && all.lookup("Query.oids") == .Some("Oid")
+    assert all.lookup("names_of()") == .Some("char *") && all.lookup("rels_of()") == .Some("RelationData *")
+    assert all.lookup("Append.names") == .Some("String *")
+    // By the way that the list goes.
+    assert all.lookup("names_of(plans)") == .Some("Append *") && all.lookup("Query.plans") == .Some("Plan *") && all.lookup("renamed()") == .Some("Var *")
+}
+test "in doubt a list says less" {
+    let all = read()
+    // Two kinds of node, one that nobody reads, and what is either a node or none.
+    assert all.lookup("Query.mixed") == .Some("Node *") && all.lookup("given(private)") == .Some("Node *") && all.lookup("Query.private") == .Some("Node *")
+    assert all.lookup("Query.both").is_none() && all.lookup("Plan.targetlist").is_none() && all.lookup("pocket.own").is_none()
+}
+test "majors with the same answer share a line, and one that only sees any node decides" {
+    let (old, new): (Map<str, str>, Map<str, str>) = (Map.new(), Map.new())
+    for (home, a, b) in [("A.x", "Var *", "Var *"), ("A.y", "Var *", "Node *"), ("A.z", "Var *", "Const *"), ("f()", "Oid", "")] {
+        old.insert(home.clone(), a.clone())
+        if !b.is_empty() { new.insert(home.clone(), b.clone()) }
+    }
+    assert lines([(17, old), (18, new)]) == ["17 18\tA.x\tVar *", "17 18\tA.y\tNode *", "17\tA.z\tVar *", "18\tA.z\tConst *", "17\tf()\tOid"]
+}
+test "comments, directives and strings are no code" {
+    assert [t.text.clone() for t in tokens("a /* b */ -> c; // d\n#define x \\\n y\n\"e\\\"f\" 'g' ++h")] == ["a", "->", "c", ";", "\"\"", "0", "++", "h"]
+}
