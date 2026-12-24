@@ -1,0 +1,18 @@
+/// What Postgres itself does up to 16 if there is no `ExplainOneQuery_hook`. It stands in `ExplainOneQuery` there
+/// (src/backend/commands/explain.c, the same in 15.20 and 16.16), and from 17 on in a function that has this name.
+namespace pgsys
+
+pub fn standard_ExplainOneQuery(query: std.ffi.MutPtr<Query>, cursorOptions: i32, into: std.ffi.MutPtr<IntoClause>, es: std.ffi.MutPtr<ExplainState>, queryString: std.ffi.MutPtr<u8>, params: std.ffi.MutPtr<ParamListInfoData>, queryEnv: std.ffi.MutPtr<QueryEnvironment>) needs { Raw } fails { aorta.Error } {
+    let here = aorta.here()
+    let before = here.cx().place(Globals.pgBufferUsage().read())?
+    let used: std.ffi.MutPtr<BufferUsage> = here.cx().zeroed()?
+    // Only for its type, which has another name in 15 than in 16. Both are set below.
+    let some_time = before.read().blk_read_time
+    let (start, took) = (here.cx().place(some_time)?, here.cx().place(some_time)?)
+    INSTR_TIME_SET_CURRENT(start)?
+    let plan = pg_plan_query(query, queryString, cursorOptions, params)?
+    INSTR_TIME_SET_CURRENT(took)?
+    INSTR_TIME_SUBTRACT(took, start.read())
+    BufferUsageAccumDiff(used, Globals.pgBufferUsage(), before)?
+    ExplainOnePlan(plan, into, es, queryString, params, queryEnv, took, if es.read().buffers { used } else { std.ffi.MutPtr.null() })?
+}

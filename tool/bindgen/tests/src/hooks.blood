@@ -1,4 +1,5 @@
 /// Hooks for which Postgres has no function of its own: `prev()` has nothing to call unless another extension was there first.
+/// `ExplainOneQuery_hook` is one of them in 15 and 16, where `prev()` calls a function of ours.
 /// Each has a layer here that goes on, and the first test sees to it that Postgres calls it. `package_tests.blood` tells if
 /// a hook is missing in this file.
 namespace bindgen_tests
@@ -123,17 +124,8 @@ pub layer OnJoinSearch: pgapi.join_search_hook needs { pgapi.Chain, pgsys.Raw } 
         match h.prev(cx)? { .Some(rel) => rel, .None => pgapi.RelOptInfo.lent(cx, pgsys.standard_join_search(root, levels, rels)?) }
     }
 }
-@pg.only(min: 15, max: 16)
 pub layer OnExplainOneQuery: pgapi.ExplainOneQuery_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.ExplainOneQuery) -> pgapi.Chained fails { aorta.Error } {
-        ran(29)?
-        let (query, options, es) = (h.query.raw(), h.cursorOptions, h.es.raw())
-        let text = match h.queryString { .Some(t) => t.raw(), .None => std.ffi.MutPtr.null() }
-        if h.prev()? is .Some(done) { return done }
-        let plan = pgsys.pg_plan_query(query, text, options, std.ffi.MutPtr.null())?
-        pgsys.ExplainOnePlan(plan, std.ffi.MutPtr.null(), es, text, std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null())?
-        pgapi.Chained.by_hand()
-    }
+    fn call(move h: pgapi.ExplainOneQuery) -> pgapi.Chained fails { aorta.Error } { ran(29)?; h.prev()? }
 }
 
 /// The place of each in `tallies`, and the majors that have it.
@@ -167,7 +159,7 @@ priv const ALL: str = """
 26 row_security_policy_hook_restrictive 15 99
 27 explain_get_index_name 15 99
 28 join_search 15 99
-29 ExplainOneQuery 15 16
+29 ExplainOneQuery 15 99
 """
 
 @pg.test(conf: "shared_preload_libraries=bindgen_tests")
@@ -193,12 +185,34 @@ create function hooked() returns int language plpgsql as $$$$ begin return 7; en
     assert at.read_at(40) == 0
 }
 
+/// `prev()` of a layer that is the first one plans, measures and prints as Postgres does without a hook.
+@pg.test
+pub fn explain_is_the_same_with_a_hook() needs { pgsys.Raw } fails { aorta.Error } {
+    let _ = query("create table h3 (k int); insert into h3 select generate_series(1, 9);
+create function explained(wanted int) returns text language plpgsql as $$$$ declare l text; r text := ''; begin
+for l in explain (analyze, buffers, costs off) select * from h3 where k = wanted loop r := r || l || E'\\n'; end loop; return r; end $$$$")?
+    let before = tallies()?.read_at(29)
+    // The plan has the value of the parameter, and the executor gets it too.
+    let text = query("select explained(7)")?
+    assert tallies()?.read_at(29) == before + 1
+    assert text.contains("(k = 7)") && text.contains("Rows Removed by Filter: 8\n")
+    // Planning looks for statistics of the new table, and reads a catalog for that.
+    assert text.contains("\nPlanning:\n  Buffers: shared ") && text.contains("\nPlanning Time: ")
+    assert !query("select explained(7)")?.contains("Planning Time: 0.000 ms")
+    // Without `buffers` there are none, and what the query makes goes where it says.
+    let _ = query("explain (analyze, buffers off) create table h4 as select * from h3")?
+    assert query("select count(*) from h4")? == "9"
+}
+
 /// The hook that was there before is a function of Postgres here: these take and give what needs_fmgr_hook does.
 @pg.callback_addresses
 pub extern service Earlier {
     @c_symbol("aorta_before_needs_fmgr_hook") fn before() -> std.ffi.MutPtr<u64>;
     @c_symbol("get_func_retset") fn answers() -> std.ffi.MutPtr<()>;
     @c_symbol("get_index_isclustered") fn raises() -> std.ffi.MutPtr<()>;
+    @c_symbol("aorta_before_ExplainOneQuery_hook") fn before_explain() -> std.ffi.MutPtr<u64>;
+    /// Takes nothing, so it can be called with whatever a hook gets, and leaves something to see.
+    @c_symbol("GetCurrentTransactionId") fn begins() -> std.ffi.MutPtr<()>;
 }
 @pg.test
 pub fn what_was_there_before_runs_and_answers() needs { pgsys.Raw, Earlier } fails { aorta.Error } {
@@ -214,4 +228,12 @@ pub fn an_error_of_what_was_there_before_goes_on() needs { pgsys.Raw, Earlier } 
     Earlier.before().write(Earlier.raises().raw())
     defer Earlier.before().write(0)
     let _ = query("select hooked()")?
+}
+@pg.test
+pub fn what_was_there_before_runs_instead_of_our_default() needs { pgsys.Raw, Earlier } fails { aorta.Error } {
+    Earlier.before_explain().write(Earlier.begins().raw())
+    defer Earlier.before_explain().write(0)
+    assert query("select pg_current_xact_id_if_assigned() is null")? == "t"
+    assert query("explain select 1")? == ""
+    assert query("select pg_current_xact_id_if_assigned() is null")? == "f"
 }
