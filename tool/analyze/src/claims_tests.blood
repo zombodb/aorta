@@ -5,6 +5,14 @@ priv fn claim(function: str, grade: str, state: str, needs: str) -> rules.Claim 
     rules.Claim { function: function.clone(), header: "h", c_type: "void (Buffer)", result: "void", state: state.clone(), state_grade: grade.clone(), throws: "error", params: [p], callers: [0, 0, 0, 0, 0, 0, 0] }
 }
 
+priv fn nullable(null: str, grade: str, why: str) -> rules.Claim {
+    let c = claim("f", "shown", "anytime", "")
+    c.params[0].null = null.clone()
+    c.params[0].null_grade = grade.clone()
+    c.notes = ["whether b can be NULL: $why"]
+    c
+}
+
 test "a guess that one version alone makes is dropped, and one that it alone lacks is added" {
     let alone: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 1 SHARE")]
     let plain: Vec<rules.Claim> = [claim("f", "shown", "anytime", "")]
@@ -32,6 +40,16 @@ test "evidence beats no evidence, and what is proved stays" {
     let proved: Vec<rules.Claim> = [claim("f", "proved", "transaction", "")]
     let _ = agree(mut proved, [shown.clone(), shown.clone()], Map.new())
     assert proved[0].state == "transaction"
+}
+
+test "NULL is refused where one version sees it read without a test, though others lose sight of it" {
+    let lost: Vec<rules.Claim> = [nullable("maybe", "shown", "nobody can see")]
+    let sees: Vec<rules.Claim> = [nullable("never", "strict", "it is stored in A.b$READ_UNTESTED")]
+    let _ = agree(mut lost, [lost.clone(), lost.clone(), sees.clone()], Map.new())
+    assert lost[0].params[0].null == "never"
+    let blind: Vec<rules.Claim> = [nullable("never", "strict", "nobody can see")]
+    let _ = agree(mut blind, [[nullable("maybe", "shown", "nobody can see")]], Map.new())
+    assert blind[0].params[0].null == "maybe"
 }
 
 test "core withdraws a guess that it contradicts, but not what is proved" {

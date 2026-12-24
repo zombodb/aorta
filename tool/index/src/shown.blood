@@ -250,6 +250,7 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
     if c is .Some(k) {
         for a in k.hold_context { out.rules.push("$a points into the current memory context from now on, so it can be used as long as that.") }
         // The comment of a function in pgapi has these already, and why its result is a bare address.
+        if !typed { for q in k.notes { out.unchecked.push("$q.") } }
         if !typed { for d in k.documents { out.rules.push(d.clone()) }; for d in k.where_it_loads() { out.rules.push(d.clone()) } }
         match k.read {
             .Some(true) => out.rules.push("These rules were read from the C code."),
@@ -354,6 +355,10 @@ test "a function with an owner, and what is not known" {
     assert memory.call[0] == "let r = pgapi.Transaction.make_info(cx)?" && !memory.call[1].contains("destroy")
     assert x.named("nothing").is_empty() && claim_for(contracts, "table_try", 17).is_none()
     assert s.unchecked[1].contains("Nobody has reviewed them")
+    // pgapi has them in its comments, as OPEN.
+    let noted = Contracts { inferred: inferred.replace("\"params\"", "\"notes\":[\"whether tm can be NULL: Postgres passes NULL\"],\"params\"") }
+    x.read("calls.blood", "namespace pgsys\npub fn table_try(tm: std.ffi.MutPtr<pg_tm>) needs { std.Unsafe } {\n", false)
+    assert x.shown(x.named("pgsys.table_try")[0], noted, 18).unchecked[0] == "whether tm can be NULL: Postgres passes NULL." && !x.shown(found[0], noted, 18).unchecked.contains("whether tm can be NULL: Postgres passes NULL.")
     let whole = "{\"c_type\":\"Relation (Oid)\",\"documents\":[\"Close it.\"],\"evidence\":[{\"file\":\"a.c\",\"symbol\":\"table_try\"}],\"function\":\"table_try\",\"majors\":[18],\"set\":{\"result\":\"owned\",\"release\":[\"table_close\"]},\"whole\":true}\n"
     let read = x.shown(found[0], Contracts { inferred, reviewed: whole }, 18)
     assert read.rules[read.rules.len() - 1] == "These rules were read from the C code." && read.unchecked.len() == 1

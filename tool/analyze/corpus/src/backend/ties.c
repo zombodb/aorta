@@ -53,6 +53,12 @@ Rack *rack_copy(const Rack *rack) { Rack *new; if (rack == NULL) return NULL; ne
 Shop *shop_new(Rack *rack, const char *sign, Rack *spare) { Shop *shop = palloc(sizeof(Shop)); shop->rack = rack_copy(rack); shop->sign = sign; shop->spare = spare; return shop; }
 int shop_open(Shop *shop) { return shop->rack->length + (shop->sign ? elsewhere("sign") : 0) + shop->spare->length; }
 int shop_try(void) { Shop *shop = shop_new(NULL, NULL, NULL); return shop->sign != NULL; }
+Beads *beads_add(Beads *beads, int size) { if (beads == NULL) { beads = palloc(sizeof(Beads)); beads->length = 0; } beads->length += size; return beads; }
+Beads *beads_rest(Beads *beads) { if (beads == NULL || beads->length < 2) return NULL; beads->length--; return beads; }
+Beads *beads_longer(Beads *one, Beads *other) { if (one == NULL) return other; if (other == NULL) return one; return one->length > other->length ? one : other; }
+Stall *stall_new(const int *prices, int count, void *mark, Beads *beads, const char *label) { Stall *stall = palloc(sizeof(Stall)); stall->prices = prices; stall->count = count; stall->mark = mark; stall->beads = beads; stall->label = label; return stall; }
+int stall_open(Stall *stall) { int sum = *(int *) stall->mark + stall->beads->length + elsewhere(stall->label); for (int i = 0; i < stall->count; i++) sum += stall->prices[i]; return sum; }
+int stall_try(const int *prices, int count, Rack *rack) { return stall_new(NULL, 0, NULL, NULL, NULL)->count + stall_new(prices, 3, rack, NULL, "three")->count + stall_new(prices, count, rack, NULL, "some")->count; }
 void rack_more(Rack *rack, int size) { int *more = palloc((rack->length + 1) * sizeof(int)); memcpy(more, rack->sizes, rack->length * sizeof(int)); more[rack->length++] = size; pfree(rack->sizes); rack->sizes = more; }
 void rack_init(Rack *rack, int size) { rack->length = 1; rack->sizes = palloc(sizeof(int)); rack->sizes[0] = size; }
 int rack_make(int size, Rack **out) { Rack *rack; if (size < 0) return -1; rack = palloc(sizeof(Rack)); rack_init(rack, size); *out = rack; return 0; }

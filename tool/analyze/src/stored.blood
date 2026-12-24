@@ -187,10 +187,12 @@ fn Function.settle_after(mut f: Function, members: Map<str, Vec<str>>) {
     for i in 0..f.returned.len() { f.returned[i].then.into = [settled(p, members) for p in f.returned[i].then.into] }
 }
 
+const READ_UNTESTED: str = ", which is read without a test"
+
 /// Where it is stored, for a person.
 fn Graph.stored_in(g: Graph, place: str, by: Reader) -> str {
     if place == NOWHERE || place == "" { return "where nobody can see who reads it" }
     let words = place.split_whitespace()
     let name = if words[0] == "v" { words[1].clone() } else { "${words[1]}.${g.member_names.lookup(place) ?? words[2].clone()}" }
-    if by == .Reads { "in $name, which is read without a test" } else { "in $name, and nobody can see all that is done with it there" }
+    if by == .Reads { "in $name$READ_UNTESTED" } else { "in $name, and nobody can see all that is done with it there" }
 }

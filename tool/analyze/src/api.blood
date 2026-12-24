@@ -58,6 +58,7 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
     let owners = g.owned(c)
     let allocates = g.allocates()
     let handles = g.handles(c, owners, declarations)
+    let empty = g.empty_is_null(c, t, declarations)
     // Types that hold what they are given: an argument is kept in one, or an element comes out of one.
     let holders: Set<str> = Set.new()
     for d in declarations {
@@ -87,7 +88,7 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
         g.claim_result(c, t, id, result, types, handles, owners, allocates[id].0 == .Always, structs, mut claim)
         types.retain({ t => t != "..." })
         if f.params.len() != types.len() { claim.open.push("its arguments do not line up with the C declaration") }
-        else { for p in 0..types.len() { g.claim_param(c, h, t, id, p, types, handles, structs, mut claim) } }
+        else { for p in 0..types.len() { g.claim_param(c, h, t, empty, id, p, types, handles, structs, mut claim) } }
         let (need, grade) = match c.transaction[id] { .Always => ("transaction", Grade.Proved), .Sometimes => ("transaction", if c.steps[id] is .Some(n) && n <= NEAR { Grade.Shown } else { Grade.Strict }), .Nothing => if c.open_ended[id] { ("transaction", Grade.Strict) } else { ("anytime", Grade.Shown) } }
         if grade == .Strict && h.outside[id] { need = "anytime"; grade = .Shown }
         // What ends the transaction cannot ask for the service that says there is one.
@@ -387,7 +388,41 @@ priv fn Graph.tie(g: Graph, t: Ties, id: u64, types: Vec<str>, result: str, stru
     }
 }
 
-priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p: u64, types: Vec<str>, handles: Handles, structs: Set<str>, mut claim: rules.Claim) {
+/// Of a type like `List *`, NULL is a value: the empty list. What shows it is that most functions that take one and give
+/// one back also take NULL. Those that take a tuple and give one back do not.
+priv fn Graph.empty_is_null(g: Graph, c: Contracts, t: Ties, declarations: Vec<Declaration>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let seen: Map<str, (u64, u64)> = Map.new()
+    for d in declarations {
+        let (result, types) = rules.split_type(d.c_type)
+        let .Some(id) = g.declared(d) else { continue }
+        for p in 0..std.num.min(types.len(), g.functions[id].params.len()) {
+            if types[p] != result || !g.functions[id].pointers[p] { continue }
+            let (takes, refuses) = seen.lookup(result) ?? (0u64, 0u64)
+            if !c.needed[id][p] && (t.tested[id][p] || c.counts[id].nulls[p] > 0) { takes += 1 } else { refuses += 1 }
+            seen.insert(result.clone(), (takes, refuses))
+        }
+    }
+    seen.for_each { of, n => if n.0 >= ENOUGH && n.0 >= n.1 * 3 { let _ = out.insert(of.clone()) } }
+    out
+}
+
+/// The numbers that are 0 in each call that passes NULL for `p`, and in no other: `nargs` for `argtypes`. None if every call
+/// passes NULL, because then nothing shows that they belong together.
+priv fn Graph.counted_by(g: Graph, c: Contracts, id: u64, p: u64, types: Vec<str>) -> Vec<str> {
+    let calls = c.counts[id].from
+    if c.counts[id].nulls[p] >= calls.len() { return [] }
+    let out: Vec<str> = []
+    for q in 0..types.len() {
+        if q == p || g.functions[id].pointers[q] || !COUNTS.split_whitespace().contains(types[q]) { continue }
+        if calls.all({ x => { let s = g.functions[x.0].sites[x.1]; s.gives_zero(p) == s.gives_zero(q) } }) { out.push(g.functions[id].params[q].clone()) }
+    }
+    out
+}
+priv fn CallSite.gives_zero(s: CallSite, p: u64) -> bool { s.args.any({ a => a.at == p && (a.constant == "null" || a.constant == "0") }) }
+const COUNTS: str = "int int16 int32 int64 uint16 uint32 uint64 size_t Size long"
+
+priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, empty: Set<str>, id: u64, p: u64, types: Vec<str>, handles: Handles, structs: Set<str>, mut claim: rules.Claim) {
     let c_type = types[p]
     let f = g.functions[id]
     // Some processors pass a struct as the address of a copy, and the IR does not say that it is one.
@@ -403,8 +438,13 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
     if pointer {
         let n = c.counts[id]
         let kept_from: Reader = if p < t.later.stored[id].len() && !f.uses[p].refused { t.later.stored[id][p] } else { .Nobody }
+        // An array of so many numbers, of which there are none.
+        let counts = if kept_from == .Reads && n.nulls[p] > 0 && c_type != "void *" && !structs.contains(rules.base_type(c_type)) { g.counted_by(c, id, p, types) } else { [] }
         let (null, grade) = if c.needed[id][p] { ("never", Grade.Proved) }
-            // A caller that passes NULL knows that nobody will read what it stores. An author cannot.
+            // Postgres passes NULL, and no reader is seen that does not ask, or none that could mistake it: it is an empty list,
+            // an array of no numbers, or a `void *`, which only the one who gave it reads.
+            else if kept_from != .Nobody && n.nulls[p] > 0 && (kept_from == .Unseen || empty.contains(c_type) || !counts.is_empty() || c_type == "void *") { ("maybe", Grade.Shown) }
+            // Else a caller that passes NULL may know that nobody will read what it stores. An author cannot.
             else if kept_from != .Nobody { ("never", Grade.Strict) }
             else if n.nulls[p] > 0 { ("maybe", Grade.Proved) }
             else if t.tested[id][p] { ("maybe", Grade.Shown) }
@@ -414,7 +454,8 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
         out.null = null.clone()
         out.null_grade = grade.text()
         if null == "never" && grade != .Proved && kept_from == .Nobody && t.unsure[id][p] != "" && t.unsure[id][p] != REFUSED && f.uses[p].tested { grade = .Strict; out.null_grade = "strict"; claim.notes.push("whether ${out.name} can be NULL: it is tested on one path, and on another ${t.unsure[id][p]}") }
-        if kept_from != .Nobody && null == "never" && grade != .Proved && (n.nulls[p] > 0 || f.uses[p].tested) { claim.notes.push("whether ${out.name} can be NULL: it is stored ${g.stored_in(t.later.because[id][p], kept_from)}${if n.nulls[p] > 0 { ", though Postgres itself passes NULL" } else { "" }}") }
+        if !counts.is_empty() { claim.notes.push("whether ${out.name} can be NULL: Postgres passes NULL only where ${std.text.join(counts, " and ")} ${if counts.len() == 1 { "is" } else { "are" }} 0") }
+        else if kept_from != .Nobody && grade != .Proved && (n.nulls[p] > 0 || f.uses[p].tested) { claim.notes.push("whether ${out.name} can be NULL: ${if n.nulls[p] > 0 { "Postgres itself passes NULL, but " } else { "" }}it is stored ${g.stored_in(t.later.because[id][p], kept_from)}") }
         if n.unseen[p] && null == "never" && grade == .Strict { claim.notes.push("whether ${out.name} can be NULL: some callers always pass the same, and clang leaves that out") }
         if c.left[id].contains(p) && out.ends == "" {
             if c_type.ends_with("**") { claim.open.push("${rules.DOUBT}how long what it leaves in ${out.name} lasts: that is in the memory context that was current") } else { claim.hold_context.push(out.name.clone()) }
