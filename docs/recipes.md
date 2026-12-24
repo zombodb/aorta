@@ -1,6 +1,6 @@
 # Recipes
 
-Six things that most extensions need, each complete enough to copy. All of them are compiled and run by the tests of Aorta.
+Seven things that most extensions need, each complete enough to copy. All of them are compiled and run by the tests of Aorta.
 
 Where `aorta` has no shorter way, they call Postgres's own functions, as C does. For everything that is named here, `aorta show NAME` says more, and the [reference](reference.md) has all of `aorta`.
 
@@ -106,6 +106,60 @@ pub fn dearest(cx: aorta.Context, kind: view str, n: i32, row: (view str, Option
 -->
 
 `cx.value` gives one value, `cx.rows` gives rows, and `cx.run` runs a statement and gives the number of its rows: [Queries](queries.md). To call one function of SQL there is a [shorter way](functions.md), `cx.function`.
+
+## A plan and its rows
+
+A query through `cx.rows` is planned and run for you. To look at the plan first, or at what each node does, run it as Postgres does:
+
+```blood
+/// The rows of a query, each as text, from a plan that is run here.
+@pg.fn
+pub fn rows_of(cx: aorta.Context, sql: view str) -> Vec<str> needs { aorta.Mem, pgsys.Raw } fails { aorta.Error } {
+    let text = cx.c_string(sql)?.raw()
+    let none: std.ffi.MutPtr<pgsys.ParamListInfoData> = std.ffi.MutPtr.null()
+    let parsed = pgsys.pg_parse_query(text)?
+    if pgsys.list_length(parsed)? != 1 { fail aorta.Error.new(pgsys.ERRCODE_SYNTAX_ERROR, "one statement, please") }
+    let queries = pgsys.pg_analyze_and_rewrite_fixedparams(std.ffi.MutPtr.from_raw(pgsys.linitial(parsed).raw()), text, std.ffi.MutPtr.null(), 0, std.ffi.MutPtr.null())?
+    let plan = std.ffi.MutPtr.from_raw<pgsys.PlannedStmt>(pgsys.linitial(pgsys.pg_plan_queries(queries, text, 0, none)?).raw())
+    if plan.read().commandType != pgsys.CMD_SELECT { fail aorta.Error.new(pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "only a query that reads") }
+
+    let q = pgsys.CreateQueryDesc(plan, text, pgsys.GetActiveSnapshot(), std.ffi.MutPtr.null(), pgsys.CreateDestReceiver(pgsys.DestNone)?, none, std.ffi.MutPtr.null(), 0)?
+    pgsys.ExecutorStart(q, 0)?
+    // What the query gives. Behind that, a row can have columns by which it only sorts.
+    let wanted = q.read().tupDesc.read().natts.to_u64()
+    let out: Vec<str> = []
+    loop {
+        let slot = pgsys.ExecProcNode(q.read().planstate)?
+        if pgsys.TupIsNull(slot) { break }
+        cx.scratch() { cx =>
+            let row = aorta.Slot.open(cx, pgapi.slot_is_filled(pgapi.TupleTableSlot.lent(cx, slot)))
+            let values: Vec<str> = []
+            for n in 1..=wanted { values.push(match row.column(n)? { .Some(x) => (x.text(cx)? ?? "").to_owned(), .None => "null" }) }
+            out.push(std.text.join(values, ", "))
+        }?
+    }
+    pgsys.ExecutorFinish(q)?
+    pgsys.ExecutorEnd(q)?
+    pgsys.FreeQueryDesc(q)?
+    out
+}
+```
+
+<!-- with:
+@pg.test pub fn a_plan() needs { aorta.testing.Server } fails { aorta.Error } {
+    assert aorta.testing.Server.value("select rows_of('select n, n * 1.5, null from generate_series(1, 2) n')")? == "{\"1, 1.5, null\",\"2, 3.0, null\"}"
+    aorta.testing.Server.run("create table planned (a text, b numeric); insert into planned values ('x', 2), ('y', 1)")?
+    assert aorta.testing.Server.value("select rows_of('select a from planned order by b')")? == "{y,x}"
+    assert aorta.testing.Server.error("select rows_of('delete from planned')")?.sqlstate() == "0A000"
+    assert aorta.testing.Server.error("select rows_of('')")?.sqlstate() == "42601"
+}
+-->
+
+- **An `aorta.Slot` reads the row in a slot.** `row.column(n)?` is an `aorta.Any` with its type, or `.None` for NULL. Columns count from 1, as in SQL, and a number that is too high is an error. `row.columns()?` has their names and types.
+- **Do not read `tts_values` and `tts_isnull` yourself.** They are bare arrays, and nothing says how long they are: the element after the last one is garbage, and as a `numeric` or a `text` it ends the session.
+- **A row lasts until the next one.** The compiler sees that for a slot from `pgapi`, such as that of `pgapi.Transaction.table_scan_getnextslot`. It cannot for an address from `pgsys`, as here: copy what you keep, as `to_owned` does.
+- **Call `ExecProcNode` in a context that lasts as long as the plan**, since its nodes keep memory there. Here that is `cx`. `scratch` is only for what reading needs.
+- **After an error** nothing has to be ended: Postgres does that with the transaction.
 
 ## A table
 

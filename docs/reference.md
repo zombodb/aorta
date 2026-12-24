@@ -387,6 +387,12 @@ out.finish()
 - `typ: pgsys.Oid`
 - `typmod: i32`
 
+**`aorta.Slot`** A slot that holds a row. How many columns there are, and of which types, comes from the slot itself. It is a handle, and lasts as long as the slot holds that row.
+
+- `Slot.open(cx: Context, slot: pgapi.TupleTableSlotFilled) -> Slot`: Copies nothing. What reading a value has to copy, such as a text that is compressed, goes to `cx`. For the address of a slot that holds a row: `aorta.Slot.open(cx, pgapi.slot_is_filled(pgapi.TupleTableSlot.lent(cx, p)))`. Then the compiler does not know when the row ends.
+- `Slot.column(move s: Slot, n: u64) -> Option<Any>` ?: The value in a column, counted from 1, or `.None` for NULL and for a column that was dropped. If there is no such column, that is an error. It is read where it lies, and ends with the row. For a system column, take `pgsys.slot_getsysattr`.
+- `Slot.columns(move s: Slot) -> Vec<Column>` ?: The names and types of the columns, without those that were dropped: `s.column(c.place + 1)?` is the value in `c`.
+
 ## Settings
 
 **`aorta.Size`** An amount of memory or disk.

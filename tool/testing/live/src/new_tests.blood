@@ -213,6 +213,8 @@ test "show says how to use a name, and lists for a part of one" {
         // What Blood does better comes before what the C function wants.
         let copy = did(["show", "18", "SPI_copytuple"])
         assert copy.contains("In Blood: The rows of `cx.rows(sql, args)`") && (copy.find("In Blood") ?? 0) < (copy.find("In C") ?? 0)
+        for name in ["slot_getallattrs", "tts_values", "TupleTableSlot.tts_isnull"] { let s = did(["show", "18", name.clone()])
+            assert s.contains("tts_tupleDescriptor->natts") && s.contains("slot_getattr") }
         // What is not bound has a reason, and what takes its place is there.
         assert did(["show", "18", "PG_GETARG_INT32"]).contains("In Blood: An argument of the function")
         assert did(["show", "18", "errmsg"]).contains("not bound") && did(["show", "18", "errmsg"]).contains("aorta.Error {")

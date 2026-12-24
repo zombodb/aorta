@@ -235,7 +235,7 @@ priv fn no_rows() -> Error { Error { state: pgsys.ERRCODE_SYNTAX_ERROR, message:
 priv fn first_value(table: std.ffi.MutPtr<pgsys.SPITupleTable>, s: Shape) -> Option<u64> needs { pgsys.Raw } fails { Error } {
     if table.is_null() { fail no_rows() }
     let t = table.read()
-    if !reads_as(type_of_column(t.tupdesc, 1)?, s.oid)? { fail mismatch(t.tupdesc, 1, s.oid)? }
+    if !reads_as(type_of_column(t.tupdesc, 1, "query")?, s.oid)? { fail mismatch(t.tupdesc, 1, s.oid)? }
     let null = [true]
     let d: u64 = if t.numvals == 0 { 0 } else { value_in(t.vals.read().raw(), t.tupdesc, 1, mut null)? }
     if !null[0] && !s.by_value {
@@ -262,9 +262,10 @@ priv fn all_rows(cx: Context, table: std.ffi.MutPtr<pgsys.SPITupleTable>, sql: v
 // ---- columns, for Mem
 
 priv fn descriptor(r: Row) -> std.ffi.MutPtr<pgsys.TupleDescData> needs { std.Unsafe } { std.ffi.MutPtr.from_raw(r.desc) }
-priv fn type_of_column(desc: std.ffi.MutPtr<pgsys.TupleDescData>, n: u64) -> u32 needs { pgsys.Raw } fails { Error } {
+/// `of`: what has the columns, for the message.
+priv fn type_of_column(desc: std.ffi.MutPtr<pgsys.TupleDescData>, n: u64, of: str) -> u32 needs { pgsys.Raw } fails { Error } {
     let all = desc.read().natts.to_u64()
-    if n == 0 || n > all { fail Error.new(pgsys.ERRCODE_UNDEFINED_COLUMN, "the query has no column $n: it has $all, counted from 1") }
+    if n == 0 || n > all { fail Error.new(pgsys.ERRCODE_UNDEFINED_COLUMN, "the $of has no column $n: it has $all, counted from 1") }
     pgsys.FormData_pg_attribute.atttypid(pgsys.TupleDescAttr(desc, n.to_i32() - 1)).read().v
 }
 /// `null` is a place for one answer.
@@ -274,13 +275,13 @@ priv fn value_in(tuple: u64, desc: std.ffi.MutPtr<pgsys.TupleDescData>, n: u64, 
 /// What `Mem.in_column` does. `want`: the type that Blood has.
 priv fn column_value(r: Row, n: u64, want: i32) -> Option<u64> needs { pgsys.Raw } fails { Error } {
     let desc = descriptor(r)
-    if !reads_as(type_of_column(desc, n)?, want)? { fail mismatch(desc, n, want)? }
+    if !reads_as(type_of_column(desc, n, "query")?, want)? { fail mismatch(desc, n, want)? }
     let null = [false]
     let d = value_in(r.tuple, desc, n, mut null)?
     if null[0] { .None } else { .Some(d) }
 }
 priv fn any_column(move r: Row, n: u64) -> Any from { r } needs { pgsys.Raw } fails { Error } {
-    let oid = pgsys.Oid { v: type_of_column(descriptor(r), n)? }
+    let oid = pgsys.Oid { v: type_of_column(descriptor(r), n, "query")? }
     let null = [false]
     let d = value_in(r.tuple, descriptor(r), n, mut null)?
     Any { oid, d, null: null[0], at: r.at }

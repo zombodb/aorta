@@ -131,6 +131,20 @@ pub fn row_overwritten(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pg
     let _ = pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)? is .Some(_)
     let _ = pgapi.Backend.slot_getattr(row, 1, null)?
 }
+// a value of a row used after the next one was fetched into its slot: live_view
+pub fn value_overwritten(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pgapi.TupleTableSlot>, cx: aorta.Context) -> bool needs { pgapi.Transaction, aorta.Mem } fails { aorta.Error } {
+    let .Some(row) = pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)? else { return false }
+    let x = aorta.Slot.open(cx, row).column(1)?
+    let _ = pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)? is .Some(_)
+    x is .Some(_)
+}
+// a value of a row used after its context has ended: live_view
+pub fn value_without_its_context(row: view pgapi.TupleTableSlotFilled, cx: aorta.Context) -> bool needs { aorta.Mem } fails { aorta.Error } {
+    let c = cx.child()?
+    let x = aorta.Slot.open(c.cx(), row).column(1)?
+    c.delete()
+    x is .Some(_)
+}
 // 10. a row of a scan used after the next one was fetched: live_view
 pub fn row_before_the_last(oid: pgsys.Oid, cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let r = pgapi.table_open(oid, pgapi.AccessShareLock {})?

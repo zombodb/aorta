@@ -2,7 +2,7 @@ namespace index
 
 fn left() -> Left {
     Left { macros: "Min\t(x,y)\tc.h\t((x) < (y) ? (x) : (y))\nREL_H\t\tutils/rel.h\t\nRelationGetRelid\t(relation)\tutils/rel.h\t((relation)->rd_id)\nPG_GETARG_INT32\t(n)\tfmgr.h\tDatumGetInt32(PG_GETARG_DATUM(n))\nSpinLockAcquire\t(lock)\tspin.h\tdo { } while(0)\n",
-        report: "errmsg: variadic\npg_malloc: not in the server\n", instead: "# a comment\nPG_GETARG_*_COPY\ta changed argument\nPG_GETARG_*\tan argument\nerrmsg* foreach\ta field\nMin\t`std.num.min`\n" }
+        report: "errmsg: variadic\npg_malloc: not in the server\n", instead: "# a comment\nPG_GETARG_*_COPY\ta changed argument\nPG_GETARG_*\tan argument\nerrmsg* foreach\ta field\npgsys.Slot.values pgsys.Slot.nulls\tone at a time\nMin\t`std.num.min`\n" }
 }
 test "a macro is told with its C code, the reason, and what takes its place" {
     let x = left()
@@ -29,5 +29,6 @@ test "a star stands for any part, and the first line that fits counts" {
     assert instead_of(x.instead, "PG_GETARG_TEXT_P") == .Some("an argument")
     assert instead_of(x.instead, "Minimum") is .None
     // What is bound has to be named in full.
+    assert instead_for(x.instead, "pgsys.Slot.nulls") == .Some("one at a time") && instead_for(x.instead, "nulls") is .None
     assert instead_for(x.instead, "PG_GETARG_TEXT_P") is .None && instead_for(x.instead, "foreach") == .Some("a field")
 }

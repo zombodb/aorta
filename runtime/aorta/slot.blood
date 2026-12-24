@@ -1,0 +1,32 @@
+/// The row in a slot, which is how the executor and table scans hand out rows.
+///
+///     while pgapi.Transaction.table_scan_getnextslot(scan, 1, mut slot)? is .Some(row) {
+///         let r = aorta.Slot.open(cx, row)
+///         for c in r.columns()? { if r.column(c.place + 1)? is .Some(x) { .. x.text(cx)? .. } }
+///     }
+namespace aorta
+
+/// A slot that holds a row. How many columns there are, and of which types, comes from the slot itself. It is a handle, and
+/// lasts as long as the slot holds that row.
+@derive(Copy) pub struct Slot { priv slot: view pgapi.TupleTableSlotFilled, priv at: view Context }
+
+/// Copies nothing. What reading a value has to copy, such as a text that is compressed, goes to `cx`. For the address of a slot
+/// that holds a row: `aorta.Slot.open(cx, pgapi.slot_is_filled(pgapi.TupleTableSlot.lent(cx, p)))`. Then the compiler does not know when the row ends.
+pub fn Slot.open(cx: Context, slot: pgapi.TupleTableSlotFilled) -> Slot from { cx, slot } { Slot { slot, at: cx } }
+/// The value in a column, counted from 1, or `.None` for NULL and for a column that was dropped. If there is no such column, that
+/// is an error. It is read where it lies, and ends with the row. For a system column, take `pgsys.slot_getsysattr`.
+pub fn Slot.column(move s: Slot, n: u64) -> Option<Any> from { s } needs { Mem } fails { Error } { Mem.in_slot(s, n)? }
+/// The names and types of the columns, without those that were dropped: `s.column(c.place + 1)?` is the value in `c`.
+pub fn Slot.columns(move s: Slot) -> Vec<Column> from { s } needs { Mem } fails { Error } { Mem.slot_columns(s)? }
+
+// ---- for Mem
+
+priv fn column_in_slot(move s: Slot, n: u64) -> Option<Any> from { s } needs { pgsys.Raw } fails { Error } {
+    let p = s.slot.slot.raw()
+    // Before Postgres is asked. 19 refuses a number that is too high only after it has marked the column as read, so the next
+    // call would give garbage.
+    let oid = pgsys.Oid { v: type_of_column(p.read().tts_tupleDescriptor, n, "row")? }
+    // A row that is older than the drop still has a value there, and nobody knows its type.
+    if oid.v == 0 || pgsys.slot_attisnull(p, n.to_i32())? { return .None }
+    .Some(Any { oid, d: p.read().tts_values.read_at(n - 1).v, null: false, at: s.at })
+}

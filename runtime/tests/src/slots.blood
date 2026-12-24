@@ -1,0 +1,69 @@
+/// The columns of a row in a slot, by their numbers and with their types.
+namespace runtime_tests
+
+@pg.sql(name: "slotted", """
+    CREATE TABLE slotted (n int4, gone text, amount numeric, word text);
+    INSERT INTO slotted VALUES (7, 'old', 1.50, 'ü'), (NULL, NULL, NULL, NULL), (8, 'old', 2, repeat('long ', 100000));
+    ALTER TABLE slotted DROP COLUMN gone;
+    ALTER TABLE slotted ADD COLUMN later text DEFAULT 'new';
+    CREATE TYPE four AS (n int4, amount numeric, word text, big int8);
+    """)
+
+/// What each column says, with its number, name and type.
+priv fn told_of(cx: aorta.Context, s: aorta.Slot) -> str needs { aorta.Mem } fails { aorta.Error } {
+    let out: Vec<str> = []
+    for c in s.columns()? {
+        let v = s.column(c.place + 1)?
+        if v is .Some(a) { assert a.oid == c.typ && !a.is_null() }
+        let text = match v { .Some(a) => (a.text(cx)? ?? "").to_owned(), .None => "null" }
+        out.push("${c.place + 1} ${c.name} ${aorta.Mem.type_name(c.typ.v)?} ${if text.len() > 20 { "${text.len()} bytes" } else { text }}")
+    }
+    std.text.join(out, ", ")
+}
+priv fn no_column(s: aorta.Slot, n: u64) -> str needs { aorta.Mem } { try { let _ = s.column(n)?; "" } catch { e => "${e.sqlstate()} ${e.message}" } }
+
+priv fn number_in_catalog(name: str, kind: str) -> pgsys.Oid needs { pgsys.Raw } fails { aorta.Error } { pgsys.Oid { v: std.num.parse_u32(query("select '$name'::$kind::oid")?) ?? 0 } }
+
+/// A heap slot, with the types of `pgapi`: what is read ends before the next row comes.
+@pg.test pub fn a_row_of_a_table(cx: aorta.Context) needs { aorta.Mem, pgapi.Transaction, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+    let t = pgapi.table_open(number_in_catalog("slotted", "regclass")?, pgapi.AccessShareLock {})?
+    defer pgapi.table_close(move t, pgapi.AccessShareLock {})
+    let slot = pgsys.table_slot_create(t.rel().raw(), std.ffi.MutPtr.null())?
+    let scan = pgsys.table_beginscan_strat(t.rel().raw(), pgsys.GetActiveSnapshot(), 0, std.ffi.MutPtr.null(), true, true)?
+    let at = pgapi.exclusive(pgapi.TupleTableSlot.lent(cx, slot))
+    defer pgapi.done(move at)
+    let said: Vec<str> = []
+    while pgapi.Transaction.table_scan_getnextslot(pgapi.TableScanDesc.lent(cx, scan), 1, mut at)? is .Some(row) {
+        // No column is taken apart yet, and the last is asked for first.
+        assert slot.read().tts_nvalid == 0
+        let s = aorta.Slot.open(cx, row)
+        assert (s.column(5)? ?? fail aorta.Error.new(aorta.INTERNAL_ERROR, "null")).get<aorta.Text>()?.is_some()
+        assert s.column(2)? is .None
+        assert no_column(s, 0) == "42703 the row has no column 0: it has 5, counted from 1"
+        assert no_column(s, 6) == "42703 the row has no column 6: it has 5, counted from 1" && no_column(s, 1 << 32) != ""
+        // After an error too, the row can be read.
+        said.push(told_of(cx, s)?)
+    }
+    pgsys.table_endscan(scan)?
+    pgsys.ExecDropSingleTupleTableSlot(slot)?
+    assert said == ["1 n integer 7, 3 amount numeric 1.50, 4 word text ü, 5 later text new"
+        "1 n integer null, 3 amount numeric null, 4 word text null, 5 later text new"
+        "1 n integer 8, 3 amount numeric 2, 4 word text 500000 bytes, 5 later text new"]
+}
+/// A virtual slot, whose arrays were filled by hand.
+@pg.test pub fn a_row_of_values(cx: aorta.Context) needs { aorta.Mem, pgsys.Raw } fails { aorta.Error } {
+    let d = pgsys.lookup_rowtype_tupdesc_copy(number_in_catalog("four", "regtype")?, -1)?
+    let slot = pgsys.MakeSingleTupleTableSlot(d, pgsys.Globals.TTSOpsVirtual())?
+    let (values, nulls) = (slot.read().tts_values, slot.read().tts_isnull)
+    let (amount, word) = (cx.numeric("12.5")?, cx.text("some text")?)
+    values.write_at(0, pgsys.Int32GetDatum(-3)?)
+    values.write_at(1, amount.datum())
+    values.write_at(2, word.datum())
+    for i in 0u64..4 { nulls.write_at(i, i == 3) }
+    let _ = pgsys.ExecStoreVirtualTuple(slot)?
+    let s = aorta.Slot.open(cx, pgapi.slot_is_filled(pgapi.TupleTableSlot.lent(cx, slot)))
+    assert told_of(cx, s)? == "1 n integer -3, 2 amount numeric 12.5, 3 word text some text, 4 big bigint null"
+    if s.column(1)? is .Some(a) { assert a.get<i32>()? == .Some(-3) } else { assert false }
+    for n in [0u64, 5] { assert no_column(s, n) == "42703 the row has no column $n: it has 4, counted from 1" }
+    pgsys.ExecDropSingleTupleTableSlot(slot)?
+}

@@ -31,7 +31,7 @@ infer -> pick -> read -> refute -> import and test -> sample -> repair the analy
 | [`reviewed.jsonl`](reviewed.jsonl) | the answers of readers. One with `"whole": true` replaces what was inferred | this loop |
 | [`read.txt`](read.txt) | a digest of the C code that each answer was read from | `tool/reread --accept` |
 | [`macros.txt`](macros.txt) | macros, with the C type that they get as a function. `quiet`: cannot raise an error. `&`: the macro changes that argument | `tool/macros`, never by hand |
-| [`instead.txt`](instead.txt) | what to write in Blood for a macro that cannot be a function; `aorta show` prints it | by hand |
+| [`instead.txt`](instead.txt) | what to write in Blood for a macro that cannot be a function, or in place of a name that is bound; `aorta show` prints it | by hand |
 | [`since.txt`](since.txt) | the symbols that each minor added to the server | `tool/linux/since` |
 | [`core.txt`](core.txt) | the few macros and functions that the runtime itself needs | by hand |
 
