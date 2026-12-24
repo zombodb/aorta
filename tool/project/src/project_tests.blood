@@ -1,0 +1,69 @@
+namespace project
+
+priv fn told(text: str) -> str { try { let s = settings_of(text)?; "${s.versions.len()} ${s.usual} ${s.timeout} ${s.jobs}" } catch { base.Stop { why, .. } => why } }
+test "settings and their defaults" {
+    assert told("[postgres]\nversions = [15, 18]\n") == "2 18 30 0"
+    assert told("[postgres]\nversions = [15, 18]\ndefault = 15\n[test]\ntimeout = 5\njobs = 2\n") == "2 15 5 2"
+}
+test "mistakes in aorta.toml are named" {
+    assert told("[postgres]\nversion = 15\n") == "aorta.toml:2: unknown key `postgres.version`. Did you mean `postgres.versions`?"
+    assert told("[postgres]\nversions = [15]\ndefault = 16\n") == "aorta.toml: `default` is not one of `versions`"
+    assert told("[test]\njobs = 0\n") == "aorta.toml:2: `test.jobs` must be a whole number above 0"
+    assert told("# geo\n[postgres]\nversions = [15]\n[extension]\n  superuser = 1\n") == "aorta.toml:5: `extension.superuser` must be true or false"
+    assert told("[packages]\n") == "aorta.toml: unknown key `[packages]`"
+    assert told("aorta = 1\n") == "aorta.toml: `aorta` must be a string"
+    assert told("") == "aorta.toml: [postgres] needs `versions`, such as [17, 18]"
+}
+test "what the extension is, and how its development server runs" {
+    let r = try { settings_of("[extension]\nversion = \"1.2\"\nrequires = [\"hstore\"]\nrelocatable = false\n[postgres]\nversions = [18]\n[run]\nconf = { jit = false, work_mem = \"1MB\", max_connections = 9 }\ncreate = [\"citext\"]\n")? } catch { _ => Settings { versions: [], usual: 0 } }
+    assert r.control.version == "1.2" && r.control.extensions == ["hstore"] && !r.control.relocatable && r.create == ["citext"]
+    assert r.conf == ["jit=off", "work_mem=1MB", "max_connections=9"]
+}
+test "a project for another release says how to get that one" {
+    assert told("aorta = \"${base.VERSION}\"\n[postgres]\nversions = [18]\n") == "1 18 30 0"
+    let other = told("# mine\naorta = \"9.9.9\"\n[postgres]\nversions = [18]\n")
+    assert other.starts_with("aorta.toml:2: this project is for aorta 9.9.9, and this is ${base.VERSION}.") && other.contains("aorta self-update 9.9.9")
+}
+test "the name of a package" { assert package_name("Package {\n    name: \"geo\"\n    src: \"src\" }") == .Some("geo") }
+test "the major of every kind of version" {
+    assert postgres.major_of("PostgreSQL 18.6") == .Some(18)
+    assert postgres.major_of("PostgreSQL 19rc1") == .Some(19)
+    assert postgres.major_of("nonsense") == .None
+}
+test "a project is found from a directory inside it" {
+    provide { std.sys.MemFs } {
+        let r = try {
+            std.sys.Fs.make_dir_all("/p/src/deep")?
+            std.sys.write_text("/p/aorta.toml", "[postgres]\nversions = [18]\n")?
+            std.sys.write_text("/p/package.blood", "Package { name: \"p\" }")?
+            let p = find_project("/p/src/deep")?
+            "${p.root} ${p.name}"
+        } catch { e => "failed" }
+        assert r == "/p p"
+    }
+}
+priv fn said(files: Vec<(str, str)>) -> str {
+    provide { std.sys.MemFs } {
+        try {
+            std.sys.Fs.make_dir_all("/p/src")?
+            std.sys.write_text("/p/package.blood", "Package { name: \"p\" }")?
+            for (name, text) in files { std.sys.write_text("/p/src/$name", text)? }
+            let w = project(Project { root: "/p", name: "p", settings: Settings { versions: [16, 17], usual: 17 } })?
+            std.text.join([f.1.clone() for f in w.at(16)], "|")
+        } catch { base.Stop { why, .. } => why, Faults { all } => std.text.join(["${f.file}:${f.line}:${f.col}: ${f.why}" for f in all], "\n"), _ => "io" }
+    }
+}
+test "a project is read once, and written for each major" {
+    assert said([("a.blood", "namespace p\n@pg.only(max: 16) fn f() { }\n@pg.only(min: 17) fn f() { }")]) == "Package { name: \"p\" }|namespace p\n                  fn f() { }\n                            "
+}
+test "what is wrong in every file is told at once" {
+    assert said([("a.blood", "namespace p\n@pg.fnn pub fn f() { }"), ("b.blood", "namespace p\n@pg.only(max: 15) fn f() { }")]) == "src/a.blood:2:1: there is no @pg.fnn. Did you mean `fn`?\nsrc/b.blood:2:1: no Postgres version of this project includes this: it builds for 16, 17"
+    assert said([("a_tests.blood", "namespace p\n@pg.test pub fn f() { }")]).starts_with("src/a_tests.blood:2:1: `f` cannot be here")
+}
+
+test "[bindings] adds headers and the types of macros" {
+    let s = settings_of("[postgres]\nversions = [18]\n[bindings]\nheaders = [\"a/b.h\"]\ninclude_dirs = [\"c\"]\nmacros = { IsOdd = \"bool (int n)\" }\n")?
+    assert s.more == bindgen.More { headers: ["a/b.h"], include_dirs: ["c"], macros: [("IsOdd", "bool (int n)")] }
+    assert s.more.signatures() == "\tbool IsOdd(int n)\n"
+    assert told("[postgres]\nversions = [18]\n[bindings]\nmacros = { IsOdd = \"bool\" }\n") == "aorta.toml:4: `bindings.macros.IsOdd` must be a result and the arguments with their names, such as \"bool (Page page)\""
+}

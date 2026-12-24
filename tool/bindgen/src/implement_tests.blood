@@ -1,0 +1,55 @@
+/// Layers of invented callbacks, and what the glue gets for them.
+namespace bindgen
+
+priv const AUTHOR: str = "namespace ext\npub layer OnStart: pgapi.start_hook needs { pgapi.Chain, std.Unsafe } {\n    fn call(move h: pgapi.start) { let f = { a: u64 => a }; other(q, 1) }\n}\npub layer Rows: callbacks.scan_callback_mine {\n    fn call(at: u64, pair: (u64, Map<str, u64>), mut state: Vec<Row>) { }\n}\nlayer Shown: Printing { fn print() { } }\n"
+
+priv fn piece(callback: str, kind: str, service: str, required: bool) -> str {
+    std.json.encode(Piece { callback: callback.clone(), kind: kind.clone(), service: service.clone(), required, transaction: true, default: if kind == "hook" { "standard_start" } else { "" }, header: "a.h", head: "(a0: u64)", body: "@NAME@ @STATE@", c: "entry_@NAME@;", typed: "@NAME@ @WITH@ @STATE@", state: if kind == "parameter" { 3 } else { 0 } })
+}
+priv fn joined(text: str) -> Joined {
+    let all: Vec<str> = [piece("start_hook", "hook", "start_hook", false), piece("scan(callback)", "parameter", "@NAME@", true), piece("Table.open", "member", "Table_calls", true), piece("Table.check", "member", "Table_calls_anytime", true), piece("Table.extra", "member", "Table_extra_calls", false)]
+    try { implement(std.text.join(all, "\n"), layers_in("a.blood", text))? } catch { e => { assert std.text.show(e) == ""; Joined {} } }
+}
+
+test "layers are found with their service, line and parameters" {
+    let l = layers_in("a.blood", AUTHOR)
+    assert [x.name.clone() for x in l] == ["ext.OnStart", "ext.Rows", "ext.Shown"]
+    assert [x.service.clone() for x in l] == ["pgapi.start_hook", "callbacks.scan_callback_mine", "Printing"]
+    assert [x.at for x in l] == [2, 5, 8]
+    assert l[1].operations == [("call", ["at: u64", "pair: (u64, Map<str, u64>)", "mut state: Vec<Row>"])]
+    assert !l[2].public
+}
+test "a hook and an argument are joined, with the author's own state" {
+    let j = joined(AUTHOR)
+    assert j.problems == []
+    assert j.entries == [("@export(\"aorta_on_start_hook\") pub fn on_start_hook(a0: u64)", ["pgapi.Transaction, aorta.Spi.Live, pgapi.Backend, pgapi.Fields, pgapi.Chain", "ext.OnStart"], "start_hook "), ("@export(\"aorta_on_scan_callback_mine\") pub fn on_scan_callback_mine(a0: u64)", ["pgapi.Transaction, aorta.Spi.Live, pgapi.Backend, pgapi.Fields", "ext.Rows"], "scan_callback_mine Vec<ext.Row>")]
+    assert j.callbacks.ends_with("scan_callback_mine scan_mine Vec<ext.Row>")
+    assert j.symbols == ["standard_start"]
+    assert j.init.contains("pgsys.Globals.start_hook()")
+}
+test "an extension without callbacks gets nothing" { assert joined("namespace ext\nlayer Shown: Printing { }\n") == Joined {} }
+test "a table without a required member, a second layer and a private one are mistakes" {
+    let table = "namespace ext\npub layer T: pgapi.Table_calls { }\n"
+    assert joined(table).problems == [(0, "Postgres calls more of Table than this extension has: check (pgapi.Table_calls_anytime)")]
+    assert joined("${table}pub layer U: pgapi.Table_calls_anytime { }\n").problems == []
+    assert joined("${AUTHOR}pub layer Two: pgapi.start_hook { }\n").problems[0].1.starts_with("Postgres can call only one layer")
+    assert joined("namespace ext\nlayer P: pgapi.start_hook { }\n").problems[0].1.contains("must be `pub`")
+}
+
+/// Two events: at the first an error is allowed.
+priv const EVENTS: str = """
+{"callback":"At(callback)","kind":"parameter","service":"@NAME@","required":true,"transaction":false,"default":"","header":"a.h","head":"(a0: u32)","body":"","c":"C @NAME@","typed":"@NAME@ @STATE@ @WITH@;","state":1,"events":[{"name":"end","value":3,"transaction":true,"body":"@EVENT@ @STATE@","typed":"typed @EVENT@;"},{"name":"end_all","value":4,"transaction":false,"body":"@EVENT@ @STATE@","typed":"typed @EVENT@;"}],"which":"a0"}
+"""
+priv fn at_events(text: str) -> Joined { try { implement(EVENTS, layers_in("a.blood", text))? } catch { e => { assert std.text.show(e) == ""; Joined {} } } }
+
+test "the layers for the events of one callback are joined, each with what holds there" {
+    let j = at_events("namespace ext\npub layer A: callbacks.At_callback_end_all_mine { fn call(mut s: Row) { } }\npub layer B: callbacks.At_callback_end_mine { fn call(mut s: Row) { } }\n")
+    assert j.problems == []
+    assert j.entries == [("@export(\"aorta_on_At_callback_mine\") pub fn on_At_callback_mine(a0: u32)", [], "match a0 { 4 => { provide { pgapi.Backend, pgapi.Fields } { provide { ext.A } { At_callback_end_all_mine ext.Row } } }, 3 => { provide { pgapi.Transaction, aorta.Spi.Live, pgapi.Backend, pgapi.Fields } { provide { ext.B } { At_callback_end_mine ext.Row } } }, _ => {} }")]
+    assert j.callbacks.ends_with("typed At_callback_end_all_mine;typed At_callback_end_mine;At_callback_mine ext.Row At_mine;")
+}
+test "one layer for all events, and two kinds of state, are mistakes" {
+    assert at_events("namespace ext\npub layer A: callbacks.At_callback { fn call(e: u32, mut s: Row) { } }\n").problems == [(0, "Postgres calls it at several events, and each has a service: callbacks.At_callback_end, callbacks.At_callback_end_all")]
+    let two = "namespace ext\npub layer A: callbacks.At_callback_end { fn call(mut s: Row) { } }\npub layer B: callbacks.At_callback_end_all { fn call(mut s: i32) { } }\n"
+    assert at_events(two).problems == [(1, "the state of `ext.B` is i32, and that of `ext.A` is ext.Row: all events of At_callback get the same one")]
+}

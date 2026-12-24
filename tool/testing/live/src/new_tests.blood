@@ -1,0 +1,262 @@
+/// From `aorta new` to a query, and what someone gets who makes a mistake.
+namespace live
+
+fn did(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } {
+    let (status, out) = command(args)
+    if status == "code(0)" { out } else { "$status: $out" }
+}
+fn write(file: str, text: str) needs { std.sys.Fs } { std.sys.write_text(file, text) catch { _ => { assert false } } }
+/// A new project in .try, in place of the one from before.
+fn fresh(name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let _ = did(["stop", "-C", ".try/$name"])
+    std.sys.Fs.remove_tree(".try/$name") catch { _ => {} }
+    std.sys.Fs.make_dir_all(".try") catch { _ => {} }
+    let out = did(["new", name.clone(), "-C", ".try"])
+    assert out.contains("src/$name.blood") && out.contains("Next: cd .try/$name && aorta run")
+}
+
+test "from new to a query on every major, and through three edits" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("geo")
+        defer { let _ = did(["stop", "-C", ".try/geo"]) }
+        let all = did(["run", "all", "--no-psql", "--fresh", "-C", ".try/geo"])
+        let n: u64 = 0
+        for m in ["15", "16", "17", "18", "19"] {
+            if !all.contains("pg$m  built in") { continue }
+            n += 1
+            assert did(["run", m.clone(), "-C", ".try/geo", "-c", "select greet('you') || share(7, 2)"]).contains("Hello, you!3")
+            assert did(["run", m.clone(), "-C", ".try/geo", "-c", "create table kept (t text)"]).contains("geo unchanged")
+        }
+        assert n > 0 && all.split("geo created").len() == n + 1
+
+        let file = ".try/geo/src/geo.blood"
+        let text = std.sys.Fs.read_text(file) catch { _ => "" }
+        let run: Vec<str> = ["run", "-C", ".try/geo", "-c", "select greet('you'), count(*) from kept"]
+        write(file, text.replace("Hello, $$name", "Good day, $$name"))
+        let said = did(run)
+        assert said.contains("geo updated") && said.contains("Good day, you! |     0")
+        write(file, "$text\n@pg.fn pub fn twice(n: i32) -> i32 { n * 2 }\n")
+        assert did(["run", "-C", ".try/geo", "-c", "select twice(21) from (select count(*) from kept) k"]).contains("42")
+        // The view stands in the way of the third.
+        assert did(["connect", "-C", ".try/geo", "-c", "create view v as select twice(1)"]).contains("CREATE VIEW")
+        write(file, text)
+        let blocked = did(run)
+        assert blocked.starts_with("code(1)") && blocked.contains("view v depends on function twice(integer)") && blocked.contains("--fresh")
+        assert did(["run", "--fresh", "-C", ".try/geo", "-c", "select greet('you')"]).contains("Hello, you!")
+    }
+}
+
+/// The new project has tests, whose SQL is apart. `run` and `install` take the same script.
+test "the script that is tested is the script that ships, in dev and in release" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("ships")
+        let ships = did(["expand", "18", "-C", ".try/ships"]).trim().clone()
+        assert ships.contains("CREATE FUNCTION greet(") && !ships.contains("test")
+        for how in ["dev", "release"] {
+            let args: Vec<str> = ["test", "18", "-C", ".try/ships"]
+            if how == "release" { args.push("--release") }
+            assert did(args).contains("passed")
+            let tested = std.sys.Fs.read_text(".try/ships/.aorta/pg18/out/test-$how/ships--0.1.0.sql") catch { _ => "" }
+            assert tested.trim() == ships
+        }
+    }
+}
+
+test "the server has the settings that aorta.toml has now, and no others" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("settings")
+        defer { let _ = did(["stop", "-C", ".try/settings"]) }
+        let file = ".try/settings/aorta.toml"
+        let text = std.sys.Fs.read_text(file) catch { _ => "" }
+        let ask: Vec<str> = ["run", "-C", ".try/settings", "-c", "select '<' || current_setting('work_mem') || '/' || current_setting('shared_preload_libraries') || '>'"]
+        assert did(ask).contains("<4MB/>")
+        write(file, "$text\n[run]\nconf = { work_mem = \"66MB\", shared_preload_libraries = \"settings\" }\n")
+        assert did(ask).contains("<66MB/settings>")
+        write(file, "$text\n[run]\nconf = { work_mem = \"nonsense\" }\n")
+        let wrong = did(ask)
+        assert wrong.starts_with("code(1)") && wrong.contains("invalid value for parameter \"work_mem\": \"nonsense\"")
+        write(file, text)
+        assert did(ask).contains("<4MB/>")
+    }
+}
+
+/// The places and messages of a report, or what a program in wrong/ says at its end that they must be.
+fn places(text: str, before: str) -> str {
+    let out: Vec<str> = []
+    for l in text.split("\n") { if l.starts_with("${before}src/") { out.push(l[before.len()..l.len()].clone()) } }
+    std.text.join(out, "\n")
+}
+/// Each program of wrong/ that ends with lines `// COMMAND src/wrong.blood:LINE:COLUMN: message`. A line `// also TEXT` is
+/// for what is told besides.
+fn all_wrong(command_: str, more: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.test.Asserts } {
+    let project = "${command_}_wrong"
+    fresh(project)
+    defer { let _ = did(["stop", "-C", ".try/$project"]) }
+    let n: u64 = 0
+    for e in std.sys.Fs.list("wrong") catch { _ => [] } {
+        let text = std.sys.Fs.read_text("wrong/${e.name}") catch { _ => "" }
+        let want = places(text, "// $command_ ")
+        if want.is_empty() { continue }
+        n += 1
+        write(".try/$project/src/$project.blood", text.replace("namespace wrong", "namespace $project"))
+        let (status, out) = command([command_.clone(), more.clone(), "-C", ".try/$project"])
+        assert status == "code(1)" && !out.contains("glue.blood")
+        for l in text.split("\n") { if l.starts_with("// also ") { assert out.contains(l[8..l.len()]) } }
+        std.test.expect("${e.name}\n${places(out, "").replace(project, "wrong")}", "${e.name}\n$want")
+    }
+    assert n > 0
+}
+test "a mistake is told at the author's own line and column" { provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } { all_wrong("check", "18") } }
+test "so is one that only Postgres finds" { provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } { all_wrong("run", "--no-psql") } }
+test "and the same from aorta test" { provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } { all_wrong("test", "18") } }
+
+/// 1 has `old`, 2 has not and has `later`, 3 has neither: the library of 3 still lets a script create both.
+test "an upgrade gives what a new extension has, or the report says what is missing" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("steps")
+        let (code, about) = (".try/steps/src/steps.blood", ".try/steps/aorta.toml")
+        let toml = (std.sys.Fs.read_text(about) catch { _ => "" }).replace("versions = [15, 16, 17, 18, 19]", "versions = [18]").replace("default = 19", "default = 18")
+        let source = "namespace steps\n@pg.fn pub fn same(n: i32) -> i32 { n }\n"
+        write(about, toml.replace("version = \"0.1.0\"", "version = \"1\""))
+        write(code, "${source}@pg.fn pub fn old(n: i32) -> i32 { n }\n")
+        assert did(["release", "-C", ".try/steps"]).contains("sql/released/steps--1.sql")
+        assert did(["release", "-C", ".try/steps"]).contains("1 is recorded already")
+        write(code, "${source}/// New.\n@pg.fn pub fn later() -> i32 { 1 }\n")
+        assert did(["release", "-C", ".try/steps"]).contains("1 has been released with other SQL")
+        write(about, toml.replace("version = \"0.1.0\"", "version = \"2\""))
+        let todo = did(["test", "-C", ".try/steps"])
+        assert todo.starts_with("code(1)") && todo.contains("write sql/steps--1--2.sql") && todo.contains("create    function later()") && todo.contains("drop      function old(integer)")
+        assert did(["release", "-C", ".try/steps"]).contains("sql/steps--1--2.sql is missing")
+        let script = "drop function old(int);\ncreate function later() returns int language c as 'MODULE_PATHNAME', 'entry_aorta_fn_later';\n"
+        write(".try/steps/sql/steps--1--2.sql", script)
+        let half = did(["test", "-C", ".try/steps"])
+        assert half.starts_with("code(1)") && half.contains("differs   function later(): comment")
+        write(".try/steps/sql/steps--1--2.sql", "${script}nonsense;\n")
+        assert did(["test", "-C", ".try/steps"]).contains("sql/steps--1--2.sql:3")
+        write(".try/steps/sql/steps--1--2.sql", "${script}comment on function later() is 'New.';\n")
+        assert did(["test", "-C", ".try/steps"]).contains("upgrade  1 passed, from 1 ")
+        assert did(["release", "-C", ".try/steps"]).contains("steps--2.sql")
+        write(about, toml.replace("version = \"0.1.0\"", "version = \"3\""))
+        write(code, source)
+        write(".try/steps/sql/steps--2--3.sql", "drop function later();\n")
+        assert did(["test", "-C", ".try/steps"]).contains("upgrade  2 passed, from 1, 2 ")
+    }
+}
+
+/// 1 was written in C: its functions have names that are not ours. The way to 2 needs both of them.
+test "an upgrade from an extension in C, and a slip in the name of a C function" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("before")
+        let about = ".try/before/aorta.toml"
+        write(about, (std.sys.Fs.read_text(about) catch { _ => "" }).replace("versions = [15, 16, 17, 18, 19]", "versions = [18]").replace("default = 19", "default = 18").replace("version = \"0.1.0\"", "version = \"2\""))
+        write(".try/before/src/before.blood", "namespace before\n@pg.fn pub fn later() -> i32 { 1 }\n")
+        std.sys.Fs.make_dir_all(".try/before/sql/released") catch { _ => {} }
+        write(".try/before/sql/released/before--1.sql", "create function \"Old\"(int) returns int language c as 'MODULE_PATHNAME', 'before_wrapper';\ncreate function plain() returns int as 'MODULE_PATHNAME' language c;\n")
+        let script = "drop function \"Old\"(int);\ndrop function plain();\ncreate function later() returns int language c as 'MODULE_PATHNAME',\n    'entry_later';\n"
+        write(".try/before/sql/before--1--2.sql", script)
+        for command in ["check", "test"] {
+            let out = did([command.clone(), "-C", ".try/before"])
+            assert out.starts_with("code(1)") && out.contains("sql/before--1--2.sql:4:6: the library has no function `entry_later`, and no earlier version had it. Did you mean `entry_aorta_fn_later`?")
+        }
+        write(".try/before/sql/before--1--2.sql", script.replace("entry_later", "entry_aorta_fn_later"))
+        std.test.expect(if did(["test", "-C", ".try/before"]).contains("upgrade  1 passed, from 1 ") { "passed" } else { did(["test", "-C", ".try/before"]) }, "passed")
+    }
+}
+
+/// Two libraries that end a server: one when it is loaded, and one that hooks the query which asks whether a test left anything.
+test "a server that crashes at start is told at once, and a hook does not disturb the tests" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("watch")
+        let (code, manifest) = (".try/watch/src/watch.blood", ".try/watch/package.blood")
+        write(manifest, (std.sys.Fs.read_text(manifest) catch { _ => "" }).replace("src: \"src\"", "src: \"src\"\n    ffi: Ffi {}"))
+        write(code, "namespace watch\n@pg.init pub fn start() needs { pgsys.Raw } { std.ffi.MutPtr.from_raw<u64>(8).write(1) }\n@pg.test(conf: \"shared_preload_libraries=watch\") pub fn t() { assert true }\n")
+        let _ = did(["check", "-C", ".try/watch"])
+        let out = did(["test", "-C", ".try/watch"])
+        assert out.starts_with("code(1)") && out.contains("the server crashed at start with shared_preload_libraries=watch: ") && out.contains("0 passed, 1 not run")
+        write(code, "namespace watch\npub layer Watch: pgapi.ExecutorRun_hook needs { pgapi.Chain } { fn call(move h: pgapi.ExecutorRun) -> pgapi.Chained fails { aorta.Error } { h.prev()? } }\n@pg.test pub fn t() { assert true }\n")
+        std.test.expect(if did(["test", "-C", ".try/watch"]).contains("server   1 passed") { "passed" } else { did(["test", "-C", ".try/watch"]) }, "passed")
+    }
+}
+/// `blood check` does not read package.blood, and aorta does not find a symbol on a line of its own. The compilation does.
+test "what check accepts can be built" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("low")
+        write(".try/low/src/low.blood", "namespace low\n@pg.callback_addresses\npub extern service Low {\n    fn pid() -> i32\n        = \"getpid\";\n}\n@pg.fn pub fn one() -> i32 needs { Low } { Low.pid() }\n")
+        let out = did(["check", "-C", ".try/low"])
+        assert out.starts_with("code(4)") && out.contains("symbols: [\"getpid\"]") && !out.contains("host_refused")
+    }
+}
+test "a C symbol that package.blood does not name is told by check" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("symbol")
+        write(".try/symbol/src/symbol.blood", "namespace symbol\n@pg.callback_addresses\npub extern service H { @c_symbol(\"SignalHandlerForConfigReload\") fn reload() -> std.ffi.MutPtr<()>; }\n")
+        let out = did(["check", "-C", ".try/symbol"])
+        assert out.starts_with("code(1)") && out.contains("src/symbol.blood:3:35: package.blood does not name the C symbol `SignalHandlerForConfigReload`: add this to `Package` in package.blood: ffi: Ffi")
+    }
+}
+
+test "show says how to use a name, and lists for a part of one" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let one = did(["show", "18", "table_open"])
+        assert one.contains("pgapi.table_close(move r, lockmode)") && one.contains("Only in a transaction") && one.contains("needs { pgapi.Transaction } fails { aorta.Error }")
+        assert did(["show", "18", "aorta.TimestampTz"]).contains("pub us: i64")
+        assert did(["show", "18", "syscache"]).contains("pgapi.Transaction.SearchSysCache1")
+        assert did(["show", "18", "ERRCODE_DIVISION_BY_ZERO", "--json"]).contains("\"kind\":\"constant\"")
+        assert did(["show", "18", "@pg.guc"]).contains("It goes on: operation")
+        assert !did(["show", "18", "aorta.with_setting"]).contains("has to be ended")
+        assert did(["show", "18", "nonsense"]).starts_with("code(1)")
+        let min = did(["show", "18", "std.num.min"])
+        assert min.contains("It raises no error.") && !min.contains("pgapi.")
+        for name in ["Vec", "std.text", "sort_by"] { assert did(["show", "18", name.clone()]).contains("This is of Blood's own library") }
+        assert did(["show", "18", "aorta.warn"]).starts_with("aorta.warning ") && did(["show", "18", "insert"]).contains("pgsys.")
+        assert did(["help", "test"]) == did(["test", "--help"]) && did(["help"]) == did(["--help"])
+        // What Blood does better comes before what the C function wants.
+        let copy = did(["show", "18", "SPI_copytuple"])
+        assert copy.contains("In Blood: The rows of `cx.rows(sql, args)`") && (copy.find("In Blood") ?? 0) < (copy.find("In C") ?? 0)
+        // What is not bound has a reason, and what takes its place is there.
+        assert did(["show", "18", "PG_GETARG_INT32"]).contains("In Blood: An argument of the function")
+        assert did(["show", "18", "errmsg"]).contains("not bound") && did(["show", "18", "errmsg"]).contains("aorta.Error {")
+        for text in std.sys.Fs.read_text("../../../rules/instead.txt")?.split("`") {
+            let name = text[0..std.num.min(text.find("(") ?? text.len(), text.find("<") ?? text.len())].clone()
+            if !["aorta.", "pgapi.", "pgsys.", "std."].any({ p => name.starts_with(p) }) || name.contains(" ") { continue }
+            std.test.expect(if did(["show", "18", name.clone()]).starts_with("code(") { name.clone() } else { "" }, "")
+        }
+    }
+}
+/// A header of the author's, with a macro whose types aorta.toml gives. A change of the header makes new bindings.
+test "a project adds a header" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("more_c")
+        let root = ".try/more_c"
+        std.sys.Fs.make_dir_all("$root/c") catch { _ => { assert false } }
+        write("$root/c/shape.h", "#include \"postgres.h\"\ntypedef struct Shape { int32 width; int32 height; } Shape;\n#define ShapeArea(s) ((s)->width * (s)->height)\nstatic inline int32 twice(int32 n) { return n * 2; }\n")
+        write("$root/aorta.toml", "${std.sys.Fs.read_text("$root/aorta.toml")?}\n[bindings]\nheaders = [\"shape.h\"]\ninclude_dirs = [\"c\"]\nmacros = { ShapeArea = \"int32 (Shape *shape)\" }\n")
+        let package = std.sys.Fs.read_text("$root/package.blood")?
+        write("$root/package.blood", "${package[0..package.rfind("}") ?? 0]}    ffi: Ffi {}\n}\n")
+        write("$root/src/more_c.blood", "namespace more_c\n@pg.fn pub fn area(cx: aorta.Context, w: i32, h: i32) -> i32 needs { pgsys.Raw } fails { aorta.Error } {\n    let s: std.ffi.MutPtr<pgsys.Shape> = cx.zeroed()?\n    s.write(pgsys.Shape { width: w, height: h })\n    pgsys.twice(pgsys.ShapeArea(s)?)?\n}\n")
+        let out = did(["run", "18", "-C", root.clone(), "-c", "select area(3, 4)"])
+        std.test.expect(if out.contains(" 24") { "" } else { out }, "")
+        write("$root/c/shape.h", std.sys.Fs.read_text("$root/c/shape.h")?.replace("n * 2", "n * 3"))
+        let again = did(["run", "18", "-C", root.clone(), "-c", "select area(3, 4)"])
+        std.test.expect(if again.contains(" 36") { "" } else { again }, "")
+        assert did(["show", "18", "ShapeArea", "-C", root.clone()]).contains("pub fn ShapeArea(shape: std.ffi.MutPtr<Shape>) -> i32")
+        let _ = did(["stop", "-C", root.clone()])
+    }
+}
+/// The script says where each object comes from. That is no change of the objects, so a table that uses them is no obstacle.
+test "a line that moves keeps the tables, and a changed object is told" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        fresh("moved")
+        let code = "namespace moved\n@pg.enum pub enum Mood { Sad, Glad }\n@pg.fn pub fn one() -> i32 { 1 }\n"
+        write(".try/moved/src/moved.blood", code)
+        let first = did(["run", "--fresh", "-C", ".try/moved", "-c", "create table t (m mood); insert into t values ('glad')"])
+        assert !first.starts_with("code(")
+        write(".try/moved/src/moved.blood", code.replace("@pg.enum", "// A line.\n\n@pg.enum").replace("{ 1 }", "{ 2 }"))
+        let second = did(["run", "-C", ".try/moved", "-c", "select m, one() from t"])
+        assert second.contains("with its tables and data as they were") && second.contains("glad") && second.contains("2")
+        write(".try/moved/src/moved.blood", code.replace("Glad", "Glad, Mad"))
+        let third = did(["run", "-C", ".try/moved", "-c", "select 1"])
+        assert third.starts_with("code(1)") && third.contains("the SQL of moved has changed, and objects of yours in database moved use the old one")
+        let _ = did(["stop", "-C", ".try/moved"])
+    }
+}

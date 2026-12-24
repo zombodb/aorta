@@ -1,0 +1,100 @@
+namespace live
+
+/// Runs `aorta test` on a project with these arguments: its exit status and what it said.
+fn aorta(project: str, args: Vec<str>) -> (str, str) needs { std.sys.Process, std.sys.Env } {
+    let all: Vec<str> = ["test", "-C", project.clone()]
+    for a in args { all.push(a.clone()) }
+    command(all)
+}
+/// AORTA names the program.
+fn command(args: Vec<str>) -> (str, str) needs { std.sys.Process, std.sys.Env } { command_of(std.sys.Env.var("AORTA") ?? "aorta", args) }
+fn command_of(program: str, args: Vec<str>) -> (str, str) needs { std.sys.Process, std.sys.Env } {
+    let argv: Vec<str> = [program.clone()]
+    for a in args { argv.push(a.clone()) }
+    let c = std.sys.argv_command(argv)
+    c.stdout = .Capture
+    c.stderr = .Capture
+    let r = std.sys.Process.run_status(c) catch { e => return ("cannot run ${argv[0]}", std.text.show(e)) }
+    (std.text.show(r.status), "${r.stdout}${r.stderr}")
+}
+/// The part of a report about one test.
+fn about(report: str, name: str) -> str {
+    for part in report.split("\n\n") { if part.contains("broken.$name ") { return part.clone() } }
+    ""
+}
+
+test "each way to go wrong is reported for the test that did" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        let (status, out) = aorta("broken", ["--timeout", "1", "-j", "4"])
+        assert status == "code(1)"
+        assert out.contains("server   3 passed, 4 failed, 2 crashed, 2 timed out, 1 not run")
+        assert about(out, "fails_with_the_wrong_sqlstate").starts_with("FAILED") && about(out, "fails_with_the_wrong_sqlstate").contains("expected SQLSTATE 22P02, got 22012: division by zero")
+        assert about(out, "fails_for_want_of_an_error").contains("expected an error (zero), but it passed")
+        assert about(out, "fails_with_a_trap").contains("Blood trap: assertion_failed") && about(out, "fails_with_a_trap").contains("source  assert two == 3") && about(out, "fails_with_a_trap").contains("left   2\n  right  3")
+        assert about(out, "fails_with_interrupts_held").contains("left behind: interrupts held 1 and 0 times")
+        for name in ["crashes", "crashes_too"] { assert about(out, name).starts_with("CRASHED") && about(out, name).contains("was terminated by signal") }
+        assert about(out, "hangs").starts_with("TIMED OUT") && about(out, "hangs").contains("canceled after 1 s")
+        assert about(out, "hangs_without_a_check").contains("ignored the cancel")
+        assert out.contains("the server did not start with") && out.contains("work_mem=nonsense")
+    }
+}
+test "tests that pass alone give 0, and what stops at the first failure says so" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        assert aorta("broken", ["passes"]).0 == "code(0)"
+        let (status, out) = aorta("broken", ["fails", "-x", "-j", "1"])
+        assert status == "code(1)" && out.contains("server   0 passed") && out.contains(" not run")
+    }
+}
+test "each major has the code that its gates give it" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        for (major, says) in [("16", "server   2 passed, 3 not for pg16"), ("17", "server   2 passed, 3 not for pg17"), ("18", "server   3 passed, 2 not for pg18")] {
+            let (status, out) = aorta("gated", [major.clone()])
+            assert status == "code(0)" && out.contains(says)
+            assert out.contains(if major == "17" { "pure     1 passed" } else { "pure     0 passed" })
+        }
+    }
+}
+
+/// `NAME CODE` of every function with `// refused: CODE` above it, in order of name.
+fn expected(file: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch { _ => "" }
+    let out: Vec<str> = []
+    let code = ""
+    for line in text.split("\n") {
+        if line.starts_with("// refused: ") { code = line[12..line.len()].clone() }
+        else if !code.is_empty() { out.push("${line[7..line.find("(") ?? 7]} $code"); code = "" }
+    }
+    out
+}
+/// The same from `[access] rejected live_view: why (misuse:misuse.in_a_map) at src/..`. Errors in other packages are not
+/// this test's subject.
+fn refused(report: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in report.split("\n") {
+        let halves = line.split("] rejected ")
+        if halves.len() < 2 { continue }
+        let rest = halves[1].clone()
+        let code = rest.split(" ")[0].replace(":", "")
+        let parts = rest.split("misuse.")
+        if parts.len() > 1 { out.push("${parts[1].split(")")[0]} $code") }
+    }
+    out
+}
+test "what must not compile does not, for the reason that is written above it" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        assert aorta("misuse", []).0 == "code(0)"            // Blood builds what is used. This has made the workspace.
+        let c = std.sys.argv_command([std.sys.Env.var("AORTA_BLOOD") ?? "blood", "check", "--all-errors"])
+        c.cwd = "misuse/.aorta/pg18/test-ws"
+        c.stdout = .Capture
+        c.stderr = .Capture
+        let r = try { std.sys.Process.run_status(c)? } catch { _ => { assert false; return } }
+        let want = expected("misuse/src/contexts.blood")
+        for x in expected("misuse/src/values.blood") { want.push(x.clone()) }
+        let got = refused("${r.stdout}${r.stderr}")
+        // One mistake may be refused for a second reason too.
+        let named = [w.split(" ")[0].clone() for w in want]
+        got.retain(|g| want.contains(g) || !named.contains(g.split(" ")[0]))
+        want.sort(); got.sort()
+        assert want.len() > 30 && std.text.join(got, "\n") == std.text.join(want, "\n")
+    }
+}

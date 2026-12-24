@@ -1,0 +1,88 @@
+/// The GIN classes: `bloodstore_ops` for `@>`, `?`, `?|` and `?&`, and the smaller `bloodstore_pair_ops` for `@>` alone.
+/// GIN hands over addresses, and gets addresses back.
+namespace bloodstore
+
+const CONTAINS: i16 = 1
+const HAS_KEY: i16 = 2
+const HAS_ONE: i16 = 3
+const HAS_ALL: i16 = 4
+
+/// The entries of a stored map.
+@pg.fn(immutable, parallel_safe)
+pub fn bloodstore_entries(cx: aorta.Context, m: Store, n: std.ffi.MutPtr<i32>) -> std.ffi.MutPtr<pgsys.Datum> needs { pgsys.Raw, aorta.Mem } fails { aorta.Error } {
+    let all = pair_entries(m)
+    for k in key_entries(m) { all.push(k.clone()) }
+    listed_for_gin(cx, all, n)?
+}
+/// Its pairs alone.
+@pg.fn(immutable, parallel_safe)
+pub fn bloodstore_pairs(cx: aorta.Context, m: Store, n: std.ffi.MutPtr<i32>) -> std.ffi.MutPtr<pgsys.Datum> needs { pgsys.Raw, aorta.Mem } fails { aorta.Error } { listed_for_gin(cx, pair_entries(m), n)? }
+
+fn listed_for_gin(cx: aorta.Context, entries: Vec<Vec<u8>>, n: std.ffi.MutPtr<i32>) -> std.ffi.MutPtr<pgsys.Datum> needs { pgsys.Raw, aorta.Mem } fails { aorta.Error } {
+    n.write(entries.len().to_i32())
+    let all: Vec<pgsys.Datum> = []
+    for e in entries { all.push(cx.bytes(e)?.datum()) }
+    cx.place_all(all)?
+}
+
+/// The entries to look for. What is on the right of the operator is a map, a key or a list of keys. `hashed` says of each entry
+/// whether it is a hash.
+@pg.fn(immutable, parallel_safe)
+pub fn bloodstore_wanted(cx: aorta.Context, @pg.arg(type: "bloodstore") right: pgsys.Datum, n: std.ffi.MutPtr<i32>, operator: i16, partial: std.ffi.MutPtr<()>, hashed: std.ffi.MutPtr<std.ffi.MutPtr<u64>>, nulls: std.ffi.MutPtr<()>, mode: std.ffi.MutPtr<i32>) -> std.ffi.MutPtr<pgsys.Datum> needs { pgsys.Raw, aorta.Mem } fails { aorta.Error } {
+    let entries = wanted(cx, right, operator)?
+    // Every map has all of nothing.
+    if entries.is_empty() && operator != HAS_ONE { mode.write(pgsys.GIN_SEARCH_MODE_ALL) }
+    let flags: Vec<u64> = [if is_hashed(e) { 1u64 } else { 0 } for e in entries]
+    hashed.write(cx.place_all(flags)?)
+    listed_for_gin(cx, entries, n)?
+}
+fn wanted(cx: aorta.Context, right: pgsys.Datum, operator: i16) -> Vec<Vec<u8>> needs { pgsys.Raw, aorta.Mem } fails { aorta.Error } {
+    match operator {
+        CONTAINS => pair_entries(Store.from_datum(cx, right)?)
+        HAS_KEY => [key_entry(aorta.Text.from_datum(cx, right).as_str()?)]
+        _ => key_entries(key_set(owned(aorta.array_in<aorta.Text>(cx, right.v))?).view())
+    }
+}
+/// Whether a map fits, going by what GIN knows of its entries. GIN needs no other function for this, and reads the map only
+/// after a "maybe".
+@pg.fn(immutable, parallel_safe)
+pub fn bloodstore_fits(found: std.ffi.MutPtr<i8>, operator: i16, @pg.arg(type: "bloodstore") right: pgsys.Datum, n: i32, hashed: std.ffi.MutPtr<u64>, entries: std.ffi.MutPtr<()>, nulls: std.ffi.MutPtr<()>) -> i8 needs { pgsys.Raw } {
+    let of = n.to_u64()
+    let answer = if operator == HAS_ONE { one_there(of) { i => known(found.read_at(i), hashed.read_at(i)) } } else { all_there(of) { i => known(found.read_at(i), hashed.read_at(i)) } }
+    match answer { .No => 0, .Yes => 1, .Maybe => 2 }
+}
+fn known(found: i8, hashed: u64) -> Answer { if found == 0 { .No } else if found == 1 && hashed == 0 { .Yes } else { .Maybe } }
+
+@pg.sql(name: "gin", requires: [bloodstore_entries, bloodstore_pairs, bloodstore_wanted, bloodstore_fits, contains, exist, exists_any, exists_all], """
+CREATE OPERATOR CLASS bloodstore_ops DEFAULT FOR TYPE bloodstore USING gin AS
+    OPERATOR 1 @>,
+    OPERATOR 2 ? (bloodstore, text),
+    OPERATOR 3 ?| (bloodstore, text[]),
+    OPERATOR 4 ?& (bloodstore, text[]),
+    FUNCTION 1 byteacmp(bytea, bytea),
+    FUNCTION 2 bloodstore_entries(bloodstore, internal),
+    FUNCTION 3 bloodstore_wanted(bloodstore, internal, int2, internal, internal, internal, internal),
+    FUNCTION 6 bloodstore_fits(internal, int2, bloodstore, int4, internal, internal, internal),
+    STORAGE bytea;
+CREATE OPERATOR CLASS bloodstore_pair_ops FOR TYPE bloodstore USING gin AS
+    OPERATOR 1 @>,
+    FUNCTION 1 byteacmp(bytea, bytea),
+    FUNCTION 2 bloodstore_pairs(bloodstore, internal),
+    FUNCTION 3 bloodstore_wanted(bloodstore, internal, int2, internal, internal, internal, internal),
+    FUNCTION 6 bloodstore_fits(internal, int2, bloodstore, int4, internal, internal, internal),
+    STORAGE bytea;
+""")
+
+/// Searches that find much, little, everything and nothing, with lists that have NULLs and keys that are not there.
+@pg.test pub fn gin_finds_what_a_scan_finds() needs { aorta.testing.Server } fails { aorta.Error } {
+    index_and_scan_agree("gin (m)", ["@>", "?", "?|", "?&"])?
+    index_and_scan_agree("gin (m bloodstore_pair_ops)", ["@>"])?
+}
+/// `status` and `prev` have the same values, so what each finds alone is in many more maps than fit.
+@pg.test pub fn gin_finds_no_map_in_vain() needs { aorta.testing.Server } fails { aorta.Error } {
+    aorta.testing.Server.run("create temp table t as select bloodstore(array['status', 'prev'], array[(array['open', 'done'])[1 + i % 2], (array['open', 'done'])[1 + i / 2 % 2]]) m from generate_series(1, 1000) i")?
+    aorta.testing.Server.run("create index on t using gin (m)")?
+    aorta.testing.Server.run("set local enable_seqscan = off")?
+    let plan = ask("explain (analyze, format json) select from t where m @> 'status=>open, prev=>done'")?
+    assert plan.contains("\"Actual Rows\": 250") && plan.contains("\"Rows Removed by Index Recheck\": 0")
+}

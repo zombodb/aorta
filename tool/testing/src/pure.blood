@@ -1,0 +1,44 @@
+/// The project's ordinary tests, which `blood test` runs without a server.
+namespace testing
+
+@derive(std.Json) priv struct Observation { stop: str, detail: str }
+@derive(std.Json) priv struct Choice { name: str, refusal: str, observation: Option<Observation> }
+@derive(std.Json) priv struct Refusal { name: str, why: str }
+@derive(std.Json) priv struct Answer { ok: bool, cached: u64, passed: u64, skipped: u64, choices: Vec<Choice>, refusals: Vec<Refusal> }
+
+@derive(Eq, Show) pub struct Pure { pub passed: u64, pub cached: u64, pub skipped: u64, pub failed: Vec<(str, str)> }
+
+/// Reads what `blood test --json` prints. A mistake outside of a test, such as a syntax error, stops them all: Blood then
+/// names no test, and only `refusals` has it. A filter may be meant for the server tests, so one that matches nothing here is
+/// not a failure.
+pub fn pure_of(json: str) -> Pure fails { std.json.Bad } {
+    let a = std.json.decode<Answer>(json)?
+    let out = Pure { passed: a.passed, cached: a.cached, skipped: a.skipped, failed: [] }
+    for c in a.choices {
+        if !c.refusal.is_empty() { out.failed.push((c.name.clone(), c.refusal.clone())) }
+        else if c.observation is .Some(o) { if o.stop != "Complete" { out.failed.push((c.name.clone(), o.detail.trim().clone())) } }
+    }
+    for f in a.refusals { if f.why == "no matching tests" { continue }
+        out.failed.push((if f.name == "request" { "all ordinary tests" } else { f.name.clone() }, f.why.clone())) }
+    if !a.ok && a.refusals.is_empty() && out.failed.is_empty() { out.failed.push(("all ordinary tests", "blood test failed, and does not say why")) }
+    out
+}
+
+/// `-k` gives Blood the filters. No file is named, although only the author's have tests: for a file, Blood first looks
+/// through all of the bindings for tests that reach it, which takes ten seconds after every edit.
+pub fn run_pure(blood: Vec<str>, workspace: str, files: Vec<(str, str)>, filters: Vec<str>, release: bool, timeout: u64) -> Pure needs { std.sys.Process } fails { base.Stop } {
+    if !files.any({ f => "\n${f.1}".contains("\ntest \"") }) { return Pure { passed: 0, cached: 0, skipped: 0, failed: [] } }
+    let argv = blood.clone()
+    argv.push("test")
+    argv.push("--json")
+    argv.push("--timeout")
+    argv.push("$timeout")
+    argv.push(if release { "--release" } else { "--dev" })
+    for f in filters { argv.push("-k"); argv.push(f.clone()) }
+    let c = std.sys.argv_command(argv)
+    c.stdout = .Capture
+    c.stderr = .Capture
+    c.cwd = workspace.clone()
+    let r = std.sys.Process.run_status(c) catch { e => fail base.Stop { code: 3, why: "cannot run blood: ${std.text.show(e)}" } }
+    pure_of(r.stdout) catch { _ => fail base.Stop { code: 1, why: "blood test failed\n${r.stdout}${r.stderr}" } }
+}

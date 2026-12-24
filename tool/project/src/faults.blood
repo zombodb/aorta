@@ -1,0 +1,325 @@
+/// Mistakes in the author's code, at the author's places.
+namespace project
+
+/// `line` is as written, before aorta took the annotations out. `more`: hints and other places.
+@derive(Eq, Show) pub struct Fault { pub file: str, pub line: u64, pub col: u64, pub code: str = "", pub why: str, pub more: Vec<str> = [], pub text: str = "", pub majors: Vec<u32> = [] }
+pub struct Faults { pub all: Vec<Fault> }
+
+pub fn fault(file: str, line: u64, col: u64, code: str, why: str, text: str) -> Fault {
+    let lines = text.split("\n")
+    Fault { file: file.clone(), line, col, code: code.clone(), why: why.clone(), text: if line > 0 && line <= lines.len() { lines[line - 1].clone() } else { "" } }
+}
+priv fn fault_of(p: source.Problem, text: str) -> Fault { fault(p.span.file, p.span.line, p.span.col, p.code, p.why, text) }
+
+/// `src/geo.blood:12:5: what is wrong`, the line, and hints. `of` is how many majors were tried.
+pub fn Fault.show(f: Fault, of: u64) -> str {
+    let some = if f.majors.is_empty() || f.majors.len() == of { "" } else { " (${std.text.join(["pg$m" for m in f.majors], ", ")})" }
+    let out = "${f.file}:${f.line}:${f.col}: ${f.why}${if f.code.is_empty() { "" } else { " [${f.code}]" }}$some\n"
+    if !f.text.trim().is_empty() {
+        let number = "${f.line}"
+        let under = ""
+        let n: u64 = 1
+        for c in f.text.chars() { if n >= f.col { break }; under.push(if c == '\t' { "\t" } else { " " }); n += 1 }
+        out.push("  $number | ${f.text}\n  ${" ".repeat(number.len())} | $under^\n")
+    }
+    for m in f.more { out.push("  $m\n") }
+    out
+}
+
+/// The same mistake in several majors is told once.
+pub fn merged(all: Vec<(u32, Fault)>) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    for (major, f) in all {
+        let at: u64 = 0
+        while at < out.len() && !(out[at].file == f.file && out[at].line == f.line && out[at].col == f.col && out[at].why == f.why) { at += 1 }
+        if at == out.len() { out.push(f.clone()) }
+        if !out[at].majors.contains(major) { out[at].majors.push(major) }
+    }
+    out.sort_by_key { f => (f.file.clone(), f.line, f.col) }
+    out
+}
+
+@derive(std.Json) priv struct Said { diagnostics: Vec<str> = [], message: str = "" }
+/// A file with one of these does not parse.
+priv const TORN: [str; 4] = ["syntax_error", "unclosed_delimiter", "old_syntax", "unterminated_string"]
+
+@derive(std.Json) priv struct Refusal { error: str, message: str }
+/// What Blood says of the package as a whole, which has no place in a source.
+priv fn refusal(json: str) -> Option<str> {
+    for l in json.split("\n") { if l.contains("\"error\"") { let r: Refusal = std.json.decode(l) catch { _ => continue }; return .Some(r.message.clone()) } }
+    .None
+}
+/// Why Blood gave no result. When the system runs out of memory it kills a program, which then says nothing itself.
+priv fn no_result(status: std.sys.Exit, out: str, err: str) -> str {
+    if status is .Signal { number: 9 } { return "was killed. The usual cause is too little memory: one build can take 2 GB, so run fewer at once" }
+    "failed: ${refusal(out) ?? "$out$err"}"
+}
+/// From what `blood --json` prints. Mistakes in the glue are told only if there are none of the author's, whose
+/// consequences they usually are.
+priv fn faults_in(json: str, package: str, glue: str, w: Projected) -> Vec<Fault> {
+    let own: Vec<Fault> = []
+    let ours: Vec<Fault> = []
+    let said = std.json.decode<Said>(json.trim()) catch { _ => return [] }
+    // What a file defines that does not parse is unknown everywhere else. Only the first mistake is one.
+    let torn = said.diagnostics.filter { d => TORN.any { c => d.starts_with("[load] rejected $c: ") } }
+    let foreign = torn.any { d => !fault_in(d, package, glue, w).1 }
+    for d in said.diagnostics {
+        if !torn.is_empty() && d.starts_with("[load] rejected unbound_name: ") { continue }
+        let (f, authors) = fault_in(d, package, glue, w)
+        if foreign && authors { continue }
+        if own.contains(f) || ours.contains(f) { continue }
+        if authors { own.push(f) } else { ours.push(f) }
+    }
+    if own.is_empty() { ours } else { own }
+}
+
+/// Blood says that a value must be ended, but not by what. `pgapi` is the text of the bindings.
+priv fn with_ending(f: Fault, pgapi: str, w: Projected) -> Fault {
+    if f.code != "linear_not_consumed" { return f.clone() }
+    let line = f.text.clone()
+    // If one path ends it and another does not, the fault is where they part, and another place is the binding.
+    for m in f.more { if m.contains(" bound here") { if place(m) is .Some((file, n, _)) { let lines = w.text(file).split("\n")
+        if n > 0 && n <= lines.len() { line = lines[n - 1].clone() } } } }
+    let .Some(how) = ended_by(pgapi, line) else { return f.clone() }
+    let more = [m.clone() for m in f.more if !m.starts_with("hint: ")]
+    more.push(how)
+    Fault { more, ..f.clone() }
+}
+
+/// What to do about something that was read before a commit. Blood says only that it is still lent.
+priv fn with_commit(f: Fault) -> Fault {
+    if f.code != "live_view" || !([".commit()", ".rollback()", ".commit_and_chain()", ".rollback_and_chain()"].any { c => f.text.contains(c) }) { return f.clone() }
+    let more = [m.clone() for m in f.more if !m.starts_with("hint: ")]
+    more.push("hint: what comes from the `cx()` of a procedure ends with the transaction. Own what you need later, as with `.to_owned()`. A cursor that lives past a commit is `p.cursor(..)`, not `p.cx().cursor(..)`")
+    Fault { more, ..f.clone() }
+}
+
+/// Blood refuses what is returned from something that a `defer` ends twice: at the end, where it is still lent, and where it is
+/// lent, as "borrowed view". The first says all of it.
+priv fn once(all: Vec<Fault>) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    for f in all {
+        if f.code != "view_escapes" || f.why != "borrowed view" { out.push(f.clone()); continue }
+        let place = "${f.file}:${f.line}:${f.col}: borrowed here"
+        if all.any({ g => g.code == "live_view" && g.more.any({ m => m.trim() == place }) }) { continue }
+        out.push(Fault { why: "what is borrowed here is kept longer than it is there", ..f.clone() })
+    }
+    out
+}
+
+/// Blood advises a copy of whatever was moved. What stands for something of Postgres has none, and is gone when it was closed.
+priv fn with_moved(f: Fault) -> Fault {
+    let at = f.why.find(" — `.clone()` ") ?? return f.clone()
+    if f.code != "use_after_move" { return f.clone() }
+    let quoted = f.why.split("`")
+    let more = f.more.clone()
+    more.push("hint: use `${quoted[1]}` before that. Text, a list and the like can also be moved as a copy, `${quoted[1]}.clone()`. What stands for something of Postgres has no copy, and is gone once it is closed or freed")
+    Fault { why: f.why[0..at].clone(), more, ..f.clone() }
+}
+
+/// What a file of `aorta` declares for authors.
+priv fn names_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.lines() { for word in ["pub fn ", "pub struct ", "pub linear struct ", "pub enum ", "pub service "] { if l.starts_with(word) {
+        let name = names_in(l[word.len()..l.len()].clone())[0].clone()
+        if !l.starts_with("$word$name.") && !out.contains(name) { out.push(name) }
+    } } }
+    out
+}
+/// For a name of `aorta` that is none, Blood proposes names of its own library.
+priv fn with_near(f: Fault, own: Vec<str>) -> Fault {
+    if f.code != "unbound_name" || !f.why.starts_with("aorta.") { return f.clone() }
+    let words = names_in(f.why)
+    if words.len() < 2 || own.contains(words[1]) { return f.clone() }
+    let longer = [n.clone() for n in own if n.starts_with(words[1])]
+    let near = if words[1].len() > 2 && longer.len() == 1 { ". Did you mean `aorta.${longer[0]}`?" } else { source.nearest(words[1], own).replace("mean `", "mean `aorta.") }
+    Fault { why: "there is no aorta.${words[1]}${if near.is_empty() { ": `aorta show aorta` lists what there is" } else { near }}", more: [], ..f.clone() }
+}
+
+/// `path:12:5` in three parts.
+priv fn place(s: str) -> Option<(str, u64, u64)> {
+    let parts = s.split(":")
+    if parts.len() < 3 { return .None }
+    try { .Some((parts[0].clone(), std.num.parse_u64(parts[1])?, std.num.parse_u64(parts[2])?)) } catch { _ => .None }
+}
+
+/// One diagnostic of Blood:
+///     [check] rejected type_mismatch: expected `i32`, found `str` (geo.f) at geo/src/geo.blood:3:5 (expr 1)
+///       --> geo/src/geo.blood:3:5
+///     and its excerpt; then other places, ` at path:3:1 (expr 0): borrowed here`, and `  hint: ..`
+/// Also whether Blood found it in the author's package, not in the glue.
+priv fn fault_in(d: str, package: str, glue: str, w: Projected) -> (Fault, bool) {
+    let lines = whole_names(d).split("\n")
+    let head = lines[0].clone()
+    let at: (str, u64, u64) = ("", 0, 0)
+    let more: Vec<str> = []
+    if !(lines.any { l => l.trim().starts_with("--> ") }) {
+        // Some have it only at the end: `.. (geo.Note) (in geo/src/geo.blood:3:1)`.
+        let from = head.rfind(" (in ") ?? head.len()
+        let told: Option<(str, u64, u64)> = if head.ends_with(")") && from < head.len() { place(head[from + 5..head.len() - 1].clone()) } else { .None }
+        if told is .Some(p) { at = p; head = head[0..from].clone() } else { at = named_place(head, package, w) ?? at }
+    }
+    for l in lines[1..lines.len()] {
+        let t = l.trim()
+        if at.0.is_empty() && t.starts_with("--> ") { at = place(t[4..t.len()].clone()) ?? at }
+        if t.starts_with("hint: ") { more.push(t.clone()) }
+        if l.starts_with(" at ") && t.split(" ").len() > 2 && t.contains("): ") {
+            let (path, line, col) = place(t.split(" ")[1].clone()) ?? continue
+            more.push("${path.strip_prefix("$package/") ?? path}:$line:$col: ${t[(t.find("): ") ?? 0) + 3..t.len()]}")
+        }
+    }
+    // `[check] rejected code: why (where) at place`
+    let code = ""
+    if head.starts_with("[") && head.contains(": ") {
+        let colon = head.find(": ") ?? 0
+        let words = head[0..colon].clone().split(" ")
+        code = words[words.len() - 1].clone()
+        head = head[colon + 2..head.len()].clone()
+    }
+    if code.is_empty() && head.contains("] rejected ") {
+        // No reason: `[check] rejected type_mismatch (geo.f) at ..`
+        code = names_in(head[(head.find("] rejected ") ?? 0) + 11..head.len()].clone())[0].clone()
+        head = code.replace("_", " ")
+    }
+    if !at.0.is_empty() { head = head[0..head.rfind(" at ${at.0}:${at.1}:${at.2}") ?? head.len()].clone() }
+    if head.contains(" ($package:") { head = head[0..head.rfind(" ($package:") ?? head.len()].clone() }
+    if head.ends_with(")") { head = head[0..head.rfind(" (") ?? head.len()].clone() }
+    if code == "service_wiring" && head.contains("declares no `ffi`") {
+        // Blood explains its rule. The author needs to know what to write.
+        head = "reaching Postgres's C API needs `ffi: Ffi {}` in package.blood"
+        more = []
+    }
+    if code == "service_wiring" && (["`aorta.Core`", "`std.Unsafe`", "`pgsys.Headers`", "`pgsys.Globals`"].any { s => head.starts_with("this call needs $s") }) {
+        head = "calling Postgres's C API needs `needs { pgsys.Raw }` in the function's signature"
+        more = []
+    }
+    // A number inside Blood. The place where it was moved is told behind the line.
+    if head.contains(" (moved at expr ") { let at = head.find(" (moved at expr ") ?? 0; head = "${head[0..at]}${head[at + (head[at..head.len()].find(")") ?? 0) + 1..head.len()]}" }
+    // Blood reads an unknown name of a bundle as a closure that somebody keeps, or not at all.
+    if (head.contains("a closure is second-class") || code == "construct" && head == "malformed") && at.0.starts_with("$package/") {
+        let lines = w.text(at.0[package.len() + 1..at.0.len()].clone()).split("\n")
+        let line = if at.1 > 0 && at.1 <= lines.len() { lines[at.1 - 1].clone() } else { "" }
+        for s in BUNDLES.split(" ") {
+            let start = "pgapi.$s."
+            if at.2 == 0 || at.2 > line.len() || !line[at.2 - 1..line.len()].starts_with(start) { continue }
+            let rest = line[at.2 - 1 + start.len()..line.len()].clone()
+            let name = rest[0..rest.find("(") ?? continue].clone()
+            code = "dot_call"
+            head = "pgapi.$s has no `$name`: `aorta show $name` lists the names like it"
+            more = []
+        }
+    }
+    if !head.contains(" ") { head = "${code.replace("_", " ")}: $head" }
+    if at.0.starts_with("$package/") {
+        let file = at.0[package.len() + 1..at.0.len()].clone()
+        return (Fault { more, ..fault(file, at.1, at.2, code, head, w.text(file)) }, true)
+    }
+    // Glue has one line for each function of the author.
+    let line = if at.0 == "glue/src/glue.blood" && at.1 > 0 { (glue.split("\n")[std.num.min(at.1, glue.split("\n").len()) - 1]).clone() } else { "" }
+    if !line.is_empty() && (w.items.find { i => line.contains("\"${i.symbol()}\"") }) is .Some(i) {
+        let quoted = head.split("`")
+        let why = if code == "service_wiring" && quoted.len() > 1 { "`${i.name}` needs `${quoted[1]}`, which functions that Postgres calls do not have" }
+            else if head.starts_with("expected `aorta.Error`, found `") { "`${i.name}` fails with `${quoted[3]}`, but Postgres can only be told an `aorta.Error`: catch the other one and make one of it" }
+            else { "`${i.name}` cannot be called from Postgres: $head" }
+        return (fault(i.file, i.line, 1, code, why, w.text(i.file)), false)
+    }
+    if at.0.is_empty() { return (Fault { file: "blood", line: 0, col: 0, code, why: "Blood refuses this and does not say where: $head", more }, false) }
+    // A generic function of Blood's library is compiled with what the author gave it, and refused there.
+    if at.0.starts_with("std/") { return (Fault { file: "blood", line: at.1, col: at.2, code, why: "Blood's own library cannot be compiled with what a call gives it, most likely one of yours. It says of ${at.0}: $head", more }, false) }
+    (Fault { file: "aorta", line: at.1, col: at.2, code, why: "this is a bug in Aorta, not in your code: ${at.0}: $head", more }, false)
+}
+
+/// Those of `pgapi` that are made of several services.
+priv const BUNDLES: str = "Backend Transaction Chain Fields"
+/// Without the numbers of those services: an author knows `pgapi.Backend`, not `pgapi.Backend_2`.
+fn whole_names(text: str) -> str {
+    let out = text.clone()
+    for s in BUNDLES.split(" ") {
+        let from: u64 = 0
+        while (try std.text.find_from(out, "pgapi.${s}_", from)).ok() is .Some(at) {
+            let cut = at + s.len() + 6
+            let end = cut + 1
+            while end < out.len() && base.digit(out.byte(end)) { end += 1 }
+            if end > cut + 1 { out = "${out[0..cut]}${out[end..out.len()]}" }
+            from = cut
+        }
+    }
+    out
+}
+
+/// Where line `n` of a script is from: the last remark above it that names a place, `-- src/geo.blood:12 geo.f`.
+pub fn origin(script: str, n: u64) -> Option<(str, u64)> {
+    let lines = script.split("\n")
+    let i = std.num.min(n, lines.len())
+    while i > 0 {
+        i -= 1
+        if !lines[i].starts_with("-- ") { continue }
+        let parts = lines[i][3..lines[i].len()].clone().split(" ")[0].clone().split(":")
+        if parts.len() == 2 && (parts[0].ends_with(".blood") || parts[0].ends_with(".sql")) { return try { .Some((parts[0].clone(), std.num.parse_u64(parts[1])?)) } catch { _ => .None } }
+    }
+    .None
+}
+/// The first line from `from` on that reads like `wanted`, and its column. Finds a line of a script in custom SQL; for SQL
+/// that aorta made there is none, and `from` stays.
+pub fn same_line(text: str, from: u64, wanted: str) -> (u64, u64) {
+    let lines = text.split("\n")
+    for i in from - 1..lines.len() { if !wanted.trim().is_empty() && lines[i].trim() == wanted.trim() { return (i + 1, lines[i].skip_bytes(0) { c => c == ' ' || c == '\t' } + 1) } }
+    (from, 1)
+}
+/// The blocks between blank lines that contain one of the words, or all of the text if there are no words.
+pub fn slice(text: str, words: Vec<str>) -> str {
+    if words.is_empty() { return text.clone() }
+    let out: Vec<str> = []
+    for b in text.split("\n\n") { if (words.any { w => b.contains(w) }) { out.push(b.trim_end().clone()) } }
+    std.text.join(out, "\n\n")
+}
+
+/// Blood gives no place for some mistakes in a layer, but says which: `.. (geo:geo.OnStart) at expression 2`. Then it is the
+/// line where that begins.
+priv fn named_place(head: str, package: str, w: Projected) -> Option<(str, u64, u64)> {
+    let from = head.rfind(" ($package:") ?? return .None
+    let path = head[from + package.len() + 3..head.len()].clone()
+    path = path[0..path.find(")") ?? return .None].clone()
+    let name = path[(path.rfind(".") ?? return .None) + 1..path.len()].clone()
+    for (file, text) in w.files {
+        let lines = text.split("\n")
+        for n in 0..lines.len() { for word in ["layer", "fn"] {
+            let l = " ${lines[n]}"
+            let end = (l.find(" $word $name") ?? continue) + word.len() + 2 + name.len()
+            if end < l.len() && ":<( ".contains(l[end..end + 1]) { return .Some(("$package/$file", n + 1, 1)) }
+        } }
+    }
+    .None
+}
+
+/// The declaration of a setting whose default its own check refuses, if that is what a server says in `text` (`aorta.default_refused`).
+pub fn refused_default(text: str, w: Projected, m: Plan) -> Option<Fault> {
+    for s in m.settings {
+        let start = "the default of ${s.name} is refused by its own check"
+        let at = text.find(start) ?? continue
+        let line = text[at..text.len()].clone()
+        let why = line[0..line.find("\n") ?? line.len()].clone()
+        return .Some(fault(s.at.file, s.at.line.to_u64(), s.at.col.to_u64(), "PG0319", why, w.text(s.at.file)))
+    }
+    .None
+}
+/// What Postgres refused of the extension's script, at the author's line if the script says where that SQL is from.
+pub fn refused(e: postgres.Refused, w: Projected, m: Plan) -> Faults fails { base.Stop } {
+    if refused_default(e.message, w, m) is .Some(f) { return Faults { all: [f] } }
+    let more: Vec<str> = []
+    for x in [e.detail.clone(), e.hint.clone()] { if !x.is_empty() { more.push(x.clone()) } }
+    let lines = m.script.split("\n")
+    if e.line > 0 && e.line <= lines.len() {
+        more.push("in the script that aorta made: ${lines[e.line - 1].trim()}")
+        if origin(m.script, e.line) is .Some(at) {
+            let text = w.text(at.0)
+            let (line, col) = same_line(text, at.1, lines[e.line - 1])
+            let f = fault(at.0, line, col, e.code, "Postgres refused this: ${e.message}", text)
+            // The author's own SQL needs no second look at it.
+            if col > 1 || line > at.1 { more.truncate(more.len() - 1) }
+            f.more = more
+            return Faults { all: [f] }
+        }
+    }
+    fail base.Stop { code: 1, why: "pg${m.major}: Postgres refused to create the extension: ${e.message}${if more.is_empty() { "" } else { "\n  ${std.text.join(more, "\n  ")}" }}\nThe script: aorta expand ${m.major}" }
+}

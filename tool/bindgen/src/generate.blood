@@ -1,0 +1,100 @@
+/// From the declarations of an install to the package `pgsys`, its C wrappers and `pgapi`. Bound are the declarations in
+/// PLACES, and the types from elsewhere that those mention. The fixed part of every
+/// package is in base/, runtime/c and runtime/aorta.
+namespace bindgen
+
+/// Writes the package. OUT must have `rules`, and `unresolved.txt` from `run_resolve`. The result is what was left out
+/// and why, for the user.
+pub fn generate(out: str, places: headers.Places, umbrella: str, exports: Set<str>, constants: Vec<str>, flags: Vec<str>, macros: str, contracts: str, reviewed: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {
+    let ast = "$out/ast.json"
+    clang(flags, ["-fsyntax-only", "-Xclang", "-ast-dump=json", umbrella.clone()], .File { path: ast.clone() })?
+    let tops = read_file(ast)?
+    std.sys.Fs.remove(ast)?
+    let lost = headers.Lost.read(std.sys.Fs.read_text("$out/unresolved.txt")?)
+    let m = headers.build_model(tops, places, lost.types.clone())
+
+    std.sys.write_text("$out/facts.c", headers.facts_program(m, umbrella, constants))?
+    clang(flags, ["-O0", "$out/facts.c", "-o", "$out/facts"], .Capture)?
+    let f = headers.read_facts(std.sys.Process.run(std.sys.command("$out/facts"))?.stdout)?
+
+    let given = read_rules(std.sys.Fs.read_text("$out/rules")?)
+    let major = major_in(f)
+    let (more, refused) = compiling(out, umbrella, flags, signatures(macros, major.to_u64(), std.sys.Fs.read_text("$out/macros.txt")?, given.macros).filter({ x => !m.functions.contains(x.name) }))?
+    let quiet: Set<str> = Set.new()
+    for n in quiet_ones(macros) { quiet.insert(n.clone()) }
+    for x in more { if quiet.contains(x.name) { given.nothrow.insert(x.name.clone()) } }
+    for x in move more { given.macros.push(move x) }
+
+    let need = Needed.new()
+    for r in m.records.values_view() { if r.defined && !r.header.is_empty() { need.add(r.name) } }
+    let known: Vec<rules.Contracts> = if contracts == "" { [] } else { rules.read_contracts(contracts) catch { rules.BadContracts { line, why } => fail headers.Stuck { why: "rules/contracts.jsonl:$line: $why" } } }
+    let answers = rules.read_answers(reviewed) catch { rules.BadContracts { line, why } => fail headers.Stuck { why: "rules/reviewed.jsonl:$line: $why" } }
+    let joined = rules.join_answers(mut known, answers)
+    if !joined.wrong.is_empty() { fail headers.Stuck { why: "rules/reviewed.jsonl: ${std.text.join(joined.wrong, "\n")}" } }
+    rules.make_alike(mut known, answers)
+    let misfits: Vec<str> = []
+    let callbacks: Vec<rules.CallbackClaim> = []
+    if known.find_index({ v => rules.major_of(v.version) == major }) is .Some(own) {
+        let (fit, why) = fitting_callbacks(m, f, known, own)
+        callbacks = fit; misfits = why
+        let texts: Map<str, str> = Map.new()
+        for i in 0..callbacks.len() {
+            let header = if callbacks[i].kind == "member" { match m.records.get_view(callbacks[i].callback.split(".")[0]) { .Some(r) => r.header.clone(), .None => "" } } else { callbacks[i].header.clone() }
+            if header == "" || !std.sys.Fs.exists("${places.server}/$header")? { continue }
+            if !texts.contains(header) { texts.insert(header.clone(), std.sys.Fs.read_text("${places.server}/$header")?) }
+            callbacks[i] = named(m, callbacks[i], texts.lookup(header) ?? "")
+        }
+        chain_calls(m, exports, callbacks, mut given)
+    }
+    let calls = emit_calls(m, f, exports, umbrella, given, mut need)
+    let types = emit_types(m, f, mut need)
+    let nodes = emit_nodes(m)
+    let consts = emit_constants(m, f)
+
+    let symbols: Vec<str> = ["\"pgsys_*\"", "\"aorta_call\"", "\"aorta_slot\"", "\"aorta_fault\"", "\"aorta_said\", \"aorta_open_row\", \"aorta_library\", \"dup\", \"read\", \"write\""]
+    for s in calls.symbols { symbols.push("\"$s\"") }
+    std.sys.write_text("$out/package.blood", "Package { name: \"pgsys\", src: \"src\", ffi: Ffi { symbols: [${std.text.join(symbols, ", ")}] } }\n")?
+    // In one file: Blood does not find the functions of a type with a small first letter from another package otherwise.
+    written(out, "types", "${types.types}${types.fields}")?
+    let services = calls.services.clone()
+    if !known.is_empty() {
+        let (direct, all) = write_typed(out, m, f, calls.bound, known, major, given.macros, callbacks)?
+        for l in all { misfits.push(l.clone()) }
+        if direct { services = services.replace("bundle Headers = { ", "bundle Headers = { pgapi.Direct, ") }
+    }
+    written(out, "services", services)?
+    written(out, "calls", calls.wrappers)?
+    written(out, "globals", calls.globals)?
+    written(out, "nodes", nodes)?
+    written(out, "constants", consts)?
+    std.sys.write_text("$out/layout.h", emit_layout(m, f, types.laid))?
+    std.sys.write_text("$out/shims.c", "${calls.shims}#include \"layout.h\"\n")?
+    std.sys.write_text("$out/report.txt", "${lost.report(calls.left_out, types.left_out)}${std.text.join(calls.skipped, "\n")}\n${std.text.join(types.unmapped, "\n")}\n${std.text.join(misfits, "\n")}\n${std.text.join(["$n: its signature does not fit these headers\n" for n in refused], "")}")?
+    std.sys.write_text("$out/index.txt", "${index(m, f)}${std.text.join(["fn\t${x.name}\t${x.typ}\tmacro\t${x.header}\n" for x in given.macros if x.is_macro && x.header != "macros.h"], "")}")?
+    std.sys.write_text("$out/macros.c", "#include \"$umbrella\"\n${std.text.join(["${as_function(x)}\n" for x in given.macros if x.is_macro && x.header != "macros.h"], "")}")?
+    lost.warnings(calls.left_out, types.left_out)
+}
+
+/// The major of the headers, from `PG_VERSION_NUM`.
+priv fn major_in(f: headers.Facts) -> u32 { for c in f.constants { if c.name == "PG_VERSION_NUM" { return ((std.num.parse_u64(c.value) ?? 0) / 10000).to_u32() } }; 0 }
+
+/// Clang's output passes the 128 MiB that `Process.run` can capture, so it goes through a file. Mapping
+/// that file keeps it out of this process's own memory.
+priv fn read_file(path: str) -> Vec<headers.Node> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, headers.Schema } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+    defer { let _ = (try std.ReadMap.close(move map)).ok() }
+    headers.read_ast(map.view_of())?
+}
+
+priv fn clang(flags: Vec<str>, args: Vec<str>, stdout: std.sys.Stream) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = headers.clang_command(flags)
+    for a in args { std.sys.arg(mut c, a) }
+    c.stdout = stdout.clone()
+    let _ = std.sys.Process.run(c)?
+}
+
+/// A file of the package. Our own files are there already, so a new one of them with the name of one of these would be lost.
+pub fn written(out: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, headers.Stuck } {
+    if std.sys.Fs.exists("$out/src/$name.blood")? { fail headers.Stuck { why: "$name.blood is the name of a generated file: a handwritten one needs another" } }
+    std.sys.write_text("$out/src/$name.blood", text)?
+}

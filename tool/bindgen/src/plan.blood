@@ -1,0 +1,216 @@
+/// What each C type becomes in `pgapi`. No name of a Postgres function is in this file.
+///
+/// A C type is often used for several duties: a `HeapTuple` can be pinned in a cache, a copy, or part of a page. So the
+/// contracts of all functions decide:
+///
+/// | C | Blood |
+/// |---|---|
+/// | a pointer | a type with the name of the C type, `HeapTuple`, of which there are only views: the address of a `view` is the pointer |
+/// | the same, if every function gives it with the same duty; a number that stands for something, such as a `Buffer` | a linear type that holds it |
+/// | a result that must be given back, if other functions return the same C type without that duty | a linear type named after the function that ends it: `ReleaseSysCache` gives `SysCache`, and `t.tuple()` is the `HeapTuple` |
+/// | new memory | a `view` that lasts as long as a context; if some function frees it early, a type named after that function |
+/// | a lock taken by a constant | a guard for each constant that borrows what it locks: `BufferShare`, `BufferExclusive` |
+/// | a relation lock mode | a type parameter of what was opened: `Table<RowExclusiveLock>` |
+/// | an output that counts only if the answer is true | `Option` |
+namespace bindgen
+
+/// How C types are named here. One pointer often has two spellings, `HeapTuple` and `HeapTupleData *`; this makes them one. It
+/// is the name of the pointer that functions use most, unless they write the struct far more often: `Node *`, not `fmNodePtr`,
+/// which 19 no longer has.
+pub struct Names { priv typedefs: Map<str, str>, priv short: Map<str, str>, priv pointers: Map<str, str>, priv records: Map<str, str>, priv tags: Map<str, str> }
+pub fn Names.new(m: headers.Model, all: Vec<rules.Contracts>) -> Names {
+    let out = Names { typedefs: Map.new(), short: Map.new(), pointers: Map.new(), records: Map.new(), tags: Map.new() }
+    let uses: Map<str, u64> = Map.new()
+    // Counted in all majors, so that all of them choose the same.
+    for v in all { for c in v.claims {
+        let (result, types) = rules.split_type(c.c_type)
+        for t in types { let b = rules.base_type(t); let n = uses.lookup(b) ?? 0; uses.insert(b, n + 1) }
+        let b = rules.base_type(result)
+        let n = uses.lookup(b) ?? 0
+        uses.insert(b, n + 1)
+    } }
+    m.typedefs.for_each { name, of =>
+        if rules.base_type(of) == name { return }      // clang writes `typedef __NSConstantString __NSConstantString`
+        if of.ends_with("*") && !of.contains("(") {
+            let base = rules.base_type(of)
+            if of == "$base *" && m.typedefs.contains(base) && !m.records.contains(base) && !(m.ctype(base, "") is .Record(_) | .Void | .Fn { .. } | .Unsupported(_)) { out.pointers.insert(base.clone(), name.clone()) }
+            if of.split("*").len() == 2 && m.records.contains(base) && !of.starts_with("const ") { out.records.insert(name.clone(), base.clone()) }
+            if of.split("*").len() == 2 && m.records.contains(base) && !of.starts_with("const ") && (uses.lookup(base) ?? 0) <= (uses.lookup(name) ?? 0) * 4 && (out.short.lookup(base) is .Some(known) && ((uses.lookup(name) ?? 0), known.len()) > ((uses.lookup(known) ?? 0), name.len()) || !out.short.contains(base)) { out.short.insert(base, name.clone()) }
+        }
+        // `struct catclist` is a `CatCList`.
+        let tag = rules.base_type(of)
+        if of == "struct $tag" && tag != name && std.text.ascii_lower_str(name) == std.text.ascii_lower_str(tag) { out.tags.insert(tag.clone(), name.clone()) }
+        // What is behind a pointer to one of these is not an object but a number or another pointer.
+        if !(m.ctype(name, "") is .Record(_) | .Void | .Fn { .. } | .Unsupported(_)) { out.typedefs.insert(name.clone(), of.clone()) }
+    }
+    out
+}
+pub fn Names.kind(n: Names, c_type: str) -> str { let k = n.plain_kind(c_type); if ident(k) == k { k } else { "${k}_" } }
+priv fn Names.plain_kind(n: Names, c_type: str) -> str {
+    let base = rules.base_type(c_type)
+    // `fmStringInfo` is a `StringInfo`.
+    if !c_type.contains("*") && n.records.lookup(base) is .Some(record) { return n.short.lookup(record) ?? record }
+    if c_type.split("*").len() != 2 || base == "CString" || base == "Pointer" || c_type.contains("(") { return base }
+    // `const PageData *` is a `Page`.
+    if n.typedefs.contains(base) { return n.pointers.lookup(base) ?? "${base}_pointer" }
+    let base = n.tags.lookup(base) ?? base
+    n.short.lookup(base) ?? base
+}
+
+/// The ways in which functions hand out one C type.
+struct Shape {
+    /// The functions that end it, one for each kind of duty.
+    pub enders: Vec<str> = []
+    /// Ending functions that callers use for the same results.
+    pub groups: Vec<Vec<str>> = []
+    /// Some function returns it without a duty, or as new memory.
+    pub plain: bool = false
+    pub new: bool = false
+    /// Something it was made from must outlive it, so every function that makes one names a lender.
+    pub leased: bool = false
+    /// The names of parameters of this type, with how often.
+    pub names: Map<str, u64> = Map.new()
+    /// Functions that give new memory back early, and the headers of those that make it.
+    pub freeing: Vec<(str, str, str)> = []
+    pub made_in: Map<str, u64> = Map.new()
+    /// The one of them declared where most of it is made.
+    pub frees: str = ""
+    /// The duties whose makers take a lock mode.
+    pub moded: Set<str> = Set.new()
+    /// What a switch makes of it, from the least to the most: the guard types.
+    pub guards: Vec<Guard> = []
+    /// Lock modes that somebody demands, by number: the name of the mode.
+    pub demanded: Map<u64, str> = Map.new()
+    pub filled: bool = false
+    /// Some call changes what an earlier result points at, so whoever owns one has the only handle for such calls.
+    pub changing: bool = false
+}
+
+struct Guard { constant: str, suffix: str }
+
+/// The words of a constant that its function and its type do not say already: `BUFFER_LOCK_SHARE` of `LockBuffer` is `Share`.
+fn constant_suffix(constant: str, function: str) -> str {
+    let known = rules.name_words(function)
+    let left = [w.clone() for w in rules.name_words(constant) if !known.contains(w)]
+    if left.is_empty() { rules.type_name(rules.name_words(constant)) } else { rules.type_name(left) }
+}
+
+/// The function after which a duty is named, if `function` also ends it. A relation lock mode belongs to one function alone.
+fn Shape.other_end(s: Shape, function: str) -> Option<str> {
+    let .Some(g) = s.groups.find_index({ g => g.contains(function) }) else { return .None }
+    let usual = [e.clone() for e in s.enders if s.groups[g].contains(e)]
+    if usual.len() == 1 && !s.moded.contains(usual[0]) { .Some(usual[0].clone()) } else { .None }
+}
+
+fn Shape.single(s: Shape) -> bool { s.groups.len() == 1 && !s.plain && !s.new }
+
+struct Plan {
+    shapes: Map<str, Shape>, c_types: Set<str>, ends_with: Map<str, str>
+    /// What the functions that end a begun thing take: `HeldLwLock LWLock`.
+    end_takes: Set<str>
+    /// The kind of what a begun thing is about, if whoever ends it has to name it again: the lock of a `HeldLwLock`. The
+    /// thing remembers it, so nobody can name another.
+    about: Map<str, str>
+}
+
+/// The ending function that names the duty of an owned result: the most used one that asks for nothing else.
+fn main_ender(c: rules.Claim, compound: Set<str>) -> str {
+    for r in c.release { if !compound.contains(r) { return r.clone() } }
+    c.release[0].clone()
+}
+
+/// One source has to compile with every major, so the types come from what is known about all of them. `own` are the claims for
+/// this install.
+fn plan(names: Names, all: Vec<rules.Contracts>, own: Vec<rules.Claim>) -> Plan {
+    let out = Plan { shapes: Map.new(), c_types: Set.new(), ends_with: Map.new(), end_takes: Set.new(), about: Map.new() }
+    let compound: Set<str> = Set.new()
+    let begin_takes: Set<str> = Set.new()
+    for v in all { for c in v.claims { if c.params.any({ p => p.ends != "" && p.needs != "" }) || c.params.len() == 0 { compound.insert(c.function.clone()) } } }
+    for v in all { for c in v.claims {
+        if c.result == "builtin" { continue }
+        let (result, types) = rules.split_type(c.c_type)
+        let name = names.kind(result)
+        out.c_types.insert(name.clone())
+        for i in 0..c.params.len() {
+            let p = c.params[i]
+            let base = names.kind(p.c_type)
+            out.c_types.insert(base.clone())
+            if c.begins != "" && p.c_type.ends_with("*") { begin_takes.insert("${c.begins} $base") }
+            if c.finishes != "" { out.end_takes.insert("${c.finishes} $base") }
+            let s = out.shapes.remove(base) ?? Shape {}
+            s.names.insert(rules.argument_name(p.name), (s.names.lookup(rules.argument_name(p.name)) ?? 0) + 1)
+            if p.ends != "" && p.ends != "owner" && p.ends != "system" && p.ends != "alone" && c.raw == "" && c.result == "void" && types.len() == 1 && c.open.is_empty() { s.freeing.push((c.function.clone(), c.header.clone(), p.ends.clone())) }
+            if p.filled == "object" { s.filled = true; s.changing = true }
+            if p.changes is .Some(true) { s.changing = true }
+            let words = p.needs.split_whitespace()
+            if words.len() == 3 && words[0] == "LOCKMODE" { s.demanded.insert(std.num.parse_u64(words[1]) ?? 0, words[2].clone()) }
+            out.shapes.insert(base, move s)
+        }
+        if c.bare != "" || c.raw != "" || c.result == "void" || c.result == "value" || c.result == "open" { continue }
+        let s = out.shapes.remove(name) ?? Shape {}
+        if c.result == "owned" {
+            let ender = main_ender(c, compound)
+            let joined = c.release.clone()
+            let apart: Vec<Vec<str>> = []
+            for g in s.groups { if g.any({ x => joined.contains(x) }) { for x in g { if !joined.contains(x) { joined.push(x.clone()) } } } else { apart.push(g.clone()) } }
+            apart.push(move joined)
+            s.groups = move apart
+            if !s.enders.contains(ender) { s.enders.push(ender.clone()) }
+            if c.params.any({ p => p.kept.contains("result") }) { s.leased = true }
+            if types.contains("LOCKMODE") { s.moded.insert(ender.clone()) }
+        } else if c.result == "allocated" { s.new = true; s.made_in.insert(c.header.clone(), (s.made_in.lookup(c.header) ?? 0) + 1) } else { s.plain = true }
+        out.shapes.insert(move name, move s)
+    } }
+    for c in own {
+        if c.result == "owned" && c.bare == "" { out.ends_with.insert(c.function.clone(), main_ender(c, compound)) }
+        // The numbers of a lock's constants are those of these headers.
+        if c.switches.len() < 4 { continue }
+        for p in c.params {
+            if c.switches[0] != p.name { continue }
+            let base = names.kind(p.c_type)
+            let s = out.shapes.remove(base) ?? Shape {}
+            { for on in c.switches.view_of()[3..c.switches.len()] { let sides = on.split_whitespace(); s.guards.push(Guard { constant: sides[0].clone(), suffix: constant_suffix(sides[1], c.function) }) } }
+            out.shapes.insert(base, move s)
+        }
+    }
+    let freed: Vec<str> = []
+    for name in out.shapes.keys_view() { if out.shapes.get_view(name) is .Some(s) && !s.freeing.is_empty() { freed.push(name.clone()) } }
+    for name in freed {
+        let s = out.shapes.remove(name) ?? Shape {}
+        let most: u64 = 0
+        for (f, header, what) in s.freeing {
+            // More than the memory of the thing ends, so its type has to come from a function that makes one.
+            if what != "memory" && !s.new { continue }
+            let made = s.made_in.lookup(header) ?? 0
+            if !s.enders.contains(f) && (s.frees == "" || made > most) { s.frees = f.clone(); most = made }
+        }
+        out.shapes.insert(name.clone(), move s)
+    }
+    for x in begin_takes.items_view() { if out.end_takes.contains(x) { let words = x.split_whitespace(); out.about.insert(words[0].clone(), words[1].clone()) } }
+    out
+}
+
+/// The type for what `ender` ends, of C type `base`.
+fn Plan.owned(p: Plan, base: str, ender: str) -> str {
+    let name = p.name_by(base, ender)
+    if name == base { return name }
+    // `RelationClose` and `relation_close` end different things.
+    if p.shapes.get_view(base) is .Some(s) && s.enders.find_index({ e => p.name_by(base, e) == name }) is .Some(first) && s.enders[first] != ender && s.enders.contains(ender) { "EndedBy${rules.type_name(rules.name_words(ender))}" } else { name }
+}
+priv fn Plan.name_by(p: Plan, base: str, ender: str) -> str {
+    let .Some(s) = p.shapes.get_view(base) else { return base.clone() }
+    if s.single() { return base.clone() }
+    let name = rules.ended_name(ender)
+    if ender == s.frees && s.enders.any({ e => rules.ended_name(e) == name }) { return "New$name" }
+    if name == "" { "Owned$base" } else if name == base || p.c_types.contains(name) { "Owned$name" } else { name }
+}
+
+/// The field by which an owned type lends the C type: what most functions call their argument.
+fn Shape.field(s: Shape) -> str {
+    let best = "value"
+    let most: u64 = 0
+    s.names.for_each { n, count => if count > most || count == most && n < best { most = count; best = n.clone() } }
+    best
+}
+
+fn mode_words(mode: str) -> Vec<str> { [w.clone() for w in rules.name_words(mode) if w != "lock"] }

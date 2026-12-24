@@ -1,0 +1,100 @@
+namespace project
+
+/// A project with one file, projected for 18, and glue for its function `f`.
+priv fn reported(diagnostic: str) -> str {
+    provide { std.sys.MemFs } {
+        try {
+            std.sys.Fs.make_dir_all("/q/src")?
+            std.sys.write_text("/q/package.blood", "Package { name: \"q\" }")?
+            std.sys.write_text("/q/src/q.blood", "namespace q\n\n@pg.fn pub fn f() -> i32 { \"a\" }\n")?
+            let w = project(Project { root: "/q", name: "q", settings: Settings { versions: [18], usual: 18 } })?
+            let glue = "namespace glue\n@export(\"${w.items[0].symbol()}\") pub fn f_() { }\n"
+            let (f, own) = fault_in(diagnostic, "q", glue, w)
+            "${if own { "own" } else { "glue" }} ${f.show(1)}"
+        } catch { _ => "failed" }
+    }
+}
+test "Blood's report becomes a place, a reason and the author's line" {
+    assert reported("[check] rejected type_mismatch: expected `i32`, found `str` (q.f) at q/src/q.blood:3:28 (expr 1)\n  --> q/src/q.blood:3:28\n   |\n") ==
+        "own src/q.blood:3:28: expected `i32`, found `str` [type_mismatch]\n  3 | @pg.fn pub fn f() -> i32 { \"a\" }\n    |                            ^\n"
+}
+test "other places and hints follow" {
+    let s = reported("[access] rejected borrowed: `a` is borrowed (q.f) at q/src/q.blood:3:8 (expr 1)\n  --> q/src/q.blood:3:8\n at q/src/q.blood:1:1 (expr 0): borrowed here\n  hint: let it go")
+    assert s.ends_with("  src/q.blood:1:1: borrowed here\n  hint: let it go\n")
+}
+test "a mistake in glue is told at the author's function" {
+    let at = "at glue/src/glue.blood:2:1 (expr 1)\n  --> glue/src/glue.blood:2:1"
+    assert reported("[check] rejected service_wiring: this call needs `std.sys.Fs` (glue.f_) $at").starts_with("glue src/q.blood:3:1: `f` needs `std.sys.Fs`, which functions that Postgres calls do not have")
+    assert reported("[check] rejected type_mismatch: expected `aorta.Error`, found `q.Bad` (glue.f_) $at").starts_with("glue src/q.blood:3:1: `f` fails with `q.Bad`, but")
+}
+test "a mistake that is nobody's function is ours" {
+    assert reported("[check] rejected odd: what is this (aorta.x) at pgsys/src/a.blood:2:1 (expr 1)\n  --> pgsys/src/a.blood:2:1").contains("this is a bug in Aorta")
+}
+test "a place at the end of the line is one, and no place is not a bug of ours" {
+    assert reported("[contract] rejected invalid_copy: field `body` holds text (Note) (in q/src/q.blood:3:1)").contains("src/q.blood:3:1: field `body` holds text [invalid_copy]")
+    let s = reported("[contract] rejected invalid_copy: field `body` holds text (Note)")
+    assert s.contains("does not say where: field `body` holds text") && !s.contains("bug in Aorta")
+}
+test "a mistake inside Blood's library is not called ours" {
+    let s = reported("[access] rejected ownership: must be owned (std.map.f) at std/map/table.blood:4:5 (expr 1)\n  --> std/map/table.blood:4:5")
+    assert s.contains("Blood's own library") && !s.contains("bug in Aorta")
+}
+test "the same mistake in several majors is told once" {
+    let f = fault("a", 1, 2, "x", "why", "text")
+    let all = merged([(15, f.clone()), (16, f), (16, fault("a", 1, 1, "x", "why", "text"))])
+    assert all.len() == 2 && all[0].majors == [16] && all[1].majors == [15, 16]
+    assert all[1].show(3).starts_with("a:1:2: why [x] (pg15, pg16)\n") && all[1].show(2).starts_with("a:1:2: why [x]\n")
+}
+test "a line of the script leads back to the author's" {
+    let script = "-- made by aorta\n\n-- src/a.blood:12 geo.f\nCREATE FUNCTION f();\n\n-- sql/b.sql:1 b\nSELECT 1;\n  SELCT 2;"
+    assert origin(script, 4) == .Some(("src/a.blood", 12)) && origin(script, 8) == .Some(("sql/b.sql", 1)) && origin(script, 1) == .None
+    assert same_line("a\nSELECT 1;\n  SELCT 2;\n", 1, "SELCT 2;") == (3, 3)
+    assert same_line("a\nb", 2, "CREATE FUNCTION f();") == (2, 1)
+}
+test "a slice has the whole blocks that were asked for" {
+    assert slice("a x\nb\n\nc\n\nd x", ["x"]) == "a x\nb\n\nd x" && slice("a\n\nb", []) == "a\n\nb" && slice("a", ["z"]).is_empty()
+}
+
+fn torn_at(torn: str) -> str { "{\"diagnostics\":[\"[load] rejected unbound_name: g is not bound (q.f) at q/src/q.blood:3:1\\n  --> q/src/q.blood:3:1\",\"[load] rejected syntax_error: expected a name ($torn) at $torn:3:7\\n  --> $torn:3:7\"]}" }
+test "only the mistake that the others follow from is told" {
+    let w = Projected { items: [], files: [("src/q.blood", "namespace q\n\nfn f( {\n")], sources: [], more: bindgen.More {}, sql: Map.new() }
+    assert [f.why.clone() for f in faults_in(torn_at("q/src/q.blood"), "q", "", w)] == ["expected a name"]
+    assert faults_in(torn_at("pgsys/src/a.blood"), "q", "", w)[0].why.contains("pgsys/src/a.blood: expected a name")
+}
+test "a Blood that the system killed is told, and else what it said" {
+    assert no_result(.Signal { number: 9 }, "", "").contains("too little memory")
+    assert no_result(.Code { code: 1 }, "", "no such file") == "failed: no such file"
+}
+test "pgapi's parts have no names for the author" {
+    let at = "at q/src/q.blood:3:28 (expr 1)\n  --> q/src/q.blood:3:28"
+    let s = reported("[check] rejected service_wiring: this call needs `pgapi.Backend_2`, which it does not hold (q.f) $at\n  hint: add `needs { pgapi.Backend_2 }`")
+    assert s.contains("needs `pgapi.Backend`, which") && s.contains("hint: add `needs { pgapi.Backend }`") && !s.contains("_2")
+    // Blood calls an unknown name of a bundle malformed.
+    let p = Projected { items: [], files: [("src/q.blood", "namespace q\n\nfn f() { pgapi.Backend.nothing() }\n")], sources: [], more: bindgen.More {}, sql: Map.new() }
+    let bad = "{\"diagnostics\":[\"[check] rejected construct: malformed (q.f) at q/src/q.blood:3:10 (expr 1)\\n  --> q/src/q.blood:3:10\"]}"
+    std.test.expect(faults_in(bad, "q", "", p)[0].why, "pgapi.Backend has no `nothing`: `aorta show nothing` lists the names like it")
+    assert whole_names("pgapi.Transaction_12 pgapi.Transaction_x pgapi.Fields_1") == "pgapi.Transaction pgapi.Transaction_x pgapi.Fields"
+}
+fn commit_told(code: str, text: str) -> str { std.text.join(with_commit(Fault { more: ["hint: finish it", "note"], ..fault("a", 1, 1, code, "why", text) }).more, "\n") }
+test "what was read before a commit has a hint of its own" {
+    assert commit_told("live_view", "    p.commit()?").contains("`p.cursor(..)`") && !commit_told("live_view", "    p.commit()?").contains("finish it")
+    assert commit_told("live_view", "    p.rollback_and_chain()?").starts_with("note\nhint: what comes from")
+    assert commit_told("live_view", "    v.push(1)") == "hint: finish it\nnote" && commit_told("type_mismatch", "    p.commit()?") == "hint: finish it\nnote"
+}
+
+test "what was closed has no copy, and the names of aorta are nearer than those of std" {
+    let moved = with_moved(Fault { file: "src/a.blood", line: 1, col: 1, code: "use_after_move", why: "use of moved value `r` — `.clone()` `r` before moving it" })
+    assert moved.why == "use of moved value `r`" && moved.more.len() == 1 && moved.more[0].starts_with("hint: use `r` before that.")
+    let own = names_of("namespace aorta\npub fn notice(m: str) { }\npub fn warning(m: str) { }\npub struct Error { }\npub fn Error.new(a: i32) -> Error { }\npriv fn hidden() { }")
+    assert own == ["notice", "warning", "Error"]
+    for (name, wanted) in [("warn", "there is no aorta.warn. Did you mean `aorta.warning`?"), ("notise", "there is no aorta.notise. Did you mean `aorta.notice`?"), ("print", "there is no aorta.print: `aorta show aorta` lists what there is")] {
+        std.test.expect(with_near(Fault { file: "src/a.blood", line: 1, col: 1, code: "unbound_name", why: "aorta.$name is not bound; did you mean std.Log.warn?" }, own).why, wanted)
+    }
+}
+test "what a defer ends while it is lent is told once" {
+    let lent = Fault { ..fault("src/a.blood", 3, 5, "view_escapes", "borrowed view", "    c.x()") }
+    let ended = Fault { more: ["  src/a.blood:3:5: borrowed here"], ..fault("src/a.blood", 2, 11, "live_view", "cannot move `c`", "    defer c.delete()") }
+    assert [f.code.clone() for f in once([ended.clone(), lent.clone()])] == ["live_view"]
+    let alone = once([Fault { line: 9, ..ended }, Fault { line: 4, ..lent }])
+    assert alone.len() == 2 && alone[1].why.starts_with("what is borrowed here")
+}

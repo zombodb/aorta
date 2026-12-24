@@ -1,0 +1,57 @@
+/// Where things are.
+namespace base
+
+/// `root`: the release or the repository.
+pub struct Paths { pub root: str, pub fixed: Vec<str>, pub rules: str, pub testing: str, pub templates: str, pub shared: str, pub blood: str }
+
+/// ~/.aorta or AORTA_HOME; the handwritten parts, in the release or the repository above the program itself; and the Blood
+/// that comes with a release. The repository has none, so there it is the one on PATH. AORTA_BLOOD wins over both.
+pub fn paths() -> Paths needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let shared = std.sys.Env.var("AORTA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.aorta"
+    let own = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+    let at = above(own)
+    while !std.sys.Fs.exists("$at/runtime/c/aorta.h")? {
+        if at == "/" { fail Stop { code: 3, why: "no runtime/c in any directory above $own" } }
+        at = above(at)
+    }
+    let blood = if std.sys.Fs.exists("$at/blood/blood")? { "$at/blood/blood" } else { "blood" }
+    Paths { root: at.clone(), fixed: ["$at/runtime/c", "$at/runtime/aorta", "$at/tool/bindgen/base"], rules: "$at/rules/core.txt", testing: "$at/runtime/testing", templates: "$at/templates", shared, blood: std.sys.Env.var("AORTA_BLOOD") ?? blood }
+}
+
+/// How to run Blood: what it keeps for itself goes below ~/.aorta too, and a developer's own Blood is not disturbed.
+pub fn Paths.run_blood(p: Paths, arguments: Vec<str>) -> Vec<str> { p.run_blood_with("clang", arguments) }
+/// The same with this clang.
+pub fn Paths.run_blood_with(p: Paths, clang: str, arguments: Vec<str>) -> Vec<str> {
+    let argv = ["env", "XDG_CACHE_HOME=${p.shared}/cache/.cache", "XDG_STATE_HOME=${p.shared}/cache/.cache"]
+    // Blood's cache of object files looks only at HOME. To fetch packages, git needs the author's.
+    // A test that runs `aorta` still has to find this directory.
+    if arguments.is_empty() || arguments[0] != "pkg" { argv.push("HOME=${p.shared}/cache"); argv.push("AORTA_HOME=${p.shared}") }
+    if clang != "clang" { argv.push("BLOOD_CC=$clang") }
+    argv.push(p.blood.clone())
+    for a in arguments { argv.push(a.clone()) }
+    argv
+}
+
+/// The directory of the Blood that is used, whose source is in `src`.
+priv fn Paths.blood_home(p: Paths) -> str needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    above(std.sys.Fs.resolve(output_of("finding blood", ["sh", "-c", "command -v \"$$1\"", "sh", p.blood.clone()], "")?.trim().clone())?)
+}
+
+/// Blood's `verify`, as a package without its own tests.
+pub fn Paths.verify(p: Paths) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let dir = "${p.blood_home()?}/src/pkg/verify"
+    if !std.sys.Fs.exists(dir)? { fail Stop { code: 3, why: "$dir is not there. `verify` comes with the Blood that Aorta needs: tool/blood/README.md says how to get it" } }
+    let out = [("package.blood", "Package { name: \"verify\", src: \"src\" }\n")]
+    for f in files_in(dir)? { if f.ends_with(".blood") && !f.ends_with("_tests.blood") && f != "package.blood" && f != "verify_walks.blood" { out.push(("src/$f", read("$dir/$f")?)) } }
+    out
+}
+
+/// The licenses of what is in every extension, Aorta and Blood: names and files. A release has them in one place.
+pub fn Paths.licenses(p: Paths) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let all = "${p.root}/licenses"
+    if std.sys.Fs.exists(all)? { return [(f.clone(), "$all/$f") for f in files_in(all)?] }
+    let blood = p.blood_home()?
+    let out = [("Aorta", "${p.root}/LICENSE")]
+    for f in ["LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"] { out.push(("blood/$f", "$blood/$f")) }
+    out
+}

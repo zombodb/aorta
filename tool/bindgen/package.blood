@@ -1,0 +1,2 @@
+/// Writes pgsys and its C wrappers from a model of the headers.
+Package { name: "bindgen", src: "src", deps: [Dep { name: "headers" }, Dep { name: "rules" }, Dep { name: "source" }] }

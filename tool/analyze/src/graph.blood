@@ -1,0 +1,579 @@
+/// The call graph of the whole server, and what follows from it.
+namespace analyze
+
+/// A call to function `to` on source line `line`.
+@derive(Copy) pub struct Site { pub to: u64, pub line: u64 }
+
+/// An `ereport` or `elog` in the function itself, at ERROR or above.
+@derive(std.Json, std.Eq)
+pub struct Raise {
+    pub level: str
+    @std.Json(omit_empty: true) pub sqlstate: str
+    @std.Json(omit_empty: true) pub message: str
+}
+
+pub struct Function {
+    pub name: str
+    /// Relative to the source tree; "" until a definition is seen.
+    pub file: str = ""
+    pub line: u64 = 0
+    /// It was compiled from the header that defines it, not from a file that uses it.
+    pub general: bool = false
+    /// Other files can call it: it has external linkage, or it is an inline function in a header.
+    pub public: bool = true
+    pub defined: bool = false
+    /// Its C parameters, and which of them each IR parameter is part of.
+    pub params: Vec<str> = []
+    pub places: Vec<Option<u64>> = []
+    pub calls: Vec<Site> = []
+    /// The rest describes the function's own body.
+    /// It may return a pointer that is neither NULL nor the result of a named call.
+    pub returns_other: bool = false
+    /// The calls whose result it may return.
+    pub sources: Vec<u64> = []
+    pub asserts: Vec<str> = []
+    pub raises: Vec<Raise> = []
+    /// It belongs to a caller of the server, not to the server.
+    pub outside: bool = false
+    /// Whether each parameter is a pointer, and what the body does with it.
+    pub pointers: Vec<bool> = []
+    /// Whether each arrives as an address, as a large struct passed by value does too.
+    pub addresses: Vec<bool> = []
+    pub returns_pointer: bool = false
+    pub uses: Vec<ParamUse> = []
+    /// What it does with a parameter that is NULL, and with pointers that it loads and gets from calls. See `stored.blood`.
+    pub after: Vec<Goes> = []
+    pub hollow: Vec<bool> = []
+    pub loaded: Vec<Loaded> = []
+    pub returned: Vec<Returned> = []
+    pub sites: Vec<CallSite> = []
+    /// What the result is made of, and how it can be NULL or zero.
+    pub result: Vec<Rooted> = []
+    pub nulls: Vec<NullPoint> = []
+    /// Each pointer written to memory that is not a local variable: what it is, and where it goes.
+    pub puts: Vec<Put> = []
+    /// Memory that it copies as it is: from what, and to where.
+    pub copies: Vec<Put> = []
+    /// Where its result points, and what it writes, as in `changes.blood`.
+    pub lent: Vec<Spot> = []
+    pub wrote: Vec<Wrote> = []
+    pub trace: Trace = Trace {}
+    /// Its type, as in `Call.shape`.
+    pub shape: str = ""
+    /// How often it passes on or stores a constant NULL.
+    pub nulls_passed: u64 = 0
+    /// It stands for what is called through these places, as in `linked.blood`.
+    pub places_called: Vec<str> = []
+    pub asked: Vec<Asked> = []
+    /// The members and variables that it puts functions into.
+    pub fills: Vec<str> = []
+    /// The global variables without which it does nothing.
+    pub refused: Vec<str> = []
+    /// Of these, those where it says that this is a mistake.
+    pub mistakes: Vec<str> = []
+}
+
+/// A call as seen from inside its function. `at` is the instruction, by which a `Root` refers to it.
+pub struct CallSite {
+    pub at: u64
+    pub to: u64
+    pub line: u64
+    /// Every path from the start of the function to a return makes this call.
+    pub always: bool
+    pub args: Vec<SiteArg>
+    pub fate: Fate
+    /// The C name of each argument in the file's own copy of the callee, if it has one: clang leaves out of a copy what
+    /// the file never uses. `Graph.align` then puts the arguments where the full definition has them.
+    pub names: Vec<str> = []
+    /// How often that copy passes on or stores a constant NULL.
+    pub copy_nulls: u64 = 0
+    /// For a call through a pointer: whether a test has ruled out that the pointer is NULL, and what happens to a result
+    /// that is NULL.
+    pub guarded: bool = false
+    /// For a call through a pointer: it is read from a global variable, and not from an object that was handed in.
+    pub from_global: bool = false
+    /// The places of function pointers that are known not to be NULL here.
+    pub tested: Vec<str> = []
+    pub without: Without = .Unasked
+}
+
+/// Someone reads a function pointer from `place` and asks whether it is NULL. `instead` is the function that is called then.
+/// `works`: something is called only then. `loads`: every run asks, just after the object was filled in by an extension.
+pub struct Asked { pub place: str, pub then: Without, pub instead: Option<u64>, pub works: bool, pub loads: bool, pub line: u64 }
+
+/// Argument `at`: what it is made of. `constant` is its text if it is a constant.
+/// `gives` lists the places that a function pointer in it may come from, as in `linked.blood`.
+/// `given` is where the argument stands in the call, and stays that when `at` becomes the parameter of the full definition.
+pub struct SiteArg { pub given: u64 = 0, pub at: u64, pub made_of: Vec<Rooted>, pub constant: str, pub gives: Vec<str> = [], pub spots: Vec<Spot> = [], pub fills: bool = false, pub is_not: Vec<u64> = [], pub if_given: Vec<u64> = []
+    /// The numbers that it can be, if it is one of a few constants. Empty if nobody knows.
+    pub numbers: Vec<i64> = []
+    /// How a pointer can be NULL here, and whether it is the address of a local variable of the caller. An argument that is
+    /// missing from the list is never NULL: it points at static memory.
+    pub nulls: Vec<NullFrom> = []
+    pub local: bool = false
+    /// clang left it out, because the file always passes the same constant, which may be NULL.
+    pub unseen: bool = false
+}
+
+pub struct Put { pub value: Vec<Rooted>, pub place: Vec<Rooted> }
+
+pub struct Graph {
+    pub functions: Vec<Function>
+    priv ids: Map<str, u64>
+    /// What the source puts into each place, as in `linked.blood`.
+    priv puts_into: Map<str, Vec<str>> = Map.new()
+    /// Places into which something goes that nobody can name, such as a function from a library.
+    pub unsure: Set<str> = Set.new()
+    /// The names of members, by place, as far as clang gives them away.
+    pub member_names: Map<str, str> = Map.new()
+    /// The structs that some access named.
+    pub tagged: Set<str> = Set.new()
+    pub links_found: Links = Links {}
+    /// Structs that hold no pointer. For a struct that is missing here, nothing is known.
+    pub pointer_free: Set<str> = Set.new()
+}
+
+/// The function every indirect call goes to.
+pub const INDIRECT: u64 = 0
+
+pub fn Graph.new() -> Graph {
+    let g = Graph { functions: [], ids: Map.new() }
+    let _ = g.intern("(function pointer)", "")
+    g
+}
+
+/// The id of a function, new or known. A `static` function is identified by its file too.
+fn Graph.intern(mut g: Graph, name: str, file: str) -> u64 {
+    let key = if file == "" { name.clone() } else { "$name $file" }
+    if g.ids.lookup(key) is .Some(id) { return id }
+    let id = g.functions.len()
+    g.ids.insert(move key, id)
+    g.functions.push(Function { name: name.clone() })
+    id
+}
+
+/// The first public function called `name`, or else the first of that name.
+pub fn Graph.find(g: Graph, name: str) -> Option<u64> {
+    if g.ids.lookup(name) is .Some(id) { return .Some(id) }
+    g.functions.find_index({ f => f.name == name })
+}
+
+/// Adds everything one compiled file defines.
+/// A file `outside` the server gives evidence about the server's functions, but defines none of them.
+pub fn Graph.add(mut g: Graph, m: Module, outside: bool) {
+    m.pointer_free(mut g.pointer_free)
+    let lines = m.text.lines()
+    let private: Map<str, u64> = Map.new()
+    let copies: Map<str, Vec<str>> = Map.new()
+    for line in lines {
+        if !line.starts_with("define internal ") && !(outside && line.starts_with("define ")) { continue }
+        let .Some((at, end)) = callee_at(line, 0) else { continue }
+        let name = plain_name(line, at, end)
+        let (file, _) = m.origin(line)
+        let id = g.intern(name, file)
+        let layout = layout_of(line)
+        copies.insert(name.clone(), [if p is .Some(k) { layout.names[k].clone() } else { "" } for p in layout.places])
+        private.insert(move name, id)
+    }
+    let tests: Set<str> = Set.new()
+    let echoes: Set<str> = Set.new()
+    let own_nulls: Map<str, u64> = Map.new()
+    let below: Map<str, Vec<str>> = Map.new()
+    let start: u64 = 0
+    for i in 0..lines.len() {
+        if lines[i].starts_with("define ") { start = i }
+        if lines[i] == "}" && lines[start].contains(" i1 @") && validity_test(lines.view_of()[start..i]) is .Some(name) { tests.insert(name.clone()) }
+        if lines[i] == "}" && echo(lines.view_of()[start..i]) is .Some(name) { echoes.insert(name.clone()) }
+        if lines[i] == "}" && callee_at(lines[start], 0) is .Some((at, end)) && copies.contains(plain_name(lines[start], at, end)) {
+            let name = plain_name(lines[start], at, end)
+            own_nulls.insert(name.clone(), nulls_in(lines.view_of()[start..i]))
+            below.insert(move name, copies_called(lines.view_of()[start..i], copies))
+        }
+    }
+    let nulls: Map<str, u64> = Map.new()
+    for name in own_nulls.keys_view() { nulls.insert(name.clone(), nulls_below(name, own_nulls, below)) }
+    for table in m.tables {
+        let found: Vec<Entry> = []
+        table_entries(m, table, mut found)
+        for e in found { if e.symbol == "null" { g.put_into("m ${e.of} ${e.offset}", NOTHING); continue }
+            let id = g.resolve(private, plain_name(e.symbol, 0, e.symbol.len())); if m.functions.contains(e.symbol) { g.put_into("m ${e.of} ${e.offset}", "f $id") } }
+    }
+    for i in 0..lines.len() {
+        if lines[i].starts_with("define ") { start = i }
+        if lines[i] == "}" { g.add_function(m, private, copies, nulls, lines.view_of()[start..i], tests, echoes, outside) }
+    }
+}
+
+/// Which C parameter of `to` each IR argument of a call belongs to. `names` are the C names in the calling file's own
+/// copy of the function, if it has one.
+fn Graph.places(g: Graph, to: u64, names: Vec<str>) -> Vec<Option<u64>> {
+    if names.is_empty() { return g.functions[to].places.clone() }
+    [g.functions[to].params.find_index({ p => p == n }) for n in names]
+}
+
+/// The file's own functions that this one calls.
+priv fn copies_called(lines: [str], copies: Map<str, Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        if !line.contains("call ") { continue }
+        let .Some((at, end)) = callee_at(line, 0) else { continue }
+        let name = plain_name(line, at, end)
+        if copies.contains(name) && !out.contains(name) { out.push(move name) }
+    }
+    out
+}
+
+/// The constant NULLs in a function and in the file's functions below it. A constant can go down several of them, and then
+/// none but the last shows it.
+priv fn nulls_below(name: str, own: Map<str, u64>, below: Map<str, Vec<str>>) -> u64 {
+    let seen: Vec<str> = [name.clone()]
+    let out: u64 = 0
+    let next: u64 = 0
+    while next < seen.len() && next < 8 {
+        out += own.lookup(seen[next]) ?? 0
+        if below.get_view(seen[next]) is .Some(more) { for m in more.view_of() { if !seen.contains(m) { seen.push(m.clone()) } } }
+        next += 1
+    }
+    out
+}
+
+/// How often a function passes on or stores a constant NULL.
+priv fn nulls_in(lines: [str]) -> u64 {
+    let out: u64 = 0
+    for line in lines {
+        if line.starts_with("  store ptr null,") { out += 1 }
+        if !line.contains("call ") { continue }
+        for part in line.split("ptr ") { if part.starts_with("null") || part.starts_with("noundef null") { out += 1 } }
+    }
+    out
+}
+
+/// The C parameter for IR argument `at`. What comes after the last one is for `...`.
+fn place_of(places: Vec<Option<u64>>, at: u64, params: u64) -> Option<u64> { if at < places.len() { places[at] } else { .Some(at - places.len() + params) } }
+
+priv fn is_plain(places: Vec<Option<u64>>) -> bool { for i in 0..places.len() { if places[i] != .Some(i) { return false } }; true }
+
+/// Numbers the arguments of every call as the C function numbers them. Only the first part of a struct is kept.
+pub fn Graph.align(mut g: Graph) {
+    for id in 0..g.functions.len() {
+        for i in 0..g.functions[id].sites.len() {
+            let to = g.functions[id].sites[i].to
+            let places = g.places(to, g.functions[id].sites[i].names)
+            let count = g.functions[to].params.len()
+            // clang leaves an argument out if the file always passes the same constant. Which one, the call does not show.
+            let dropped: Vec<u64> = if g.functions[id].sites[i].names.is_empty() { [] } else { [p for p in 0..count if !places.contains(.Some(p))] }
+            if is_plain(places) && dropped.is_empty() { continue }
+            let at = g.functions[id].sites[i].at
+            let args: Vec<SiteArg> = []
+            for a in g.functions[id].sites[i].args {
+                if place_of(places, a.at, count) is .Some(p) && !args.any({ x => x.at == p }) { args.push(SiteArg { given: a.given, at: p, made_of: a.made_of.clone(), constant: a.constant.clone(), gives: a.gives.clone(), spots: a.spots.clone(), fills: a.fills, nulls: a.nulls.clone(), local: a.local }) }
+            }
+            // But where the full definition passes the parameter on, the file's copy passes the constant.
+            let pointers = [p for p in dropped if p < g.functions[to].pointers.len() && g.functions[to].pointers[p]].len()
+            let null = g.functions[id].sites[i].copy_nulls > g.functions[to].nulls_passed
+            for p in dropped {
+                let pointer = p < g.functions[to].pointers.len() && g.functions[to].pointers[p]
+                args.push(SiteArg { at: p, made_of: [], constant: if pointer && null && pointers == 1 { "null" } else { "" }, nulls: [if pointer && null && pointers == 1 { .Constant } else { .Memory }], unseen: pointer && (null && pointers > 1 || !null && !g.functions[to].places.contains(.Some(p))) })
+            }
+            g.functions[id].sites[i].args = move args
+            for b in 0..g.functions[id].trace.blocks.len() {
+                for k in 0..g.functions[id].trace.blocks[b].len() {
+                    if g.functions[id].trace.blocks[b][k] is .Call { at: here, values } && here == at {
+                        let moved: Vec<(u64, u64)> = []
+                        for v in values { if place_of(places, v.0, count) is .Some(p) && !moved.any({ x => x.0 == p }) { moved.push((p, v.1)) } }
+                        g.functions[id].trace.blocks[b][k] = .Call { at, values: move moved }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The id of a function named in a file that has these `static` functions.
+fn Graph.resolve(mut g: Graph, private: Map<str, u64>, name: str) -> u64 {
+    if private.lookup(name) is .Some(id) { id } else { g.intern(name, "") }
+}
+
+/// The name of a function that returns whether its first argument is something other than zero, such as `BufferIsValid`.
+priv fn validity_test(lines: [str]) -> Option<str> {
+    let define = lines[0]
+    let (at, end) = callee_at(define, 0)?
+    let params = rules.split_args(define[end + 1..rules.bracket_end(define, end) - 1])
+    if params.len() != 1 { return .None }
+    let returned = arg_value(rules.split_args(lines[lines.len() - 1])[0])
+    for line in lines {
+        if line.starts_with("  $returned = icmp ne ") {
+            let args = rules.split_args(line)
+            let against = arg_value(args[1])
+            if arg_value(args[0]) == arg_value(params[0]) && (against == "0" || against == "null") { return .Some(plain_name(define, at, end)) }
+        }
+    }
+    .None
+}
+
+/// The name of a function that returns its first argument, as another type perhaps, such as `CStringGetDatum`.
+priv fn echo(lines: [str]) -> Option<str> {
+    let define = lines[0]
+    let (at, end) = callee_at(define, 0)?
+    let params = rules.split_args(define[end + 1..rules.bracket_end(define, end) - 1])
+    if params.is_empty() { return .None }
+    let given = arg_value(params[0])
+    let returned = ""
+    for line in lines { if line.starts_with("  ret ") { returned = arg_value(rules.split_args(line)[0]) } }
+    if returned == given && given != "" { return .Some(plain_name(define, at, end)) }
+    if lines.any({ line => (line.starts_with("  $returned = ptrtoint ") || line.starts_with("  $returned = inttoptr ")) && line.contains(" $given to ") }) { .Some(plain_name(define, at, end)) } else { .None }
+}
+
+priv fn Graph.add_function(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str, Vec<str>>, nulls: Map<str, u64>, lines: [str], tests: Set<str>, echoes: Set<str>, outside: bool) {
+    let define = lines[0]
+    let .Some((at, end)) = callee_at(define, 0) else { return }
+    let name = plain_name(define, at, end)
+    let id = g.resolve(private, name)
+    let (file, line) = m.origin(define)
+    let layout = layout_of(define)
+    let flow = Flow.new(Body.parse(lines), tests, echoes, m.constants)
+    let body = flow.body
+    let f = Function { name, line, defined: true, outside, params: layout.names.clone(), pointers: layout.pointers.clone(), addresses: layout.addresses.clone(), places: layout.places.clone(), nulls_passed: nulls_in(lines) }
+    f.shape = shape_of(define)
+    f.general = m.source.ends_with(".h")
+    f.public = !outside && (!private.contains(f.name) || file.starts_with("src/include/"))
+    f.file = move file
+    let returns_pointer = define[0..at].ends_with("ptr ")
+    f.returns_pointer = returns_pointer
+    for step in body.instructions {
+        if parse_call(step.text) is .Some(call) {
+            match call.callee {
+                .Assembly => {},
+                .Indirect => f.calls.push(Site { to: INDIRECT, line: m.line_of(step.text) }),
+                .Named(callee) => {
+                    if callee.starts_with("llvm.") { continue }
+                    let to = g.resolve(private, callee)
+                    f.calls.push(Site { to, line: m.line_of(step.text) })
+                    f.note_call(m, step, call, callee)
+                },
+            }
+        } else if returns_pointer && step.text.starts_with("  ret ptr ") {
+            let from = body.origins(arg_value(step.text[0..std.text.find_byte_in(step.text, 0, step.text.len(), ',')]), step.block)
+            f.returns_other = f.returns_other || from.other || from.local || !from.params.is_empty()
+            for call in from.calls { f.sources.push(g.resolve(private, call.callee)) }
+        }
+    }
+    g.note_flow(m, private, copies, nulls, flow, id, mut f)
+    g.define(id, move f)
+}
+
+priv fn Graph.put_into(mut g: Graph, place: str, what: str) {
+    let known = g.puts_into.remove(place) ?? []
+    add_place(mut known, what)
+    g.puts_into.insert(place.clone(), move known)
+}
+
+/// The function that stands for a call through these places.
+priv fn Graph.through(mut g: Graph, places: Vec<str>, shape: str) -> u64 {
+    if places.all({ p => p == NOWHERE }) { return INDIRECT }
+    let id = g.intern("(${std.text.join(places, "; ")}; $shape)", "")
+    if g.functions[id].places_called.is_empty() { g.functions[id].places_called = places.clone(); g.functions[id].shape = shape.clone() }
+    id
+}
+
+/// Error reporting: its arguments and results say nothing about contracts, and it is most of all calls.
+const REPORTS: str = "errstart errstart_cold errfinish errcode errmsg errmsg_internal errmsg_plural errdetail errdetail_internal errhint ExceptionalCondition gettext"
+
+/// Records what `flow` says about the function's result, its parameters and its calls.
+priv fn Graph.note_flow(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str, Vec<str>>, nulls: Map<str, u64>, flow: Flow, id: u64, mut f: Function) {
+    let always = flow.unavoidable()
+    f.uses = flow.param_uses(always)
+    flow.note_after(m, mut g, mut f)
+    let empties = flow.empties()
+    f.nulls = flow.null_points()
+    let reports = REPORTS.split_whitespace()
+    f.trace = flow.trace()
+    let (idle, mistakes) = flow.refused(reports)
+    f.refused = move idle
+    f.mistakes = move mistakes
+    let tested: Vec<(str, str)> = []
+    for at in 0..flow.body.instructions.len() {
+        let step = flow.body.instructions[at]
+        if flow.wrote(m, mut g, at, empties) is .Some(w) { f.wrote.push(w.clone()) }
+        if step.text.starts_with("  ret ") && !step.text.starts_with("  ret void") { for s in flow.spots(m, mut g, arg_value(rules.split_args(step.text)[0])) { f.lent.push(s.clone()) } }
+        if step.text.starts_with("  store ptr ") {
+            // How a handler function fills in its table of functions, and an extension a hook.
+            let sides = rules.split_args(step.text)
+            let into = flow.place_at(m, mut g, step.text, arg_value(sides[1]))
+            for what in flow.places_of(m, private, mut g, id, arg_value(sides[0])) {
+                if what == NOWHERE { for place in into { let _ = g.unsure.insert(place.clone()) }; continue }
+                for place in into { if place != NOWHERE { g.put_into(place, what); if what.starts_with("f ") { add_place(mut f.fills, place) } } }
+            }
+            if arg_value(sides[0]) == "null" { for place in into { if place != NOWHERE { g.put_into(place, NOTHING) } } }
+        } else if step.text.contains(" = load ptr, ") && defined_value(step.text) is .Some(name) && (flow.zero.contains(name) || flow.compared(name)) {
+            let text_of_address = arg_value(rules.split_args(op_of(step.text).to_owned())[1])
+            for place in flow.place_at(m, mut g, step.text, text_of_address) {
+                if place == NOWHERE { continue }
+                tested.push((place.clone(), name.clone()))
+                // Whoever only keeps the answer goes on without the function.
+                let then = if flow.zero.contains(name) { flow.without(name, flow.called_shape(name)) } else { Without.Goes }
+                let instead: Option<u64> = if then is .Instead(at) && parse_call(flow.body.instructions[at].text) is .Some(call) && call.callee is .Named(callee) { .Some(g.resolve(private, callee)) } else { .None }
+                f.asked.push(Asked { place: place.clone(), then, instead, works: flow.works_without(name), loads: always[flow.block_of[at]] && flow.just_filled(at, text_of_address), line: m.line_of(step.text) })
+            }
+        }
+        if parse_call(step.text) is .Some(call) {
+            if call.callee is .Named(name) && (name.starts_with("llvm.memcpy.") || name.starts_with("llvm.memmove.")) && call.args.len() > 1 {
+                f.copies.push(Put { value: flow.roots(arg_value(call.args[1])), place: flow.roots(arg_value(call.args[0])) })
+            }
+            let to = match call.callee {
+
+                .Assembly => continue,
+                .Indirect => if call.through == "" { INDIRECT } else { g.through(flow.places_of(m, private, mut g, id, call.through), call.shape) },
+                .Named(callee) => if callee.starts_with("llvm.") || reports.contains(callee) { continue } else { g.resolve(private, callee) },
+            }
+            let args: Vec<SiteArg> = []
+            for i in 0..call.args.len() {
+                let value = arg_value(call.args[i])
+                if value.starts_with("@") && m.functions.contains(value) {
+                    args.push(SiteArg { given: i, at: i, made_of: [], constant: "", gives: ["f ${g.resolve(private, plain_name(value, 0, value.len()))}"] })
+                    continue
+                }
+                if !value.starts_with("%") && value != "@CurrentResourceOwner" {
+                    if value != "" && !value.starts_with("@") { args.push(SiteArg { given: i, at: i, made_of: [], constant: value.clone() }) }
+                    continue
+                }
+                let numbers: Vec<i64> = []
+                if call.args[i].starts_with("i32 ") && !flow.numbers(value, mut numbers, 4) { numbers = [] }
+                let made_of = flow.roots(value)
+                let local = made_of.any({ r => r.root == .Local && r.reach is .Itself | .Inside })
+                let nulls: Vec<NullFrom> = if call.args[i].starts_with("ptr ") { flow.nulls_at(value, at) } else { [] }
+                made_of.retain({ r => !(r.root is .Constant | .Static | .Local || r.root is .Global && r.reach != .Loaded) })
+                // Which parameter it is, `made_of` says.
+                let gives: Vec<str> = if call.args[i].starts_with("ptr ") { [p.clone() for p in flow.places_of(m, private, mut g, id, value) if p != NOWHERE && !p.starts_with("p ")] } else { [] }
+                if !made_of.is_empty() || !gives.is_empty() || !nulls.is_empty() || !numbers.is_empty() || local { args.push(SiteArg { given: i, at: i, numbers: move numbers, made_of: move made_of, constant: "", gives: move gives, nulls: move nulls, spots: if call.args[i].starts_with("ptr ") || call.args[i].starts_with("i64 ") { flow.spots(m, mut g, value) } else { [] }, fills: flow.fills(at, value, empties), local, is_not: flow.is_not(value, at), if_given: flow.is_if_given(value) }) }
+            }
+            f.sites.push(CallSite { at, to, line: m.line_of(step.text), always: always[flow.block_of[at]], args: move args, fate: flow.fate(at), names: if call.callee is .Named(callee) { copies.lookup(callee) ?? [] } else { [] }, copy_nulls: if call.callee is .Named(callee) { nulls.lookup(callee) ?? 0 } else { 0 }, guarded: call.through != "" && (flow.guarded(call.through, flow.block_of[at]) || flow.nulls_at(call.through, at).is_empty()), from_global: call.through != "" && { let from = flow.roots(call.through); from.any({ x => x.root is .Global | .Static }) && !from.any({ x => x.root is .Param(_) | .Local || x.root is .Value(_) && x.reach is .Inside | .Loaded }) }, without: if call.through != "" && defined_value(step.text) is .Some(name) { flow.without(name, "") } else { .Unasked } })
+        } else if step.text.starts_with("  store ptr %") || step.text.starts_with("  store i64 %") || step.text.starts_with("  store i32 %") {
+            let args = rules.split_args(step.text)
+            let value = flow.roots(arg_value(args[0]))
+            // Of a number that was read somewhere nobody can say that it is part of an object. A pointer is.
+            let pointer = step.text.starts_with("  store ptr ")
+            value.retain({ r => r.root is .Param(_) | .Value(_) && (r.reach is .Itself | .Inside || pointer && r.reach == .Loaded) })
+            if value.is_empty() { continue }
+            let place = flow.roots(arg_value(args[1]))
+            if place.all({ r => r.root is .Local }) { continue }
+            f.puts.push(Put { value: move value, place: move place })
+        } else if step.text.starts_with("  ret ") && !step.text.starts_with("  ret void") {
+            for r in flow.roots(arg_value(rules.split_args(step.text)[0])) { if !f.result.contains(r) { f.result.push(r) } }
+        }
+    }
+    if tested.is_empty() { return }
+    for i in 0..f.sites.len() {
+        let block = flow.block_of[f.sites[i].at]
+        f.sites[i].tested = [place.clone() for (place, name) in tested if flow.guarded(name, block)]
+    }
+}
+
+/// Stores a definition. An inline function is seen once in each file that uses it, and a template
+/// header can give one name different bodies, so the calls of all of them count. For the rest, the copy that
+/// was compiled from the header itself counts: clang shapes any other to what that file passes, and drops a
+/// test for NULL if the file never passes one.
+priv fn Graph.define(mut g: Graph, id: u64, move f: Function) {
+    if g.functions[id].defined {
+        let better = f.general && !g.functions[id].general
+        let calls = if better { g.functions[id].calls.clone() } else { f.calls.clone() }
+        if better { g.functions[id] = move f }
+        for call in calls {
+            if !g.functions[id].calls.any({ known => known.to == call.to }) { g.functions[id].calls.push(call) }
+        }
+    } else { g.functions[id] = move f }
+}
+
+/// Records what a call says beyond "it calls this".
+priv fn Function.note_call(mut f: Function, m: Module, step: Instruction, call: Call, callee: str) {
+    if callee == "ExceptionalCondition" {
+        if m.strings.lookup(arg_value(call.args[0])) is .Some(condition) && !m.is_inlined(step.text) && !f.asserts.contains(condition) { f.asserts.push(condition.clone()) }
+    } else if callee == "errstart" || callee == "errstart_cold" {
+        let level = match arg_value(call.args[0]) { "21" => "ERROR", "22" => "FATAL", "23" => "PANIC", _ => "" }
+        f.raises.push(Raise { level, sqlstate: "", message: "" })
+    } else if !f.raises.is_empty() {
+        let last = f.raises.len() - 1
+        if callee == "errcode" { f.raises[last].sqlstate = sqlstate(arg_value(call.args[0])) }
+        if callee == "errmsg" || callee == "errmsg_internal" || callee == "errmsg_plural" {
+            f.raises[last].message = m.strings.lookup(arg_value(call.args[0])) ?? ""
+        }
+    }
+}
+
+/// The five characters packed into an `ERRCODE_` value, six bits each.
+priv fn sqlstate(packed: str) -> str {
+    let code = std.num.parse_u64(packed) ?? 0
+    if code == 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    for i in 0..5 { out.push_byte(((code >> (6 * i)) & 63).to_u8() + '0') }
+    out.to_str() ?? ""
+}
+
+/// For each function, the call that leads to one of `targets` by the shortest way, if there is one.
+pub fn Graph.ways_to(g: Graph, targets: [u64]) -> Vec<Option<Site>> {
+    let callers: Vec<Vec<Site>> = [[] for _ in g.functions]
+    for caller in 0..g.functions.len() {
+        for call in g.functions[caller].calls { callers[call.to].push(Site { to: caller, line: call.line }) }
+    }
+    let way: Vec<Option<Site>> = [.None for _ in g.functions]
+    let queue = std.Worklist.with_capacity(g.functions.len())
+    for t in targets { let _ = queue.push(t) }
+    while queue.pop() is .Some(callee) {
+        for call in callers[callee] {
+            if queue.push(call.to) { way[call.to] = .Some(Site { to: callee, line: call.line }) }
+        }
+    }
+    way
+}
+
+/// Whether each function can throw, and the next call on the way there.
+pub struct Verdicts { pub throws: Vec<Throws>, pub via: Vec<Option<Site>> }
+
+/// An error that the source shows comes first, then an unknown function, then a function pointer.
+pub fn Graph.verdicts(g: Graph, externals: Externals) -> Verdicts {
+    let own: Vec<Throws> = [
+        if id == INDIRECT { .Indirect } else if g.functions[id].defined { .No } else { externals.throws(g.functions[id].name) }
+        for id in 0..g.functions.len()
+    ]
+    let out = Verdicts { throws: own.clone(), via: [.None for _ in own] }
+    for kind in [Throws.Error, .Unknown, .Indirect] {
+        let targets: Vec<u64> = [id for id in 0..own.len() if own[id] == kind]
+        let ways = g.ways_to(targets)
+        for id in 0..own.len() {
+            if out.throws[id] == .No && ways[id] is .Some(site) { out.throws[id] = kind; out.via[id] = .Some(site) }
+        }
+    }
+    out
+}
+
+/// Where a function's result was allocated.
+@derive(std.Eq, Copy)
+pub enum Allocates { No, Sometimes, Always }
+
+/// Allocate in the current context.
+const IN_CURRENT: str = "palloc palloc0 palloc_extended palloc_aligned pstrdup pnstrdup psprintf"
+/// Allocate in a context they are given.
+const IN_GIVEN: str = "MemoryContextAlloc MemoryContextAllocZero MemoryContextAllocZeroAligned MemoryContextAllocExtended MemoryContextAllocAligned MemoryContextAllocHuge MemoryContextStrdup repalloc repalloc0 repalloc_extended repalloc_huge"
+
+/// Whether each function returns new memory, and whether that is surely in the current context.
+pub fn Graph.allocates(g: Graph) -> Vec<(Allocates, bool)> {
+    let out: Vec<(Allocates, bool)> = [(.No, false) for _ in g.functions]
+    for name in IN_CURRENT.split_whitespace() { if g.ids.lookup(name) is .Some(id) { out[id] = (.Always, true) } }
+    for name in IN_GIVEN.split_whitespace() { if g.ids.lookup(name) is .Some(id) { out[id] = (.Always, false) } }
+    let fixed = [a.0 == .Always for a in out]
+    let switches = [f.calls.any({ c => g.functions[c.to].name == "MemoryContextSwitchTo" }) for f in g.functions]
+    let changed = true
+    while changed {
+        changed = false
+        for id in 0..out.len() {
+            let f = g.functions[id]
+            if fixed[id] || f.sources.is_empty() { continue }
+            let always = !f.returns_other && f.sources.all({ s => out[s].0 == .Always })
+            let some = f.sources.any({ s => out[s].0 != .No })
+            let current = !switches[id] && f.sources.all({ s => out[s].0 == .No || out[s].1 })
+            let next = if always { (Allocates.Always, current) } else if some { (Allocates.Sometimes, current) } else { (Allocates.No, false) }
+            if next != out[id] { out[id] = next; changed = true }
+        }
+    }
+    out
+}

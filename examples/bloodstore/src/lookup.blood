@@ -1,0 +1,23 @@
+/// Looking up one key. All lengths and keys come first in a map, so of one that Postgres keeps outside its row, the other values
+/// are not fetched. A map that is in the row is read there.
+namespace bloodstore
+
+/// The value of a key.
+@pg.fn(name: "fetchval", immutable, parallel_safe) @pg.operator(name: "->")
+pub fn value_of(cx: aorta.Context, m: aorta.Stored<Store>, key: view str) -> Option<view str> from { cx, m } needs { aorta.Mem } fails { aorta.Error } {
+    let keys = keys_of(cx, m)?
+    let .Some(i) = keys.find(key) else { return .None }
+    let .Some((from, to)) = keys.value_span(i) else { return .None }
+    .Some(m.text(cx, keys.text.len() + from, to - from)?)
+}
+/// Whether it has the key.
+@pg.fn(immutable, parallel_safe) @pg.operator(name: "?", restrict: "contsel", join: "contjoinsel")
+pub fn exist(cx: aorta.Context, m: aorta.Stored<Store>, key: view str) -> bool needs { aorta.Mem } fails { aorta.Error } { keys_of(cx, m)?.find(key).is_some() }
+/// Whether it has the key, with a value that is not NULL.
+@pg.fn(immutable, parallel_safe)
+pub fn defined(cx: aorta.Context, m: aorta.Stored<Store>, key: view str) -> bool needs { aorta.Mem } fails { aorta.Error } {
+    let keys = keys_of(cx, m)?
+    keys.find(key) is .Some(i) && keys.value_span(i).is_some()
+}
+/// The map without the text of its values.
+fn keys_of(cx: aorta.Context, m: aorta.Stored<Store>) -> Store from { cx, m } needs { aorta.Mem } fails { aorta.Error } { Store { text: m.text(cx, 0, m.head.keys_len())?, ..m.head } }

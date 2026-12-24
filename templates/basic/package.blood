@@ -1,0 +1,7 @@
+/// The Blood package. What Postgres sees of it is in aorta.toml.
+Package {
+    name: "my_extension"
+    src: "src"
+    deps: [Dep { name: "pgsys", allow_ffi: true }]
+    test_deps: [Dep { name: "verify" }]
+}

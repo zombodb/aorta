@@ -1,0 +1,157 @@
+/// Services, wrappers and C shims for functions, and accessors for globals.
+namespace bindgen
+
+pub struct Calls {
+    pub services: str
+    priv sizes: Map<str, u64> = Map.new()
+    pub wrappers: str
+    pub shims: str
+    pub globals: str
+    pub symbols: Vec<str>          // data symbols, for the manifest
+    pub skipped: Vec<str>          // `name: reason`
+    pub left_out: Vec<(str, str)>  // function or global, and the type it lacks
+    pub bound: Map<str, bool>      // the wrappers, and whether each can fail
+}
+
+/// How one value crosses: what the author sees, what is on the wire, and the conversions.
+priv struct Crossing { author: str, wire: str, c: str }
+
+/// Pointers cross as addresses and everything else as itself; `.None` if the type has no equivalent.
+priv fn crossing(m: headers.Model, f: headers.Facts, t: headers.CType, mut need: Needed) -> Option<Crossing> {
+    let author = blood_type(m, f, t, mut need)?
+    match t {
+        .Ptr(_) => .Some(Crossing { author, wire: "u64", c: "uint64" })
+        .Record(_) => .Some(Crossing { wire: author.clone(), author, c: "" })
+        _ => .Some(Crossing { wire: author.clone(), c: c_wire(author), author })
+    }
+}
+
+pub fn emit_calls(m: headers.Model, f: headers.Facts, exports: Set<str>, umbrella: str, rules: Rules, mut need: Needed) -> Calls {
+    let o = Calls { services: "namespace pgsys\n", wrappers: "namespace pgsys\n", shims: "#include \"$umbrella\"\n#include \"aorta.h\"\n${rules.prototypes}", globals: "namespace pgsys\npub extern service Globals {\n", symbols: [], skipped: [], left_out: [], bound: Map.new() }
+    let ops: Map<str, str> = Map.new()          // service to its operations
+    for x in m.functions.values_view() {
+        if x.header.is_empty() || x.name.starts_with("__") || x.typ == "Datum (FunctionCallInfo)" { continue }
+        if !x.is_static && !exports.contains(x.name) { o.skipped.push("${x.name}: not in the server"); continue }
+        if x.variadic { o.skipped.push("${x.name}: variadic"); continue }
+        let missing = lacks_in(m, x)
+        if !missing.is_empty() { o.left_out.push((x.name.clone(), missing)); continue }
+        if !emit_function(m, f, x, rules.nothrow.contains(x.name), mut need, mut ops, mut o) { o.skipped.push("${x.name}: type has no equivalent: ${x.typ}") }
+    }
+    for x in rules.macros {
+        if m.functions.contains(x.name) { continue }
+        if !emit_function(m, f, x, rules.nothrow.contains(x.name), mut need, mut ops, mut o) { o.skipped.push("${x.name}: type has no equivalent: ${x.typ}") }
+    }
+    for g in m.globals.values_view() {
+        if g.header.is_empty() || !exports.contains(g.name) { continue }
+        if is_volatile(g.typ) {
+            // Blood would load it once and keep the value, so C reads it.
+            let x = headers.Function { name: g.name.clone(), header: g.header.clone(), typ: "${g.typ} (void)", args: [], is_static: false, variadic: false, noreturn: false, is_data: true }
+            let _ = emit_function(m, f, x, true, mut need, mut ops, mut o)
+            continue
+        }
+        let t = m.ctype(g.typ, "")
+        let missing = m.lacks(t)
+        if !missing.is_empty() { o.left_out.push((g.name.clone(), missing)); continue }
+        let target = match t { .Array { of, .. } => pointee(m, f, of.view(), mut need), _ => pointee(m, f, t, mut need) }
+        o.globals.push("    @c_symbol(\"${g.name}\") fn ${ident(g.name)}() -> std.ffi.MutPtr<$target>;\n")
+        o.symbols.push(g.name.clone())
+    }
+    o.globals.push("}\n")
+    let names: Vec<str> = []
+    ops.for_each { name, body => names.push(name.clone()); o.services.push("pub extern service $name {\n$body}\n") }
+    o.services.push("pub bundle Headers = { ${std.text.join(names, ", ")} }\n")
+    o
+}
+
+/// The type that the signature of `x` lacks, or empty.
+priv fn lacks_in(m: headers.Model, x: headers.Function) -> str {
+    for a in x.args { let g = m.lacks(m.ctype(a.typ, "")); if !g.is_empty() { return g } }
+    m.lacks(m.ctype(x.typ, ""))
+}
+
+priv fn pointee(m: headers.Model, f: headers.Facts, t: headers.CType, mut need: Needed) -> str {
+    if t is .Record(s) { need.add(s); return ident(s) }
+    blood_type(m, f, t, mut need) ?? "()"
+}
+
+priv fn is_volatile(typ: str) -> bool { typ.contains("volatile") && !typ.contains("*") }
+
+/// Blood fails on a service with some 4,085 operations or more, with "inconsistent access input". This is well below.
+priv const MOST_OPERATIONS: u64 = 1000
+/// The service of a header, or a further one, `h_big__2`, when that is full.
+priv fn Calls.service_with_room(o: Calls, service: str) -> str {
+    let name = service.clone()
+    let n: u64 = 1
+    while (o.sizes.lookup(name) ?? 0) >= MOST_OPERATIONS { n += 1; name = "${service}__$n" }
+    name
+}
+
+/// Writes the service operation, the wrapper and the shim. False if a type has no equivalent.
+/// A shim returns the error that Postgres raised, or NULL. One for a function that cannot raise is a plain call.
+priv fn emit_function(m: headers.Model, f: headers.Facts, x: headers.Function, nothrow: bool, mut all: Needed, mut ops: Map<str, str>, mut o: Calls) -> bool {
+    let need = Needed.new()          // nothing, if the function turns out to have no equivalent
+    let author: Vec<str> = []
+    let wire: Vec<str> = []
+    let pass: Vec<str> = []
+    let c_params: Vec<str> = []
+    let c_args: Vec<str> = []
+    for i in 0..x.args.len() {
+        let a = x.args.get_view(i) ?? break
+        let t = headers.decay(m.ctype(a.typ, ""))
+        let .Some(k) = crossing(m, f, t, mut need) else { return false }
+        let name = ident(if a.name.is_empty() { "a$i" } else { a.name.clone() })
+        author.push("$name: ${k.author}")
+        wire.push("$name: ${k.wire}")
+        if t is .Ptr(_) { pass.push("$name.raw()") } else { pass.push(name.clone()) }
+        if t is .Record(_) { c_params.push("const ${a.typ} *a$i"); c_args.push("*a$i") }
+        else if t is .Newtype(_) { c_params.push("${k.c} a$i"); c_args.push("a$i") }
+        else {
+            c_params.push("${k.c} a$i")
+            // clang 22 keeps its own va_list apart from a type that is written with the same name.
+            c_args.push(if a.typ.contains("__va_list_tag") { "(void *) a$i" } else { "(${a.typ}) a$i" })
+            // Not every macro puts its arguments in parentheses.
+            if x.is_macro { c_args[i] = "(${if a.lent { "*" } else { "" }}${c_args[i]})" }
+        }
+    }
+    let .Fn { ret, .. } = m.ctype(x.typ, "") else { return false }
+    let result = x.typ[0..x.typ.find(" (") ?? x.typ.len()].clone()
+    let call = if x.is_data { x.name.clone() } else { "${x.name}(${std.text.join(c_args, ", ")})" }
+    // A cast would accept a rule that calls an integer a pointer.
+    let checked = if x.is_macro { "({ $result v = $call; v; })" } else { call.clone() }
+    let service = o.service_with_room(service_of(x.header))
+    let q = ident(x.name)
+    let needs = if nothrow { "needs { std.Unsafe, $service }" } else { "needs { std.Unsafe, $service, aorta.Core } fails { aorta.Error }" }
+    let status = if nothrow { "" } else { " -> u64" }
+    if ret.view() is .Void {
+        let run = "$service.$q(${std.text.join(pass, ", ")})"
+        o.wrappers.push("pub fn $q(${std.text.join(author, ", ")}) $needs { ${if nothrow { run } else { "aorta.ok($run)?" }} }\n")
+        let params = if c_params.is_empty() { "void" } else { std.text.join(c_params, ", ") }
+        o.shims.push(if nothrow { "void pgsys_${x.name}($params) { $call; }\n" } else { "ErrorData *pgsys_${x.name}($params) { AORTA_WRAP($call); }\n" })
+    } else {
+        let .Some(k) = crossing(m, f, ret.view(), mut need) else { return false }
+        let (wt, zero, back, c, store) = match ret.view() {
+            .Ptr(_) => ("u64", "0", "${if is_function_pointer(ret.view()) { "std.ffi.CFn" } else { "std.ffi.MutPtr" }}.from_raw(ret_)", "uint64", "*r = (uint64) $checked")
+            .Record(_) => ("u64", "0", "std.ffi.MutPtr.from_raw<${k.author}>(ret_).read()", "uint64", "static $result v; v = $call; *r = (uint64) &v")
+            .Newtype(_) => (k.wire.clone(), "${k.wire} { v: 0 }", "ret_", k.c.clone(), "*r = $call")
+            _ => (k.wire.clone(), if k.wire == "bool" { "false" } else if k.wire.starts_with("f") { "0.0" } else { "0" }, "ret_", k.c.clone(), "*r = $call")
+        }
+        if nothrow {
+            let params = if c_params.is_empty() { "void" } else { std.text.join(c_params, ", ") }
+            status = " -> $wt"
+            o.wrappers.push("pub fn $q(${std.text.join(author, ", ")}) -> ${k.author} $needs { let ret_ = $service.$q(${std.text.join(pass, ", ")}); $back }\n")
+            o.shims.push("$c pgsys_${x.name}($params) { ${match ret.view() { .Record(_) => "static $result v; v = $call; return (uint64) &v", .Ptr(_) => "return (uint64) $checked", _ => "return $call" }}; }\n")
+        } else {
+            wire.push("mut ret_: $wt")
+            pass.push("mut ret_")
+            c_params.push("$c *r")
+            o.wrappers.push("pub fn $q(${std.text.join(author, ", ")}) -> ${k.author} $needs {\n    let ret_: $wt = $zero\n    aorta.ok($service.$q(${std.text.join(pass, ", ")}))?\n    $back\n}\n")
+            o.shims.push("ErrorData *pgsys_${x.name}(${std.text.join(c_params, ", ")}) { AORTA_WRAP($store); }\n")
+        }
+    }
+    o.sizes.insert(service.clone(), (o.sizes.lookup(service) ?? 0) + 1)
+    let i = ops.ensure(service, "")
+    ops.with_value_mut(i) { v => v.push("    fn $q(${std.text.join(wire, ", ")})$status = \"pgsys_${x.name}\";\n") }
+    all.add_all(need)
+    o.bound.insert(x.name.clone(), !nothrow)
+    true
+}

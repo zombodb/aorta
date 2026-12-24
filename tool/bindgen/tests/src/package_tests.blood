@@ -1,0 +1,82 @@
+/// The whole package, not only what the tests here use. `aorta test` runs these in the workspace it makes, beside `pgsys`.
+namespace bindgen_tests
+
+test "Blood accepts every type and wrapper" {
+    provide { std.sys.Host } {
+        let c = std.sys.argv_command([std.sys.Env.var("AORTA_BLOOD") ?? "blood", "check", "pgsys"])
+        c.stdout = .Capture
+        c.stderr = .Capture
+        let r = std.sys.Process.run_status(c)?
+        if !(r.status is .Code(0)) { assert "${r.stdout}${r.stderr}" == "" }
+    }
+}
+test "no header is dropped, and every record has a form in Blood" {
+    provide { std.sys.Host } {
+        let bad = std.sys.Fs.read_text("pgsys/report.txt")?.lines().filter { l => l.contains(": header dropped: ") || l.contains(" has type ") || l.contains(": packed, ") }
+        assert bad == []
+    }
+}
+
+/// A hook without a function of Postgres behind it has nothing to run if it was the first. It crashed for want of this test.
+test "each hook can be the first one, and hooks.blood has one of each" {
+    provide { std.sys.Host } {
+        let text = module("pgsys/src")?
+        let ours = std.sys.Fs.read_text("bindgen_tests/src/hooks.blood")?
+        let bad: Vec<str> = []
+        for piece in text.split("\n/// The parameters of a hook, and what ran here before")[1..].to_vec() {
+            let part = piece.clone()
+            let name = part[(part.find("pub struct ") ?? 0) + 11..part.len()].split_whitespace()[0].clone()
+            if part.lines()[0].contains(", or `") || part.lines()[0].contains(", which may be the function") { continue }
+            let rest = part[part.find("pub fn $name.next(") ?? 0..part.len()].clone()
+            let next = rest[0..rest.find("\n}\n") ?? rest.len()].clone()
+            if !next.contains("if before_.p.is_null() { return ") { bad.push(name.clone()) }
+            // Nobody can use emit_log_hook yet.
+            if name != "emit_log" && !ours.contains("pgapi.${name}_hook ") { bad.push("$name is not in hooks.blood") }
+        }
+        for b in bad { std.sys.Stdio.eprintln(b) }
+        assert bad.is_empty()
+    }
+}
+
+/// Compiles ../programs in a workspace of its own beside `pgsys`, once for all programs, and compares the reason for each
+/// refusal with the one above the function in refused.blood.
+test "the types refuse known mistakes, and accept correct programs" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("../../../programs/refused.blood")?
+        std.sys.Fs.make_dir_all("../refused/src")?
+        std.sys.write_text("../refused/src/refused.blood", text)?
+        std.sys.write_text("../refused/src/accepted.blood", std.sys.Fs.read_text("../../../programs/accepted.blood")?)?
+        // The services for the events of a transaction, as this extension has them.
+        let own = std.sys.Fs.read_text("bindgen_tests/src/aorta_callbacks.blood")?.split("\n}\n").filter { b => b.contains("service RegisterSubXactCallback_callback_") && !b.contains("_given") }
+        std.sys.write_text("../refused/src/callbacks.blood", "namespace callbacks\n${std.text.join(own, "\n}\n")}\n}\n")?
+        std.sys.write_text("../refused/package.blood", "Package { name: \"refused\", src: \"src\", ffi: Ffi {}, deps: [Dep { name: \"pgsys\", allow_ffi: true }] }\n")?
+        std.sys.write_text("../workspace.blood", "Workspace { members: [\"test-ws/pgsys\", \"refused\"] }\n")?
+        let c = std.sys.argv_command([std.sys.Env.var("AORTA_BLOOD") ?? "blood", "check", "refused"])
+        c.cwd = ".."
+        c.stdout = .Capture
+        c.stderr = .Capture
+        let r = std.sys.Process.run_status(c)?
+        let said = "${r.stdout}${r.stderr}"
+        let wanted: Vec<str> = []
+        let reason = ""
+        for l in text.lines() {
+            if l.starts_with("// ") { reason = l[(l.rfind(": ") ?? 0) + 2..l.len()].clone() }
+            if l.starts_with("pub fn ") { wanted.push("${l[7..l.find("(") ?? 7]}: $reason") }
+            if l.starts_with("pub layer ") { wanted.push("${l[10..l.find(":") ?? 10]}: $reason") }
+        }
+        let found: Vec<str> = []
+        for l in said.lines() {
+            let at = l.find("] rejected ") ?? l.find("] unsupported ") ?? continue
+            // `[check] rejected type_mismatch ... (refused.NAME) at refused/src/refused.blood:9:1 (expr 5)`
+            let name = l.find("refused.") ?? continue
+            let reason = l[at + 2..l.len()].split_whitespace()[1].clone()
+            found.push("${l[name + 8..name + (l[name..l.len()].find(")") ?? 8)]}: ${reason.replace(":", "")}")
+        }
+        let wrong = [w.clone() for w in wanted if !found.contains(w)]
+        // One mistake may be refused for more than one reason.
+        let named = [w[0..w.find(": ") ?? 0].clone() for w in wanted]
+        for f in found { if !named.contains(f[0..f.find(": ") ?? 0].clone()) { wrong.push("not wanted: $f") } }
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        assert wrong.is_empty()
+    }
+}

@@ -1,0 +1,32 @@
+# What tool/linux/run does in the container. The source is a copy, in /tmp/aorta.
+set -e
+cd /tmp/aorta/tool
+failed=""
+note() { failed="$failed
+  $1"; }
+# The last lines say how it went, also if it stops before the end.
+finish() {
+  code=$?
+  echo
+  if [ -z "$failed" ] && [ $code = 0 ]; then echo "all passed"; exit 0; fi
+  [ -z "$failed" ] || echo "FAILED:$failed"
+  [ $code = 0 ] || echo "stopped before the end, at: $step"
+  exit 1
+}
+trap finish EXIT
+step="fetching packages"; blood pkg fetch >/dev/null
+step="the tests of tool"
+AORTA_LIVE= blood test || note "$step"
+[ -z "$AORTA_LIVE" ] || blood test --tag live --timeout 900 || note "$step, with a server"
+step="building aorta"; blood build aorta.main -o /tmp/aorta/.dev/bin/aorta
+step="aorta init"; /tmp/aorta/.dev/bin/aorta init
+for p in $(find .. -name aorta.toml -not -path "*/testing/live/*"); do      # that one is made to fail; its own test runs it
+  step="${p%/aorta.toml}"; step="${step#../}"
+  echo "== $step"; /tmp/aorta/.dev/bin/aorta test all -C "${p%/aorta.toml}" "$@" || note "$step"
+done
+# After the others, which made the bindings: Blood gives each test only so long.
+# Apart, because one of the first gives its tests only a second.
+for t in live new upgrade versioned together lsp; do
+  step="testing/live, $t"; AORTA=/tmp/aorta/.dev/bin/aorta testing/live/run src/${t}_tests.blood || note "$step"
+done
+step="the end"

@@ -1,0 +1,32 @@
+namespace testing
+
+priv fn item(name: str) -> source.Export { source.Export { role: .Test, name: name.clone(), namespace_: "geo", file: "src/geo.blood", line: 7, params: [], result: .None, fallible: true, expects: source.Expect {} } }
+test "a report names each failure and how to run it again" {
+    let all: Vec<(Ran, Verdict)> = [(Ran { index: 0, pid: 1, ms: 1, ending: .Done }, .Passed), (Ran { index: 1, pid: 42, ms: 1, ending: .Lost { told: false } }, .Crashed("the backend died"))]
+    let log: Map<u64, Vec<str>> = Map.new()
+    log.insert(1, log_of("9 LOG:  server process (PID 42) was terminated by signal 11\n9 LOG:  other\n42 LOG:  mine\n42 STATEMENT:  select 1\n", 42))
+    let r = report(Heading { files: [], major: 18, project: "geo", release: false, seed: 5 }, Pure { passed: 3, cached: 2, skipped: 0, failed: [("geo.sum", "1 != 2")] }, [item("a"), item("b")], all, 3, 1250, log)
+    assert r == "pg18  geo  dev  seed 5\n  pure     3 passed (2 cached), 1 failed\n  server   1 passed, 1 crashed, 1 not run   1.2 s\n\nFAILED  geo.sum\n  1 != 2\n\nCRASHED  pg18  geo.b   src/geo.blood:7\n  the backend died\n  log     9 LOG:  server process (PID 42) was terminated by signal 11\n  log     42 LOG:  mine\n  rerun   aorta test pg18 b --seed 5\n"
+}
+test "a test that this major does not have did not pass" {
+    let all: Vec<(Ran, Verdict)> = [(Ran { index: 0, pid: 1, ms: 1, ending: .Done }, .Passed), (Ran { index: 1, pid: 0, ms: 0, ending: .Absent }, .Passed)]
+    let r = report(Heading { files: [], major: 16, project: "geo", release: false, seed: 5 }, Pure { passed: 0, cached: 0, skipped: 0, failed: [] }, [item("a"), item("b")], all, 2, 0, Map.new())
+    assert r.contains("server   1 passed, 1 not for pg16   0.0 s")
+}
+test "what blood test says about ordinary tests" {
+    let p = pure_of("{\"route\":\"q\",\"choices\":[{\"name\":\"a.good\",\"refusal\":\"\",\"observation\":{\"engine\":\"native\",\"stop\":\"Complete\",\"detail\":\"\"}},{\"name\":\"a.bad\",\"refusal\":\"\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"1 != 2\\n\"}},{\"name\":\"a.wrong\",\"refusal\":\"does not check\",\"observation\":null}],\"refusals\":[],\"cached\":1,\"passed\":1,\"skipped\":0,\"ok\":false}")?
+    assert p == Pure { passed: 1, cached: 1, skipped: 0, failed: [("a.bad", "1 != 2"), ("a.wrong", "does not check")] }
+    let none = "\"choices\":[],\"cached\":0,\"passed\":0,\"skipped\":0"
+    assert pure_of("{$none,\"refusals\":[{\"name\":\"request\",\"why\":\"syntax_error\"}],\"ok\":false}")?.failed == [("all ordinary tests", "syntax_error")]
+    assert pure_of("{$none,\"refusals\":[{\"name\":\"greet\",\"why\":\"no matching tests\"}],\"ok\":false}")?.failed.is_empty()
+    assert pure_of("{$none,\"refusals\":[],\"ok\":false}")?.failed.len() == 1 && pure_of("{$none,\"refusals\":[],\"ok\":true}")?.failed.is_empty()
+}
+test "the source line of a failed assert" {
+    let files: Vec<(str, str)> = [("src/a.blood", "one\n    assert x == 1\n")]
+    assert source_line("Blood trap: assertion_failed in geo:geo.t at geo/src/a.blood:2: more", "geo", files) == .Some("assert x == 1")
+    assert source_line("Blood trap: at geo/src/a.blood:9", "geo", files).is_none() && source_line("division by zero", "geo", files).is_none()
+}
+test "where an ordinary test failed comes first" {
+    assert tidy("blood failure: assert failed in geo:geo.a name (b)#91b4 (geo/src/geo.blood:15)\n1 != 2", "geo") == "src/geo.blood:15: assert failed\n1 != 2"
+    assert tidy("blood failure: assert failed in std.test.x (std/asserts.blood:8)", "geo").starts_with("blood failure") && tidy("", "geo") == ""
+}

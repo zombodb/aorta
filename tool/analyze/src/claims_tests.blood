@@ -1,0 +1,46 @@
+namespace analyze
+
+priv fn claim(function: str, grade: str, state: str, needs: str) -> rules.Claim {
+    let p = rules.ParamClaim { name: "b", c_type: "Buffer", needs: needs.clone() }
+    rules.Claim { function: function.clone(), header: "h", c_type: "void (Buffer)", result: "void", state: state.clone(), state_grade: grade.clone(), throws: "error", params: [p], callers: [0, 0, 0, 0, 0, 0, 0] }
+}
+
+test "a guess that one version alone makes is dropped, and one that it alone lacks is added" {
+    let alone: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 1 SHARE")]
+    let plain: Vec<rules.Claim> = [claim("f", "shown", "anytime", "")]
+    let _ = agree(mut alone, [plain.clone(), plain.clone()], Map.new())
+    assert alone[0].params[0].needs == ""
+    let modes: Map<str, str> = Map.new()
+    modes.insert("7", "SHARE")
+    let lacks = plain.clone()
+    let _ = agree(mut lacks, [[claim("f", "shown", "anytime", "Lock 1 SHARE")], [claim("f", "shown", "anytime", "Lock 1 SHARE")]], modes)
+    assert lacks[0].params[0].needs == "Lock 7 SHARE"
+}
+
+test "how much a lock must be may differ between versions" {
+    let mine: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 3 EXCLUSIVE")]
+    let other: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 1 SHARE")]
+    let _ = agree(mut mine, [other.clone(), other.clone()], Map.new())
+    assert mine[0].params[0].needs == "Lock 3 EXCLUSIVE"
+}
+
+test "evidence beats no evidence, and what is proved stays" {
+    let guess: Vec<rules.Claim> = [claim("f", "strict", "transaction", "")]
+    let shown: Vec<rules.Claim> = [claim("f", "shown", "anytime", "")]
+    let _ = agree(mut guess, [shown.clone()], Map.new())
+    assert guess[0].state == "anytime"
+    let proved: Vec<rules.Claim> = [claim("f", "proved", "transaction", "")]
+    let _ = agree(mut proved, [shown.clone(), shown.clone()], Map.new())
+    assert proved[0].state == "transaction"
+}
+
+test "core withdraws a guess that it contradicts, but not what is proved" {
+    let owned = claim("f", "shown", "anytime", "")
+    owned.result = "owned"
+    owned.result_grade = "shown"
+    let claims: Vec<rules.Claim> = [owned.clone()]
+    assert withdraw(mut claims, [Broken { claim: 0, function: "f", kind: "owned, but never given back", grade: "proved", calls: 10, broken: 5, first: "" }]) == 0
+    assert withdraw(mut claims, [Broken { claim: 0, function: "f", kind: "owned, but never given back", grade: "shown", calls: 100, broken: 5, first: "" }]) == 0
+    assert withdraw(mut claims, [Broken { claim: 0, function: "f", kind: "owned, but never given back", grade: "shown", calls: 10, broken: 5, first: "" }]) == 1
+    assert claims[0].open.len() == 1
+}

@@ -1,0 +1,62 @@
+/// What a call wants of an argument whose type is wrong. The bindings of the major have the declaration, and also what
+/// lends a view of something owned, so there is no list here.
+namespace project
+
+/// `text` is the author's file, and `f` is in it.
+priv fn with_wanted(f: Fault, pgapi: str, text: str) -> Fault {
+    if f.code != "type_mismatch" { return f.clone() }
+    let .Some((called, n)) = call_at(text, f.line, f.col) else { return f.clone() }
+    let all = operations(if called.starts_with("pgapi.") { pgapi } else { text })
+    let .Some(op) = all.find { o => o.path == called || o.path == "pgapi.$called" } else { return f.clone() }
+    let params = split_params(op.params)
+    if n >= params.len() { return f.clone() }
+    let wanted = params[n][(params[n].find(": ") ?? return f.clone()) + 2..params[n].len()].clone()
+    let out = f.clone()
+    out.more.push("declared as ${op.name}(${op.params})${if op.result.is_empty() { "" } else { " -> ${op.result}" }}")
+    let of = inner(wanted.replace("view ", ""))
+    if wanted.contains("view ") || !of.is_empty() && of.byte(0) >= 'A' && of.byte(0) <= 'Z' {
+        let halves = f.why.split("found `")
+        let found = if halves.len() > 1 { inner(halves[1].replace("std.", "").replace("pgapi.", "")) } else { "" }
+        let lends = [o.clone() for o in all if o.result == "view $of" && o.name.contains(".") && split_params(o.params).len() == 1]
+        for o in lends { let (typ, method) = (o.name[0..o.name.find(".") ?? 0].clone(), o.name[(o.name.find(".") ?? 0) + 1..o.name.len()].clone())
+            if found == typ { out.more.push("a pgapi.$typ lends it: `.$method()`") }
+        }
+        // A field has the name of what lends it: `r.rel` and `r.rel()`.
+        let given = call_text(f.text, f.col)
+        if given.contains(".") && lends.any({ o => last_name(o.name) == last_name(given) }) { out.more.push("hint: `$given()` lends it, with the brackets") }
+    }
+    out
+}
+
+/// The name at a column: `r.rel`.
+priv fn call_text(line: str, col: u64) -> str {
+    let end = std.num.min(std.num.max(col, 1) - 1, line.len())
+    let from = end
+    while end < line.len() && (source.word_byte(line.byte(end)) || line.byte(end) == '.') { end += 1 }
+    line[from..end].clone()
+}
+/// The call around a place, and which of its arguments is there. `.Some(..)` and other variants are no calls.
+priv fn call_at(text: str, line: u64, col: u64) -> Option<(str, u64)> {
+    let lines = text.split("\n")
+    if line == 0 || line > lines.len() || col == 0 { return .None }
+    let at: u64 = 0
+    for i in 0..line - 1 { at += lines[i].len() + 1 }
+    at = std.num.min(at + col - 1, text.len())
+    let (depth, commas) = (0u64, 0u64)
+    while at > 0 {
+        at -= 1
+        let c = text.byte(at)
+        if c == '}' || c == ')' || c == ']' { depth += 1; continue }
+        if depth > 0 { if c == '{' || c == '(' || c == '[' { depth -= 1 }; continue }
+        if c == '{' { return .None }
+        if c == ',' { commas += 1 }
+        if c == '[' { commas = 0 }
+        if c != '(' { continue }
+        let from = at
+        while from > 0 && (std.text.is_ascii_alnum(text.byte(from - 1)) || text.byte(from - 1) == '_' || text.byte(from - 1) == '.') { from -= 1 }
+        let name = text[from..at].clone()
+        if !name.is_empty() && !name.starts_with(".") { return .Some((name, commas)) }
+        commas = 0
+    }
+    .None
+}

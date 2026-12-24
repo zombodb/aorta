@@ -1,0 +1,72 @@
+/// What the user reads. Pure.
+namespace testing
+
+pub struct Heading { pub files: Vec<(str, str)>, pub major: u32, pub project: str, pub release: bool, pub seed: u64 }
+/// Counts of server tests, in the order passed, failed, crashed, timed out. A test that this major does not have counts as passed.
+pub fn counts(all: Vec<(Ran, Verdict)>) -> (u64, u64, u64, u64) {
+    let (p, f, c, h): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for (_, v) in all { match v { .Passed => p += 1, .Failed(_) => f += 1, .Crashed(_) => c += 1, .Hung(_) => h += 1 } }
+    (p, f, c, h)
+}
+priv fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }
+priv fn indented(s: str) -> str { s.trim().replace("\n", "\n  ") }
+
+/// Blood says `blood failure: assert failed in geo:geo.a name#91b4 (geo/src/geo.blood:15)`. The place comes first here.
+pub fn tidy(why: str, package: str) -> str {
+    let first = why.split("\n")[0].clone()
+    if !first.starts_with("blood failure: ") || !first.ends_with(")") { return why.clone() }
+    let open = first.rfind(" ($package/") ?? return why.clone()
+    let end = first.find(" in ") ?? open
+    "${first[open + package.len() + 3..first.len() - 1]}: ${first["blood failure: ".len()..end]}${why[first.len()..why.len()]}"
+}
+
+/// `log` holds the server's log lines for a test, by its index.
+pub fn report(h: Heading, pure: Pure, items: Vec<source.Export>, all: Vec<(Ran, Verdict)>, selected: u64, ms: u64, log: Map<u64, Vec<str>>) -> str {
+    let out = "pg${h.major}  ${h.project}  ${if h.release { "release" } else { "dev" }}  seed ${h.seed}\n"
+    out.push("  pure     ${pure.passed} passed (${pure.cached} cached)")
+    if !pure.failed.is_empty() { out.push(", ${pure.failed.len()} failed") }
+    if pure.skipped > 0 { out.push(", ${pure.skipped} skipped") }
+    let (passed, failed, crashed, hung) = counts(all)
+    let absent: u64 = 0
+    for (r, _) in all { if r.ending is .Absent { absent += 1 } }
+    out.push("\n  server   ${passed - absent} passed")
+    if absent > 0 { out.push(", $absent not for pg${h.major}") }
+    for (n, what) in [(failed, "failed"), (crashed, "crashed"), (hung, "timed out"), (selected - all.len(), "not run")] { if n > 0 { out.push(", $n $what") } }
+    out.push("   ${seconds(ms)}\n")
+    for (name, why) in pure.failed { out.push("\nFAILED  $name\n  ${indented(tidy(why, h.project))}\n") }
+    for (r, v) in all {
+        let (word, why) = match v { .Passed => continue, .Failed(w) => ("FAILED", w.clone()), .Crashed(w) => ("CRASHED", w.clone()), .Hung(w) => ("TIMED OUT", w.clone()) }
+        let i = items[r.index]
+        out.push("\n$word  pg${h.major}  ${i.full_name()}   ${i.file}:${i.line}\n  ${indented(why)}\n")
+        if source_line(why, h.project, h.files) is .Some(l) { out.push("  source  $l\n") }
+        if log.lookup(r.index) is .Some(lines) { for l in lines { out.push("  log     $l\n") } }
+        out.push("  rerun   aorta test pg${h.major} ${i.name}${if h.release { " --release" } else { "" }} --seed ${h.seed}\n")
+    }
+    out
+}
+
+/// The source line that a message from `package` points at: Blood says where an assert failed but not what it said.
+/// `files` are the author's files, whose lines have the numbers of the originals.
+pub fn source_line(why: str, package: str, files: Vec<(str, str)>) -> Option<str> {
+    for (name, text) in files {
+        let place = "at $package/$name:"
+        let at = why.find(place) catch { _ => continue }
+        let from = at + place.len()
+        let to = from
+        while to < why.len() && base.digit(why.byte(to)) { to += 1 }
+        let n = std.num.parse_u64(why[from..to]) ?? 0
+        let lines = text.split("\n")
+        if n > 0 && n <= lines.len() { return .Some(lines[n - 1].trim().clone()) }
+    }
+    .None
+}
+
+/// The lines of a server log that are about backend `pid`: its own, and what the postmaster says when it dies.
+pub fn log_of(log: str, pid: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in log.lines() { if (l.starts_with("$pid ") || l.contains("(PID $pid)")) && !l.contains(" STATEMENT: ") { out.push(l.clone()) } }
+    if out.len() > 12 { let late: Vec<str> = []
+        for i in out.len() - 12..out.len() { late.push(out[i].clone()) }
+        return late }
+    out
+}

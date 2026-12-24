@@ -1,0 +1,9 @@
+# The Blood that Aorta needs, sourced by build.sh. README.md says what else to change with it.
+BLOOD_REPOSITORY=https://github.com/zombodb/blood
+BLOOD_COMMIT=253ea98afe9865c79a106ed6a88edb619614cf32
+BLOOD_SEED=0.0.22      # the release that compiles it
+# Where that release is, and the SHA-256 of blood-<release>-<system>.tar.gz. install.sh gets it.
+BLOOD_SEED_FROM=https://github.com/anomalyco/blood/releases/download
+BLOOD_SEED_macos_arm64=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+BLOOD_SEED_linux_x86_64=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+BLOOD_SEED_linux_arm64=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468

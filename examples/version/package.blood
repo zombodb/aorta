@@ -1,0 +1,6 @@
+/// Types of your own, with operators, casts and indexes.
+Package {
+    name: "version"
+    src: "src"
+    deps: [Dep { name: "pgsys", allow_ffi: true }]
+}

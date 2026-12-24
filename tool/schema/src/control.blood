@@ -1,0 +1,78 @@
+/// The control file: `[extension]` of aorta.toml as Postgres reads it.
+namespace schema
+
+@derive(Eq, Show) pub struct Control {
+    pub name: str
+    pub version: str
+    pub comment: str = ""
+    pub relocatable: bool = true
+    pub superuser: bool = true
+    pub trusted: bool = false
+    /// Empty: whoever creates the extension chooses.
+    pub schema: str = ""
+    /// `requires` in aorta.toml.
+    pub extensions: Vec<str> = []
+    pub no_relocate: Vec<str> = []
+    /// The library is geo-1.1 and not geo, so that several versions can be on one server.
+    pub versioned_library: bool = false
+}
+
+/// The same rules as check_valid_extension_name and check_valid_version_name in src/backend/commands/extension.c.
+priv fn bad_part_of_file(what: str, s: str) -> Option<str> {
+    if s.is_empty() { return .Some("the $what is empty") }
+    if s.contains("--") { return .Some("the $what `$s` contains `--`, which separates versions in the names of scripts") }
+    if s.starts_with("-") || s.ends_with("-") { return .Some("the $what `$s` starts or ends with `-`") }
+    for i in 0..s.len() { let c = s.byte(i); if c < 32 || c == 127 || c == '/' || c == '\\' || c == '\'' || c == '"' { return .Some("the $what `$s` has a quote, a slash or a control character in it") } }
+    .None
+}
+/// What is wrong with it, all at once. Postgres itself would say so only at CREATE EXTENSION.
+pub fn Control.problems(c: Control) -> Vec<str> {
+    let out: Vec<str> = []
+    if bad_part_of_file("name", c.name) is .Some(why) { out.push(why) }
+    if bad_name(c.name) is .Some(why) { if !c.name.is_empty() { out.push(why) } }
+    if bad_part_of_file("version", c.version) is .Some(why) { out.push(why) }
+    if c.relocatable && !c.schema.is_empty() { out.push("`schema` fixes the schema, so `relocatable` must be false") }
+    if c.trusted && !c.superuser { out.push("`trusted` lets others than superusers create it, which `superuser = false` allows already: remove one") }
+    for n in c.no_relocate { if !c.extensions.contains(n) { out.push("`no_relocate` has `$n`, which is not in `requires`") } }
+    out
+}
+priv fn setting(name: str, value: str) -> str { "$name = '${value.replace("\\", "\\\\").replace("'", "''").replace("\n", "\\n")}'\n" }
+priv fn names(all: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for n in all { out.push(if is_plain(n) { n.clone() } else { "\"${n.replace("\"", "\"\"")}\"" }) }
+    std.text.join(out, ", ")
+}
+/// A script as it is installed. In a project every script says MODULE_PATHNAME, because whoever installs it chooses the name of the
+/// library. With a version in the name the scripts have it themselves: the control file is replaced by that of the next version.
+pub fn Control.installed(c: Control, script: str) -> str { if c.versioned_library { script.replace("MODULE_PATHNAME", "$$libdir/${c.library_file()}") } else { script.clone() } }
+/// An upgrade script as it is installed. Functions that the author's script does not mention would stay in the library of the
+/// version before, which has another name if either has its version in it. So all move first, and nothing after that loads the
+/// old one. `versions`: those that there have been. What the script moves is as it was, with what an administrator changed. It
+/// adds no line, because Postgres tells the line of a mistake.
+pub fn Control.installed_step(c: Control, script: str, versions: Vec<str>) -> str {
+    let old: Vec<str> = [literal("$$libdir/${c.name}")]
+    for v in versions { old.push(literal("$$libdir/${c.name}-$v")) }
+    let own = "SELECT p.oid, p.probin FROM pg_depend d JOIN pg_proc p ON p.oid = d.objid WHERE d.classid = 'pg_proc'::regclass AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e' AND d.refobjid = (SELECT oid FROM pg_extension WHERE extname = ${literal(c.name)}) AND p.probin <> 'MODULE_PATHNAME' AND p.probin IN (${std.text.join(old, ", ")})"
+    let move_all = "DO $$aorta$$ DECLARE f record; BEGIN FOR f IN $own LOOP EXECUTE replace(pg_get_functiondef(f.oid), 'AS ' || quote_literal(f.probin) || ', ', 'AS ' || quote_literal('MODULE_PATHNAME') || ', '); END LOOP; END $$aorta$$; "
+    // Postgres leaves out lines that start with \\echo.
+    let at: u64 = 0
+    while script[at..script.len()].starts_with("\\echo") { at += (script[at..script.len()].find("\n") ?? script.len() - at - 1) + 1 }
+    c.installed("${script[0..at]}$move_all${script[at..script.len()]}")
+}
+/// The library's file name without its suffix, which the install decides.
+pub fn Control.library_file(c: Control) -> str { if c.versioned_library { "${c.name}-${c.version}" } else { c.name.clone() } }
+pub fn Control.script_file(c: Control) -> str { "${c.name}--${c.version}.sql" }
+
+/// `<name>.control`. 15 refuses a file with a setting that it does not know.
+pub fn Control.text(c: Control, major: u32) -> str {
+    let out = setting("default_version", c.version)
+    if !c.comment.is_empty() { out.push(setting("comment", c.comment)) }
+    // Also with a version in the name: scripts of versions before that can still be there, and say MODULE_PATHNAME.
+    out.push(setting("module_pathname", "$$libdir/${c.library_file()}"))
+    out.push("relocatable = ${c.relocatable}\nsuperuser = ${c.superuser}\n")
+    if c.trusted { out.push("trusted = true\n") }
+    if !c.schema.is_empty() { out.push(setting("schema", c.schema)) }
+    if !c.extensions.is_empty() { out.push(setting("requires", names(c.extensions))) }
+    if !c.no_relocate.is_empty() && major >= 16 { out.push(setting("no_relocate", names(c.no_relocate))) }
+    out
+}

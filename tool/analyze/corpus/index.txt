@@ -1,0 +1,157 @@
+fn	thing_open	Thing *(int)	extern	thing.h
+fn	thing_try_open	Thing *(int)	extern	thing.h
+fn	thing_close	void (Thing *)	extern	thing.h
+fn	thing_size	int *(Thing *)	extern	thing.h
+fn	box_lock	void (int, int)	extern	habits.h
+fn	box_take	int (int)	extern	habits.h
+fn	box_give	void (int)	extern	habits.h
+fn	box_change	void (int)	extern	habits.h
+fn	box_look	int (int)	extern	habits.h
+fn	rel_open	Rel *(int, LOCKMODE)	extern	habits.h
+fn	rel_close	void (Rel *, LOCKMODE)	extern	habits.h
+fn	rel_insert	void (Rel *)	extern	habits.h
+fn	rel_count	int (Rel *)	extern	habits.h
+fn	find_size	bool (int, int *)	extern	habits.h
+fn	begin_any	int *(Methods *, int *)	extern	habits.h
+fn	make_any	void *(const Makers *, int)	extern	habits.h
+field	Methods.begin	8
+field	Makers.make	8
+fn	key_read	int (Key, int *)	extern	structs.h
+fn	key_put	void (Key, int *, int **)	extern	structs.h
+fn	key_pick	int *(Key, int *)	extern	structs.h
+fn	wide_make	Wide (int *, int)	extern	structs.h
+fn	wide_sum	int (Wide, int *)	extern	structs.h
+fn	pick_any	int *(const Pickers *, Key, int *)	extern	structs.h
+field	Pickers.pick	8
+field	Wide.v	0
+field	Key.a	0
+fn	node_make	Node *(Cell)	extern	structs.h
+fn	node_note	int (Crate)	extern	structs.h
+fn	pair_of	Pair (int *)	extern	structs.h
+field	Cell.p	0
+field	Node.count	8
+field	Crate.count	32
+field	Pair.a	0
+fn	tagged_of	Tagged (int *)	extern	structs.h
+fn	latch_open	void (Latch *)	extern	structs.h
+fn	latch_take	int (Latch *)	extern	structs.h
+fn	latch_look	int (volatile Latch *)	extern	structs.h
+field	Tagged.at	8
+field	Latch.taken	0
+fn	bolt_try	bool (Bolt *)	extern	structs.h
+fn	bolt_shoot	void (Bolt *)	extern	structs.h
+fn	bolt_draw	void (Bolt *)	extern	structs.h
+fn	jar_try	bool (Jar *)	extern	structs.h
+fn	jar_pour	void (Jar *)	extern	structs.h
+fn	tree_grow	void (Tree *, const char *)	extern	callbacks.h
+fn	tree_plant	Tree *(const Forester *, int)	extern	callbacks.h
+fn	tree_measure	int (const Forester *, Tree *)	extern	callbacks.h
+fn	tree_walk	void (const Forester *, Tree *, Visit, void *)	extern	callbacks.h
+typedef	grow_hook_type	void (*)(Tree *, const char *)
+typedef	Visit	void (*)(Tree *, void *)
+var	grow_hook	grow_hook_type	callbacks.h
+field	Forester.plant	8	Tree *(*)(int)
+field	Forester.prune	16	void (*)(Tree *)
+field	Forester.measure	24	int (*)(Tree *)
+field	Forester.walk	32	void (*)(Tree *, Visit, void *)
+field	Forester.girth	40	int (*)(Tree *)
+fn	tree_girth	int (int, Tree *)	extern	callbacks.h
+fn	tree_mark	void (Tree *, int *)	inline	callbacks.h
+fn	dive_begin	void (int)	extern	pairs.h
+fn	dive_commit	void (int)	extern	pairs.h
+fn	dive_rollback	void (void)	extern	pairs.h
+fn	dive_look	int (int)	extern	pairs.h
+fn	dive_look_twice	int (int)	extern	pairs.h
+fn	gate_try	bool (int)	extern	pairs.h
+fn	gate_enter	int (int)	extern	pairs.h
+fn	gate_leave	void (void)	extern	pairs.h
+fn	lamp_on	void (void)	extern	pairs.h
+fn	lamp_off	void (void)	extern	pairs.h
+fn	pump_start	void (void)	extern	pairs.h
+fn	pump_stop	void (void)	extern	pairs.h
+fn	lock_valve	void (void)	extern	pairs.h
+fn	unlock_valve	void (void)	extern	pairs.h
+fn	work	int (int)	extern	pairs.h
+fn	quiet_arithmetic	int (int)	extern	throws.h
+fn	quiet_static	int (int)	extern	throws.h
+fn	quiet_libc	void (char *, const char *)	extern	throws.h
+fn	quiet_assert	void (int)	extern	throws.h
+fn	quiet_dead_branch	void (void)	extern	throws.h
+fn	quiet_even	int (int)	extern	throws.h
+fn	quiet_odd	int (int)	extern	throws.h
+fn	throws_itself	void (int)	extern	throws.h
+fn	throws_below	void (int)	extern	throws.h
+fn	throws_deep	void (int)	extern	throws.h
+fn	throws_in_port	void (int)	extern	throws.h
+fn	throws_warning	void (void)	extern	throws.h
+fn	throws_on_overflow	int (int)	extern	throws.h
+fn	indirect_hook	int (int)	extern	throws.h
+fn	indirect_search	void *(int *, int *, int)	extern	throws.h
+fn	indirect_alloc	void *(void)	extern	throws.h
+fn	unknown_external	void (void)	extern	throws.h
+fn	null_direct	Node *(int)	extern	pointers.h
+fn	null_passed_on	Node *(int)	extern	pointers.h
+fn	null_is_an_error	Node *(int)	extern	pointers.h
+fn	null_read_through	Node *(int)	extern	pointers.h
+fn	new_node	Node *(int)	extern	pointers.h
+fn	new_or_null	Node *(int)	extern	pointers.h
+fn	old_or_new	Node *(int)	extern	pointers.h
+fn	keep_in	void (Node *, Node *)	extern	pointers.h
+fn	keep_global	void (Node *)	extern	pointers.h
+fn	keep_local	int (Node *)	extern	pointers.h
+fn	free_it	void (Node *)	extern	pointers.h
+fn	throws_static	void (int)	extern	throws.h
+fn	throws_fragment	void (int)	extern	throws.h
+fn	common_quiet	int (int)	extern	throws.h
+fn	quiet_own_flag	int (void)	extern	throws.h
+fn	inline_quiet	int (int)	inline	utils/inline.h
+fn	inline_throws	void (void)	inline	utils/inline.h
+fn	look	int (int, struct Key *)	inline	utils/lookup.h
+fn	walk_next	Row *(Walk *)	extern	scans.h
+fn	walk_copy	Row *(Walk *)	extern	scans.h
+fn	walk_check	bool (Walk *, Row *)	extern	scans.h
+fn	walk_move	Row *(Walk *)	extern	scans.h
+fn	walk_keep	Row *(Walk *)	extern	scans.h
+fn	walk_forget	void (Walk *)	extern	scans.h
+fn	walk_count	void (Walk *)	extern	scans.h
+typedef	tidy_hook_type	void (*)(int)
+var	tidy_hook	tidy_hook_type	callbacks.h
+fn	register_tidy	void (TidyCallback, void *)	extern	callbacks.h
+fn	at_last	void (LastCallback)	extern	callbacks.h
+typedef	TidyCallback	void (*)(TidyEvent, void *)
+typedef	LastCallback	void (*)(int)
+fn	chain_append	Chain *(Chain *, void *)	extern	ties.h
+fn	chain_copy	Chain *(const Chain *)	extern	ties.h
+fn	chain_free	void (Chain *)	extern	ties.h
+fn	chain_first	void *(const Chain *)	extern	ties.h
+fn	coat_pocket	Pocket *(Coat *, int)	extern	ties.h
+fn	pocket_in	Pocket *(MemoryContext, int)	extern	ties.h
+fn	box_take_locked	int (int, int)	extern	ties.h
+fn	coat_find	int (const Coat *, const char *)	extern	ties.h
+fn	coat_ask	int (const Coat *, const char *)	extern	ties.h
+fn	coat_has	int (const Coat *, const char *)	extern	ties.h
+fn	coat_sure	int (const Coat *, const char *, int)	extern	ties.h
+fn	coat_through	int (const Coat *, const char *)	extern	ties.h
+fn	coat_without	Rack *(Rack *, int)	extern	ties.h
+fn	coat_sizes	int (int, int *, int *)	extern	ties.h
+fn	shop_new	Shop *(Rack *, const char *, Rack *)	extern	ties.h
+fn	shop_open	int (Shop *)	extern	ties.h
+fn	rack_copy	Rack *(const Rack *)	extern	ties.h
+fn	rack_more	void (Rack *, int)	extern	ties.h
+fn	rack_init	void (Rack *, int)	extern	ties.h
+fn	rack_make	int (int, Rack **)	extern	ties.h
+fn	coat_run	int (const char *, int)	extern	ties.h
+fn	coat_kept	Rack *(Rack *)	extern	ties.h
+fn	coat_run_once	int (const char *)	extern	ties.h
+fn	coat_last	int (const Rack *, int)	extern	ties.h
+fn	coat_made	int (Rack *, int)	extern	ties.h
+fn	coat_as_number	int (const Coat *, const char *)	extern	ties.h
+field	Chain.length	0
+field	Coat.pockets	0
+field	Pocket.size	0
+field	Climber.up	8	int (*)(Tree *)
+field	Climber.down	16	int (*)(Tree *)
+fn	step_choose	void (const Climber *, int, Step *)	extern	callbacks.h
+fn	step_take	int (Step *, Tree *)	extern	callbacks.h
+field	Climber.rest	24	int (*)(Tree *)
+fn	climber_rests	int (const Climber *, Tree *)	extern	callbacks.h

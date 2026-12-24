@@ -1,0 +1,138 @@
+/// What SQL can do with a map. Names are those of hstore, so a query moves over with its type.
+namespace bloodstore
+
+// ---- make one
+
+/// One pair.
+@pg.fn(name: "bloodstore", immutable, parallel_safe)
+pub fn of_pair(key: Option<view str>, value: Option<view str>) -> Option<NewStore> { if key is .Some(k) { .Some(Store.one(k, value)) } else { .None } }
+
+/// Pairs from a list of keys and a list of their values. Without the second, all values are NULL.
+@pg.fn(name: "bloodstore", immutable, parallel_safe)
+pub fn of_lists(keys: Option<aorta.Array<aorta.Text>>, values: Option<aorta.Array<aorta.Text>>) -> Option<NewStore> needs { aorta.Mem } fails { aorta.Error } {
+    let .Some(keys) = keys else { return .None }
+    let names = listed(keys)?
+    let given: Vec<Option<str>> = []
+    if values is .Some(v) {
+        given = listed(v)?
+        if given.len() != names.len() || keys.lower_bounds()? != v.lower_bounds()? { fail wrong_array("arrays must have same bounds") }
+    } else { given = [.None for _ in names] }
+    let pairs: Vec<(str, Option<str>)> = []
+    for i in 0..names.len() { pairs.push((key_of(names[i])?, given[i].clone())) }
+    .Some(Store.of(move pairs))
+}
+
+/// Pairs from a list with keys and values in turn, or from an array of two columns.
+@pg.fn(name: "bloodstore", immutable, parallel_safe) @pg.cast
+pub fn of_array(items: aorta.Array<aorta.Text>) -> NewStore needs { aorta.Mem } fails { aorta.Error } {
+    let dims = items.dims()?
+    if dims.len() > 2 { fail wrong_array("wrong number of array subscripts") }
+    if dims.len() == 2 && dims[1] != 2 { fail wrong_array("array must have two columns") }
+    if dims.len() == 1 && dims[0] % 2 != 0 { fail wrong_array("array must have even number of elements") }
+    let all = owned(items)?
+    let pairs: Vec<(str, Option<str>)> = []
+    for i in 0..all.len() / 2 { pairs.push((key_of(all[2 * i])?, all[2 * i + 1].clone())) }
+    Store.of(move pairs)
+}
+fn owned(a: aorta.Array<aorta.Text>) -> Vec<Option<str>> needs { aorta.Mem } fails { aorta.Error } {
+    let out: Vec<Option<str>> = []
+    for x in a.to_vec()? { out.push(if x is .Some(t) { .Some(t.as_str()?.to_owned()) } else { .None }) }
+    out
+}
+fn listed(a: aorta.Array<aorta.Text>) -> Vec<Option<str>> needs { aorta.Mem } fails { aorta.Error } {
+    if a.dims()?.len() > 1 { fail wrong_array("wrong number of array subscripts") }
+    owned(a)?
+}
+fn key_of(key: Option<str>) -> str fails { aorta.Error } {
+    match key { .Some(k) => k.clone(), .None => fail aorta.Error.new(pgsys.ERRCODE_NULL_VALUE_NOT_ALLOWED, "null value not allowed for bloodstore key") }
+}
+fn wrong_array(message: str) -> aorta.Error { aorta.Error.new(pgsys.ERRCODE_ARRAY_SUBSCRIPT_ERROR, message.clone()) }
+
+/// The keys that are not NULL, as a map.
+fn key_set(keys: [Option<str>]) -> NewStore {
+    let pairs: Vec<(str, Option<str>)> = []
+    for k in keys { if k is .Some(k) { pairs.push((k.clone(), .None)) } }
+    Store.of(move pairs)
+}
+
+// ---- read it
+
+/// The values of some keys, in their order.
+@pg.fn(immutable, parallel_safe) @pg.operator(name: "->")
+pub fn slice_array(m: Store, keys: [Option<str>]) -> Vec<Option<str>> {
+    [match k { .Some(k) => m.get(k).map { move v => v.to_owned() }, .None => .None } for k in keys]
+}
+
+/// The pairs of some keys.
+@pg.fn(name: "slice", immutable, parallel_safe)
+pub fn slice_of(cx: aorta.Context, m: Store, keys: [Option<str>]) -> aorta.Made<Store> from { cx } needs { aorta.Mem } fails { aorta.Error } { m.slice(key_set(keys).view()).store(cx)? }
+
+/// Whether it has one of the keys.
+@pg.fn(immutable, parallel_safe) @pg.operator(name: "?|", restrict: "contsel", join: "contjoinsel")
+pub fn exists_any(m: Store, keys: [Option<str>]) -> bool { keys.any { k => k is .Some(k) && m.find(k).is_some() } }
+
+/// Whether it has all of the keys.
+@pg.fn(immutable, parallel_safe) @pg.operator(name: "?&", restrict: "contsel", join: "contjoinsel")
+pub fn exists_all(m: Store, keys: [Option<str>]) -> bool { keys.all { k => k is .None || k is .Some(k) && m.find(k).is_some() } }
+
+@pg.fn(immutable, parallel_safe)
+pub fn akeys(m: Store) -> Vec<str> { [m.key(i).to_owned() for i in 0..m.len()] }
+@pg.fn(immutable, parallel_safe)
+pub fn avals(m: Store) -> Vec<Option<str>> { [m.value(i).map { move v => v.to_owned() } for i in 0..m.len()] }
+
+/// Keys and values in turn.
+@pg.fn(name: "bloodstore_to_array", immutable, parallel_safe) @pg.operator(name: "%%")
+pub fn to_array(m: Store) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for i in 0..m.len() { out.push(.Some(m.key(i).to_owned())); out.push(m.value(i).map { move v => v.to_owned() }) }
+    out
+}
+
+@pg.fn(immutable, parallel_safe, rows: 100)
+pub fn skeys(m: Store, row: view str -> () fails E) fails { E } { for i in 0..m.len() { row(m.key(i))? } }
+@pg.fn(immutable, parallel_safe, rows: 100)
+pub fn svals(m: Store, row: Option<view str> -> () fails E) fails { E } { for i in 0..m.len() { row(m.value(i))? } }
+@pg.fn(immutable, parallel_safe, rows: 100, returns_table: "key, value")
+pub fn each(m: Store, row: (view str, Option<view str>) -> () fails E) fails { E } { for i in 0..m.len() { row(m.key(i), m.value(i))? } }
+
+// ---- change it
+
+/// The pairs of both. If both have a key, the right one has the value.
+@pg.fn(name: "hs_concat", immutable, parallel_safe) @pg.operator(name: "||")
+pub fn concat(cx: aorta.Context, a: Store, b: Store) -> aorta.Made<Store> from { cx } needs { aorta.Mem } fails { aorta.Error } { a.with(b).store(cx)? }
+
+@pg.fn(name: "delete", immutable, parallel_safe) @pg.operator(name: "-")
+pub fn delete_key(cx: aorta.Context, m: Store, key: view str) -> aorta.Made<Store> from { cx } needs { aorta.Mem } fails { aorta.Error } { m.but(key).store(cx)? }
+@pg.fn(name: "delete", immutable, parallel_safe) @pg.operator(name: "-")
+pub fn delete_keys(cx: aorta.Context, m: Store, keys: [Option<str>]) -> aorta.Made<Store> from { cx } needs { aorta.Mem } fails { aorta.Error } { m.without(key_set(keys).view()).store(cx)? }
+/// The pairs that the other does not have, or not with this value.
+@pg.fn(name: "delete", immutable, parallel_safe) @pg.operator(name: "-")
+pub fn delete_pairs(cx: aorta.Context, m: Store, pairs: Store) -> aorta.Made<Store> from { cx } needs { aorta.Mem } fails { aorta.Error } { m.minus(pairs).store(cx)? }
+
+// ---- compare it
+
+/// Whether the left has every pair of the right.
+@pg.fn(name: "hs_contains", immutable, parallel_safe) @pg.operator(name: "@>", commutator: "<@", restrict: "contsel", join: "contjoinsel")
+pub fn contains(a: Store, b: Store) -> bool { a.contains(b) }
+@pg.fn(name: "hs_contained", immutable, parallel_safe) @pg.operator(name: "<@", commutator: "@>", restrict: "contsel", join: "contjoinsel")
+pub fn contained(a: Store, b: Store) -> bool { b.contains(a) }
+
+// ---- turn it into something else
+
+@pg.fn(name: "bloodstore_to_json", returns: "json", immutable, parallel_safe) @pg.cast
+pub fn to_json(m: Store) -> str { m.json(false) }
+/// Numbers and booleans are not strings.
+@pg.fn(name: "bloodstore_to_json_loose", returns: "json", immutable, parallel_safe)
+pub fn to_json_loose(m: Store) -> str { m.json(true) }
+
+/// Keys and values as an array of two columns.
+@pg.fn(name: "bloodstore_to_matrix", immutable, parallel_safe) @pg.operator(name: "%#")
+pub fn to_matrix(m: Store) -> Vec<[Option<str>; 2]> { [[.Some(m.key(i).to_owned()), m.value(i).map { move v => v.to_owned() }] for i in 0..m.len()] }
+
+@pg.sql(name: "more", requires: [to_json], """
+CREATE FUNCTION bloodstore_to_jsonb(m bloodstore) RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    RETURN bloodstore_to_json(m)::jsonb;
+CREATE FUNCTION bloodstore_to_jsonb_loose(m bloodstore) RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    RETURN bloodstore_to_json_loose(m)::jsonb;
+CREATE CAST (bloodstore AS jsonb) WITH FUNCTION bloodstore_to_jsonb(bloodstore);
+""")

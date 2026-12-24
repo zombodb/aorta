@@ -1,0 +1,417 @@
+/// Writes what an extension needs so that Postgres can call it: hooks, the functions in a table such as an index access
+/// method, and callbacks that are arguments. No name of a Postgres function is in this file.
+///
+/// The contract of a callback is an operation of a Blood **service**, and the author writes a **layer** for it. So the
+/// compiler holds the author's function against the contract, at the author's line: a wrong type, a missing function, a
+/// service that is not there and an error that may not be raised are all refused. A layer need not say `fails` if it cannot
+/// fail. What is open is written above the operation as `OPEN`. About memory it then has the stricter type, about
+/// errors and transactions the one that C has.
+///
+/// The services are in `pgapi`. What calls a layer is different for each extension: `Piece` holds the text for it, and
+/// implement.blood puts that together.
+namespace bindgen
+
+/// One callback, for the build of an extension that implements it. In the texts `@NAME@` stands for the name that the
+/// entry gets, and `@STATE@` for the type of the author's state.
+@derive(std.Json)
+pub struct Piece {
+    /// As in the contracts: `planner_hook`, `IndexAmRoutine.amgettuple`, `table_index_build_scan(callback)`.
+    pub callback: str
+    pub kind: str
+    /// What a layer has to fulfill: in `pgapi`, or for an argument in `callbacks`.
+    pub service: str
+    pub required: bool
+    pub transaction: bool
+    /// What Postgres calls if there is no hook.
+    pub default: str
+    pub header: str
+    /// The Blood function that C calls: its parameters and result, and what is in it.
+    pub head: str
+    pub body: str
+    /// The C function that Postgres calls.
+    pub c: str
+    /// For an argument: the service with the author's type, and the function that takes such a callback.
+    pub typed: str
+    /// The place of the author's state among the parameters of the operation, counted from 1. 0 if there is none.
+    pub state: u64
+    /// If the author writes a layer for each event, and none for the callback as a whole. `body` is then empty.
+    @std.Json(omit_empty: true) pub events: Vec<Event> = []
+    /// The parameter that says which event it is.
+    @std.Json(omit_empty: true) pub which: str = ""
+}
+
+/// One event of a callback that Postgres calls at several, where each has its own answer about errors and transactions. It has
+/// a service of its own, because a layer has the same services in all its operations.
+@derive(std.Json)
+pub struct Event {
+    /// As in the name of the service: `pre_commit` for `XACT_EVENT_PRE_COMMIT`.
+    pub name: str
+    pub value: i64
+    pub transaction: bool
+    pub body: str
+    pub typed: str
+}
+
+/// A name for the callback that Blood accepts: `table_index_build_scan(callback)` is `table_index_build_scan_callback`.
+pub fn entry_name(callback: str) -> str { callback.replace("(", "_").replace(")", "").replace(".", "_") }
+
+/// A C function through which the hook that was there before is called, for each hook that the server exports.
+pub fn chain_calls(m: headers.Model, exports: Set<str>, claims: Vec<rules.CallbackClaim>, mut r: Rules) {
+    for k in claims {
+        if k.kind != "hook" || !exports.contains(k.callback) { continue }
+        let (result, types) = rules.split_type(k.c_type)
+        let args: Vec<headers.Arg> = [headers.Arg { name: "f", typ: "void *" }]
+        let all: Vec<str> = ["void *"]
+        for i in 0..types.len() { args.push(headers.Arg { name: "a$i", typ: types[i].clone() }); all.push(types[i].clone()) }
+        r.macros.push(headers.Function { name: "call_${k.callback}", header: "macros.h", is_macro: true, typ: "$result (${std.text.join(all, ", ")})", args: move args, is_static: true, variadic: false, noreturn: false, is_data: false })
+        let given = std.text.join(["a$i" for i in 0..types.len()], ", ")
+        r.prototypes.push("#define call_${k.callback}(f${if given == "" { "" } else { ", $given" }}) ((__typeof__(${k.callback})) (f))($given)\n")
+    }
+}
+
+/// What a value is between C and Blood, "" for a struct.
+priv fn wire_of(t: str) -> str {
+    if t.starts_with("std.ffi.") { return "u64" }
+    if t.starts_with("pgsys.") { return if !headers.is_newtype(t[6..t.len()]) { "" } else if t == "pgsys.Datum" || t == "pgsys.XLogRecPtr" { "u64" } else { "u32" } }
+    if zero_of(t) == "" { "" } else { t.clone() }
+}
+priv fn from_wire(t: str, e: str) -> str { if t.starts_with("std.ffi.CFn") { "std.ffi.CFn.from_raw($e)" } else if t.starts_with("std.ffi.") { "std.ffi.MutPtr.from_raw($e)" } else if t.starts_with("pgsys.") { "$t { v: $e }" } else { e.clone() } }
+priv fn to_wire(t: str, e: str) -> str { if t.starts_with("std.ffi.") { "$e.raw()" } else if t.starts_with("pgsys.") { "$e.v" } else { e.clone() } }
+
+/// Names of this module as another namespace writes them. A word before a colon is a parameter.
+fn Module.outside(m: Module, text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) == '_' || text.byte(i) == '#') { i += 1 }
+        let word = text[start..i].clone()
+        let own = word == "Lasting" || m.used.contains(word) || m.kinds.contains(word) || m.begun.contains(word)
+        let is_name = i < text.len() && text.byte(i) == ':' || start > 0 && text.byte(start - 1) == '.'
+        out.push(if own && !is_name { "pgapi.$word" } else { word })
+        if i < text.len() { out.push(text[i..i + 1]); i += 1 }
+    }
+    out
+}
+
+/// What a hook gets: its parameters, and the previous hook. Hooks are a chain: the last one installed is called first, and
+/// calls the one that was there before it. `prev` uses `h` up, so nobody calls it twice. A hook without a result has to
+/// return the proof that it called it, or said that it does not.
+///
+/// If there is no previous hook and Postgres has no function for that case, there is nothing to call. What Postgres does then
+/// is for the author to say wherever that is more than nothing, so `prev` gives an `Option`.
+priv fn chain_of(base: str, k: rules.CallbackClaim, o: Operation, fields: Vec<str>, answer: str, raises: bool) -> str {
+    let (declared, given, taken, passed) = ("", "", "", "")
+    for i in 0..fields.len() {
+        let name = o.arguments[i].name.clone()
+        passed.push(", $name")
+        if o.in_context && name == "cx" { continue }       // the result lasts as long as this one, so it is a parameter
+        declared.push("pub $name: ${fields[i]}, ")
+        given.push(", $name: ${fields[i]}")
+        taken.push(", $name")
+    }
+    let cx = if o.in_context { ", cx: MemoryContext" } else { "" }
+    let out = "/// The parameters of a hook, and the previous hook${if k.without == "never" { ", which may be the function that Postgres starts with" } else if k.default == "" { ", if there is one" } else { ", or `${k.default}`" }}.\npub struct $base { ${declared}priv before_: Before }\n"
+    out.push("pub fn ${method(base, "given")}(before_: u64$given) -> $base needs { pgsys.Raw } { $base { before_: Before { p: std.ffi.MutPtr.from_raw(before_) }$taken } }\n")
+    let call = "Chain.${o.name}(move before_$passed)${if raises { "?" } else { "" }}"
+    let alone = k.default == "" && k.without != "never"
+    let choice = alone && (answer != "Chained" || k.without == "work")
+    let gives = if choice { "Option<$answer>" } else { answer.clone() }
+    let why = if !alone { "" } else if !choice { "/// If there is no previous hook, this does nothing.\n" } else if answer == "Chained" { "/// `.None` if there is no previous hook. Postgres would do work of its own then, which a hook replaces: do it, and return\n/// `Chained.by_hand()`.\n" } else { "/// `.None` if nothing ran here before: say what the answer is then.\n" }
+    if answer == "Chained" { call.push("\n    ${if choice { ".Some(Chained { went_on: true })" } else { "Chained { went_on: true }" }}") } else if choice { call = ".Some($call)" }
+    if alone { call = "if before_.p.is_null() { return ${if choice { ".None" } else { "Chained { went_on: true }" }} }\n    $call" }
+    out.push("/// Calls the previous hook, with the parameters as they are now.\n${why}pub fn $base.prev(move h: $base$cx) -> $gives${if o.in_context { " from { cx }" } else { "" }} needs { Chain }${if raises { " fails { aorta.Error }" } else { "" }} {\n    let $base { before_$taken } = move h\n    $call\n}\n")
+    if answer == "Chained" { out.push("/// This hook does all of the work, and nothing else runs.\npub fn $base.skip(move h: $base) -> Chained { Chained { went_on: false } }\n") }
+    out
+}
+
+/// What grows with each callback: the operations of each service, the types of what was there before a hook, and pieces.
+priv struct Called { services: Vec<(str, str)>, before: str, pieces: Vec<Piece> }
+
+/// The services for all callbacks of one major. `Chain` gets its operations in `m`.
+fn Module.callbacks(mut m: Module, s: Install, h: headers.Model, f: headers.Facts, claims: Vec<rules.CallbackClaim>) -> (str, Vec<Piece>) {
+    let out = Called { services: [], before: "", pieces: [] }
+    let tables: Vec<str> = []
+    m.thing("Pointer", "std.ffi.MutPtr<()>")
+    for k in claims {
+        let why = if k.kind == "hook" && !s.bound.contains("call_${k.callback}") { "the server does not export it" } else { m.callback(s, h, f, k, mut out) }
+        if why != "" { m.leave(k.callback, why); continue }
+        let table = k.callback.split(".")[0].clone()
+        if k.kind == "member" && !tables.contains(table) { tables.push(table) }
+    }
+    let text = ""
+    for (service, body) in out.services { text.push("pub service $service {\n$body}\n") }
+    for t in tables { text.push("/// Puts the functions of this extension into the table. The other members are the author's.\npub service ${t}_table { fn fill(r: pgsys.${ident(t)}) -> pgsys.${ident(t)}; }\n") }
+    if out.before != "" { text.push("/// What a hook hides.\npub struct Before { priv p: std.ffi.MutPtr<()> }\n/// The previous hook was called, or left out on purpose.\npub struct Chained { priv went_on: bool }\n/// For a hook that did what Postgres does if there is none.\npub fn Chained.by_hand() -> Chained { Chained { went_on: true } }\n") }
+    text.push(out.before)
+    (text, out.pieces.clone())
+}
+
+/// Writes one callback, or says why there is none.
+fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts, k: rules.CallbackClaim, mut all: Called) -> str {
+    let name = entry_name(k.callback)
+    let need = Needed.new()
+    let .Fn { params, ret, variadic } = h.ctype(k.c_type, "") else { return "its type is not that of a function" }
+    let (c_result, types) = rules.split_type(k.c_type)
+    if variadic { return "it is variadic" }
+    let table = ""
+    if k.kind == "member" { if h.records.get_view(k.callback.split(".")[0]) is .Some(r) { table = r.c.clone() } }
+    if k.kind == "member" && table == "" { return "C has no name for its table" }
+    let hook = k.kind == "hook"
+    let raises = k.error == "may"
+    let o = Operation { service: 2, name: "${name}_prev", function: "call_$name", throws: raises, gives: [Give.Given(0)] }
+    let notes: Vec<str> = ["`${k.c_type}`"]
+    let (wires, c_wires, c_named, c_given): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    // Statements before the call, what the call gets, and statements after it.
+    let (before, writes) = ("", "")
+    let passed: Vec<str> = []
+    // The types of a hook's parameters as fields of a struct.
+    let fields: Vec<str> = []
+    let outputs: Vec<str> = []
+    let on_yes = false
+    let state: u64 = 0
+    for i in 0..types.len() {
+        let a = k.params[i]
+        let .Some(b) = blood_type(h, f, headers.decay(params[i].clone()), mut need) else { return "the type ${types[i]} has no equivalent" }
+        let below = qualified(b)
+        let wire = wire_of(below)
+        if wire == "" { return "it takes a ${types[i]} by value" }
+        wires.push("a$i: $wire")
+        c_wires.push(c_wire(wire))
+        c_named.push(if types[i].contains("(") { "__typeof__(${types[i]}) a$i" } else { "${types[i]}${if types[i].ends_with("*") { "" } else { " " }}a$i" })
+        c_given.push("(${c_wire(wire)}) a$i")
+        if !k.events.is_empty() && k.events[0].param == i { continue }
+        let given = rules.argument_name(if a.name == "" { "argument_$i" } else { a.name.clone() })
+        // A number that it has to fill in is part of the answer, so that nobody forgets it.
+        if a.fill != "" && !hook && below.starts_with("std.ffi.MutPtr<") {
+            let t = below[15..below.len() - 1].clone()
+            if wire_of(t) != "" && !t.starts_with("std.") {
+                writes.push("std.ffi.MutPtr.from_raw<$t>(a$i).write(@${outputs.len()}@); ")
+                outputs.push(t)
+                if a.fill == "on yes" { on_yes = true }
+                continue
+            }
+        }
+        if a.fill != "" { notes.push("It has to fill in $given.") }
+        if a.held != "" { notes.push("$given is locked: ${a.held}.") }
+        if a.given_as != "" { notes.push("$given is what was given as ${a.given_as}.") }
+        if a.call_only != "" { notes.push("$given is gone after the call.") }
+        let t = below.clone()
+        let value = from_wire(below, "a$i")
+        let kind = s.names.kind(types[i])
+        let address = below.starts_with("std.ffi.MutPtr<")
+        let field = below.clone()
+        if k.kind == "parameter" && rules.is_untyped(types[i]) && a.given_as != "" {
+            t = "@STATE@"
+            state = o.arguments.len() + 1
+            before.push("let w_: Vec<Vec<@STATE@>> = [[]]; pgapi.aim<@STATE@>(mut w_, a$i, 1); defer pgapi.aim<@STATE@>(mut w_, 0, 0); ")
+            passed.push("mut w_[0][0]")
+        } else if address || !below.starts_with("std.ffi.") && rules.scalar(types[i]) is .None && (a.null != "" || s.plan.is_single(kind)) {
+            m.thing(kind, below)
+            t = kind.clone()
+            field = "view $kind"
+            let whole = s.plan.is_single(kind) || !address
+            let make = if whole { "pgapi.${method(kind, "adopt")}($value)" } else { "pgapi.${method(kind, "lent")}(here_, $value)" }
+            let gone = "let _ = pgapi.${method(kind, "let_go")}"
+            if a.null == "maybe" && address {
+                let some = if whole { "$kind" } else { "view $kind" }
+                t = "Option<$some>"
+                field = "Option<view $kind>"
+                before.push("let h$i: Option<${some.replace(kind, "pgapi.$kind")}> = if a$i == 0 { .None } else { .Some($make) }; ")
+                if whole { before.push("defer { match move h$i { .Some(x_) => { $gone(move x_) }, .None => {} } }; ") }
+            } else {
+                before.push("let h$i = $make; ")
+                if whole { before.push("defer { $gone(move h$i) }; ") }
+            }
+            passed.push(if hook && field.starts_with("Option<") && whole { "(if h$i is .Some(x_) { .Some(x_) } else { .None })" } else { "h$i" })
+        } else { passed.push(value) }
+        if k.from.contains(a.name) { o.lenders.push(given.clone()) }
+        o.gives.push(.Given(o.arguments.len() + 1))
+        fields.push(field)
+        o.arguments.push(Argument { name: given, how: if t == "@STATE@" { "mut" } else { "" }, typ: t })
+    }
+
+    let result = if ret.view() is .Void { "" } else { qualified(blood_type(h, f, ret.view(), mut need) ?? "()") }
+    let wire = if result == "" { "" } else { wire_of(result) }
+    if result != "" && wire == "" { return "it gives a $c_result by value" }
+    let back = if result == "" { "" } else { to_wire(result, "r_") }
+    if k.needed == "error" { notes.push("Without it, Postgres raises an error when it wants to call it.") }
+    if k.result == "ignored" { notes.push("Postgres does not look at its result.") }
+    o.core = result.clone()
+    if result.starts_with("std.ffi.MutPtr<") && k.result != "value" {
+        let kind = s.names.kind(c_result)
+        let single = s.plan.is_single(kind)
+        m.thing(kind, result)
+        o.gives_thing = true
+        o.nullable = k.null == "maybe"
+        let raw = if single { "pgapi.${method(kind, "let_go")}(move r_).raw()" } else { "pgapi.${method(kind, "raw")}(r_).raw()" }
+        o.core = if single { kind.clone() } else { "view $kind" }
+        back = if o.nullable { "match ${if single { "move " } else { "" }}r_ { .Some(x_) => ${raw.replace("r_", "x_")}, .None => 0 }" } else { raw }
+        // It lives in the memory that is current at the call, unless it is part of an argument.
+        if o.lenders.is_empty() || k.from.contains("(the context)") {
+            o.arguments.push(Argument { name: "cx", how: "", typ: "MemoryContext" })
+            fields.push("view MemoryContext")
+            passed.push("here_.cx()")
+            o.lenders.push("cx")
+            o.in_context = true
+        }
+    } else { o.lenders = [] }
+
+    // The answer, with what it fills in.
+    let answer = if o.nullable { "Option<${o.core}>" } else { o.core.clone() }
+    let several = outputs.len() > 1
+    let numbers = std.text.join(outputs, ", ")
+    if several { numbers = "($numbers)" }
+    if !outputs.is_empty() && on_yes && answer == "bool" {
+        answer = "Option<$numbers>"
+        for n in 0..outputs.len() { writes = writes.replace("@$n@", if several { "x_.$n" } else { "x_" }) }
+        writes = "if r_ is .Some(x_) { $writes}; "
+        back = "r_.is_some()"
+    } else if !outputs.is_empty() {
+        let first: u64 = if answer == "" { 0 } else { 1 }
+        for n in 0..outputs.len() { writes = writes.replace("@$n@", if several || first == 1 { "r_.${n + first}" } else { "r_" }) }
+        back = back.replace("r_", "r_.0")
+        answer = if first == 0 { numbers } else { "($answer, ${std.text.join(outputs, ", ")})" }
+    }
+
+    let own = [a.text() for a in o.arguments]
+    let base = if name.ends_with("_hook") { name[0..name.len() - 5].clone() } else { name.clone() }
+    if hook {
+        if o.gives_thing && !o.in_context { return "its result is a part of an argument" }
+        let cx = o.in_context
+        if cx { passed = passed[0..passed.len() - 1].to_vec() }
+        own = ["move h: $base"]
+        passed = ["move pgapi.${method(base, "given")}(Joined.before_$name().read()${std.text.join([", $p" for p in passed], "")})"]
+        if cx { own.push("cx: MemoryContext"); passed.push("here_.cx()") }
+        if answer == "" { answer = "Chained" }
+    }
+    let sides = k.callback.split(".")
+    let operation = if hook || k.kind == "parameter" { "call" } else { ident(sides[sides.len() - 1].replace("(", "_").replace(")", "")) }
+    let service = if k.kind == "parameter" { "@NAME@" } else if k.kind == "member" && k.needed == "required" { "${sides[0]}_calls${if k.state == "transaction" { "" } else { "_anytime" }}" } else if hook { "${base}_hook" } else { "${name}_calls" }
+
+    let about = ""
+    let unseen: Vec<str> = []
+    for (held, what) in [(k.critical.clone(), "in a critical section"), (k.interrupts_held.clone(), "with interrupts held"), (k.lwlocks_held.clone(), "with an LWLock held")] {
+        if held == "yes" { notes.push("It is called $what.") }
+        if held == "not seen" { unseen.push(what.clone()) }
+    }
+    for n in notes { about.push("    /// $n\n") }
+    if !unseen.is_empty() { about.push("    /// OPEN: whether it is called ${std.text.join(unseen, " or ")}: the nearest callers do not.\n") }
+    if k.error == "must not" && k.events.is_empty() { about.push("    /// Postgres cannot take an error here: it is called ${if k.why == "" { "where an error would do more harm" } else { k.why }}.\n") }
+    for q in k.open { about.push("    /// OPEN: $q.\n") }
+    let lent = if o.gives_thing && hook { " from { cx }" } else if o.gives_thing { " from { ${std.text.join(o.lenders, ", ")} }" } else { "" }
+    let line = "$about    fn $operation(${std.text.join(own, ", ")})${if answer == "" { "" } else { " -> $answer" }}$lent${if raises { " fails { aorta.Error }" } else { "" }};\n"
+    if !k.events.is_empty() {
+        let names = event_names(h, f, types[k.events[0].param], k.events)
+        if names.is_empty() { return "its ${types[k.events[0].param]} has values without a name" }
+        let events: Vec<Event> = []
+        for i in 0..names.len() {
+            let e = k.events[i]
+            let may = e.error == "may"
+            let told = "    /// Postgres calls it with ${names[i].0}.\n$about${if may { "" } else { "    /// Postgres cannot take an error here: it is called ${e.why}.\n" }}"
+            let line = "$told    fn call(${std.text.join(own, ", ")})${if may { " fails { aorta.Error }" } else { "" }};\n"
+            let run = "${before}callbacks.@EVENT@.call(${std.text.join(passed, ", ")})${if may { "?" } else { "" }}"
+            events.push(Event { name: names[i].1.clone(), value: e.value, transaction: e.state == "transaction", body: "let here_ = pgapi.here(); ${if may { "try { $run } catch { e => aorta.hand_over(e) }" } else { "{ $run }" }}", typed: "pub service @EVENT@ {\n${m.outside(line)}}\n" })
+        }
+        let raising = std.text.join(["a${k.events[0].param} == ${names[i].0}" for i in 0..names.len() if k.events[i].error == "may"], " || ")
+        all.pieces.push(Piece {
+            callback: k.callback.clone(), kind: k.kind.clone(), required: true, transaction: false, default: "", state, body: "", service, header: k.header.clone()
+            head: "(${std.text.join(wires, ", ")})", c: entry_in_c(k, table, c_result, wire, c_wires, c_named, c_given, raising), typed: m.typed_callback(k, "")
+            events, which: "a${k.events[0].param}"
+        })
+        return ""
+    }
+    if k.kind != "parameter" {
+        if all.services.find_index({ x => x.0 == service }) is .Some(at) { all.services[at].1.push(line) } else { all.services.push((service.clone(), line.clone())) }
+    }
+    if hook {
+        m.kinds.insert("Before", Held.Whole("std.ffi.MutPtr<()>"))
+        all.before.push(chain_of(base, k, o, fields, answer, raises))
+        let first: Vec<Argument> = [Argument { name: "before_", how: "move", typ: "Before" }]
+        for i in 0..o.arguments.len() { first.push(Argument { typ: if fields[i].starts_with("Option<") { fields[i].clone() } else { o.arguments[i].typ.clone() }, ..o.arguments[i].clone() }) }
+        o.arguments = first
+        o.about = "    /// For the method `next` of $base.\n"
+        m.operations.push(o)
+    }
+
+    let call = "${if k.kind == "parameter" { "callbacks" } else { "pgapi" }}.$service.$operation(${std.text.join(passed, ", ")})${if raises { "?" } else { "" }}"
+    let run = "$before${if answer == "" { call } else if answer == "Chained" { "let _ = $call" } else { "let r_ = $call; $writes${if wire == "" { "" } else { "out_ = $back" }}" }}"
+    let zero = if wire == "bool" { "false" } else if wire.starts_with("f") { "0.0" } else { "0" }
+    let body = "let here_ = pgapi.here(); ${if wire == "" { "" } else { "let out_: $wire = $zero; " }}${if raises { "try { $run } catch { e => aorta.hand_over(e) }" } else { "{ $run }" }}${if wire == "" { "" } else { "; out_" }}"
+    all.pieces.push(Piece {
+        callback: k.callback.clone(), kind: k.kind.clone(), required: k.needed == "required", transaction: k.state == "transaction", default: k.default.clone(), state, body
+        service
+        header: if k.header == "" && h.records.get_view(sides[0]) is .Some(r) { r.header.clone() } else { k.header.clone() }
+        head: "(${std.text.join(wires, ", ")})${if wire == "" { "" } else { " -> $wire" }}"
+        c: entry_in_c(k, table, c_result, wire, c_wires, c_named, c_given, "")
+        typed: if k.kind == "parameter" { m.typed_callback(k, "pub service @NAME@ {\n${m.outside(line)}}\n") } else { "" }
+    })
+    ""
+}
+
+priv fn or_void(v: Vec<str>) -> str { if v.is_empty() { "void" } else { std.text.join(v, ", ") } }
+/// The C function that Postgres calls. `raising` is the condition under which Postgres takes an error, if it is not always the
+/// same. The compiler holds it against the type that the header gives the pointer.
+priv fn entry_in_c(k: rules.CallbackClaim, table: str, result: str, wire: str, types: Vec<str>, named: Vec<str>, given: Vec<str>, raising: str) -> str {
+    let answer = if wire == "" { "void" } else { c_wire(wire) }
+    let head = "entry_@NAME@(${or_void(named)})"
+    let call = "${if wire == "" { "" } else { "ret = " }}aorta_on_@NAME@(${std.text.join(given, ", ")})"
+    let out = "\nextern $answer aorta_on_@NAME@(${or_void(types)});\nextern $result $head;\n$result\n$head\n{\n"
+    if wire != "" { out.push("\t$answer\t\tret = 0;\n\n") }
+    if raising != "" { out.push("\tif ($raising)\n\t{\n\t\tAORTA_ENTER($call, aorta_raise);\n\t}\n\telse\n\t{\n\t\tAORTA_CALLBACK($call);\n\t}\n}\n") }
+    else { out.push("\t${if k.error == "may" { "AORTA_ENTER($call, aorta_raise)" } else { "${if k.kind == "hook" { "AORTA_HOOK" } else { "AORTA_CALLBACK" }}($call)" }};\n${if wire == "" { "" } else { "\treturn ($result) ret;\n" }}}\n") }
+    let sides = k.callback.split(".")
+    if k.kind == "hook" { out.push("uint64\t\taorta_before_@NAME@;\n") }
+    if k.kind != "parameter" { out.push("static __typeof__(${if k.kind == "hook" { k.callback.clone() } else { "(($table *) 0)->${sides[1]}" }}) const check_@NAME@ __attribute__((unused)) = entry_@NAME@;\n") }
+    out
+}
+
+/// The service for a callback that is an argument, and a function that passes it with the author's state. Both have the
+/// type of that state, so the two sides agree or do not compile.
+fn Module.typed_callback(m: Module, k: rules.CallbackClaim, services: str) -> str {
+    let out = "${services}pub service @NAME@_given { fn address() -> u64; }\n"
+    let at = k.callback.find("(") ?? 0
+    let function = k.callback[0..at].clone()
+    let parameter = rules.argument_name(k.callback[at + 1..k.callback.len() - 1].clone())
+    let .Some(found) = m.operations.find_index({ o => o.name == function && o.service < 2 }) else { return out }
+    let o = m.operations[found].clone()
+    let types = rules.split_type(k.c_type).1
+    let state = ""
+    for i in 0..k.params.len() { if k.params[i].given_as != "" && rules.is_untyped(types[i]) { state = rules.argument_name(k.params[i].given_as) } }
+    let passed: Vec<str> = []
+    let left: Vec<Argument> = []
+    for a in o.arguments {
+        if a.name == parameter && a.typ.starts_with("std.ffi.CFn") { passed.push("std.ffi.CFn.from_raw(@NAME@_given.address())"); continue }
+        if a.name != state { passed.push(if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" }); left.push(a.clone()); continue }
+        let p = "pgapi.pointer_to(mut ${a.name})"
+        passed.push(if a.typ.starts_with("Option<") { ".Some($p)" } else { p })
+        left.push(Argument { name: a.name.clone(), how: "mut", typ: "@STATE@" })
+    }
+    if passed.len() == left.len() { return out }
+    let service = "pgapi.${SERVICES.split_whitespace()[o.service]}"
+    o.arguments = left
+    out.push("pub fn @WITH@${m.outside(o.signature(" needs { SERVICE, pgsys.Raw, @NAME@_given }", false)).replace("SERVICE", service)} {\n    $service.$function(${std.text.join(passed, ", ")})${if o.throws { "?" } else { "" }}\n}\n")
+    out
+}
+
+
+/// The constants of the C enum `t` for these events: as in C, and what is left of each in small letters without the words
+/// that all constants of the type begin with. Empty if one has no name.
+priv fn event_names(h: headers.Model, f: headers.Facts, t: str, events: Vec<rules.EventClaim>) -> Vec<(str, str)> {
+    let none: Vec<(str, str)> = []
+    let .Some(e) = h.enums.get_view(t) else { return none }
+    if e.items.len() < 2 { return none }
+    let same: u64 = 0
+    let first = e.items[0].clone()
+    for i in 0..first.len() {
+        if !e.items.all({ x => x.len() > i + 1 && x.starts_with(first[0..i + 1]) }) { break }
+        if first.byte(i) == '_' { same = i + 1 }
+    }
+    let out: Vec<(str, str)> = []
+    for v in events {
+        let .Some(name) = e.items.find({ x => f.enumerators.lookup(x) == .Some(v.value) }) else { return none }
+        let small = std.text.ascii_lower_str(name)
+        out.push((name.clone(), small[same..small.len()].clone()))
+    }
+    out
+}

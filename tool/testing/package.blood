@@ -1,0 +1,14 @@
+/// Runs tests in a server, and reports.
+Package {
+    name: "testing"
+    src: "src"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "postgres", caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "source" }
+        Dep { name: "schema" }
+        Dep { name: "project", caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "pg", source: .Git { url: "https://github.com/zombodb/blood.git", rev: "253ea98afe9865c79a106ed6a88edb619614cf32", path: "pkg/pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

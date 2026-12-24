@@ -1,0 +1,240 @@
+/// What aorta can write code for today, out of all that the item model holds. The rest is an error that says so, never
+/// something ignored in silence.
+namespace source
+
+/// What a procedure takes that commits.
+pub const PROCEDURE: str = "aorta.Procedure"
+/// For a `mut` parameter that is an argument of SQL.
+pub const OWN_COPY: str = "an argument belongs to Postgres: write `move`, which gives the function a copy of its own, and change that"
+
+/// What a function is for.
+@derive(Copy, Eq, Show) pub enum Role {
+    /// @pg.fn
+    Function
+    /// @pg.test
+    Test
+    /// @pg.bench
+    Bench
+    /// @pg.init: runs once, when Postgres loads the library.
+    Init
+    /// @pg.callback(type: "MemoryContextCallbackFunction"): Postgres calls it with an address, and it must not raise.
+    Callback
+    /// @pg.hook(emit_log, before)
+    LogHook
+    /// @pg.trigger and @pg.event_trigger
+    Trigger
+    EventTrigger
+    /// @pg.export: Postgres looks for it in the library by its name.
+    Named
+    /// @pg.callback_addresses, on a `pub extern service` with the C entry points of callbacks: glue provides it.
+    Addresses
+}
+/// One thing that glue is written for.
+@derive(Eq, Show) pub struct Export {
+    pub role: Role
+    pub name: str
+    pub namespace_: str
+    pub file: str, pub line: u64
+    /// As they are written. Glue knows which types SQL has.
+    pub params: Vec<Param>
+    pub result: Option<TypeText>
+    pub fallible: bool
+    /// It says that it is `stable` or `immutable`, so its queries only read.
+    pub reads: bool = false
+    pub expects: Expect                // for @pg.test
+    /// For @pg.export: the name in C, and the function type of the headers.
+    pub c_name: str = "", pub c_type: str = ""
+    pub gate: Gate = Gate {}
+}
+/// What a test must end with: with no strings, it must pass. `leaks`: why it may leave something behind. `conf`: the
+/// settings of the server that it needs, sorted.
+@derive(Eq, Show) pub struct Expect { pub sqlstate: str = "", pub error: str = "", pub leaks: str = "", pub conf: Vec<str> = [], pub isolated: bool = false }
+pub fn Export.full_name(e: Export) -> str { "${e.namespace_}.${e.name}" }
+/// The name in both languages. Postgres has functions with short names of its own. There is one `_PG_init`, and one body
+/// for each hook.
+pub fn Export.symbol(e: Export) -> str {
+    match e.role { .Function => "aorta_fn_${e.name}", .Test => "aorta_test_${e.name}", .Bench => "aorta_bench_${e.name}", .Init => "aorta_init", .Callback => "aorta_callback_${e.name}", .LogHook => "aorta_hook_emit_log", .Named => "aorta_export_${e.name}", .Trigger | .EventTrigger => "aorta_trigger_${e.name}", .Addresses => e.full_name() }
+}
+
+/// The parameter with which @pg.bench measures.
+pub const BENCH: str = "aorta.testing.Bench"
+
+/// The annotations that work, each with the arguments that do.
+priv const WORKS: str = """
+    only min max
+    enum name schema requires
+    label _ also
+    settings prefix
+    guc default min max off unit fraction check name userset suset sighup backend su_backend postmaster explain report superuser_only no_show_all disallow_in_file
+    other
+    composite name schema requires
+    domain name schema check not_null requires
+    type name schema align storage category preferred delimiter analyze subscript owned requires
+    ordered
+    hashed
+    fn returns_table rows name schema immutable stable volatile strict parallel_safe parallel_restricted parallel_unsafe leakproof window support procedure cost security_definer search_path returns requires sql
+    arg name type default variadic
+    operator name commutator negator restrict join hashes merges
+    aggregate name schema space hypothetical sort_operator immutable stable volatile parallel_safe parallel_restricted parallel_unsafe requires
+    series name schema immutable stable volatile parallel_safe parallel_restricted parallel_unsafe cost rows returns_table requires
+    trigger name schema
+    event_trigger name schema
+    cast implicit assignment explicit inout binary from to
+    schema _ external
+    defaults immutable stable volatile parallel_safe parallel_restricted parallel_unsafe
+    sql _ name requires creates position
+    sql_file _ name requires creates position
+    test sqlstate error leaks conf isolated
+    bench
+    init
+    export name type
+    callback type
+    callback_addresses
+    hook _
+    """
+/// What can be in the parentheses of an annotation, of all that works. `.None`: it does not work.
+pub fn works(name: str) -> Option<Vec<str>> {
+    for line in WORKS.split("\n") { let words = line.trim().split(" "); if words[0] == name { return .Some([w.clone() for w in words[1..words.len()]]) } }
+    .None
+}
+priv fn unready(n: Note) -> Option<Problem> {
+    for line in WORKS.split("\n") {
+        let words = line.split(" ")
+        if words[0] != n.name { continue }
+        for a in n.args {
+            let key: str = match a.value { .Name(w) if a.key.is_empty() && !words.contains("_") => w.clone(), _ => a.key.clone() }
+            if !key.is_empty() && !words.contains(key) { return .Some(Problem { span: a.span.clone(), code: NOT_YET, why: "`$key` of @pg.${n.name} is not implemented yet" }) }
+        }
+        return .None
+    }
+    .Some(Problem { span: n.span.clone(), code: NOT_YET, why: "@pg.${n.name} is not implemented yet: aorta understands it, but cannot build it" })
+}
+
+pub fn exports(f: source.File) -> Vec<Export> fails { Problems } {
+    let out: Vec<Export> = []
+    let bad: Vec<Problem> = []
+    for i in f.items {
+        let from = bad.len()
+        let notes = i.notes.clone()
+        match i.kind {
+            .Function(s) => for p in s.params { for n in p.notes { notes.push(n.clone()) } }
+            .Struct { fields: m, .. } | .Enum { variants: m, .. } | .Service { operations: m, .. } => for x in m { for n in x.notes { notes.push(n.clone()) } }
+            _ => {}
+        }
+        for n in notes { if unready(n) is .Some(p) { bad.push(p) } }
+        if i.notes.is_empty() {
+            // The methods of an aggregate and of a series are functions in SQL too.
+            if i.kind is .Function(_) && (f.items.any { x => i.path.starts_with("${x.path}.") && (x.note("aggregate").is_some() || x.note("series").is_some()) }) { continue }
+            // An enum can have labels for a setting, and a setting the wrong service: tool/schema looks at both.
+            for n in notes { if n.name == "guc" || (n.name == "label" && i.kind is .Enum { .. }) { continue }
+                bad.push(wrong(n.span, MISPLACED, "@pg.${n.name} needs an annotation on the whole item, such as @pg.${if n.name == "arg" { "fn" } else { "enum" }}")) }
+            continue
+        }
+        if bad.len() > from || i.kind is .Namespace || i.kind is .Alone || i.note("settings").is_some() { continue }
+        if !(i.kind is .Function(_) | .Service { .. }) { continue }        // a type: tool/schema reads the item
+        out.push(export_of(i) catch { p => { bad.push(move p); continue } })
+    }
+    if !bad.is_empty() { fail Problems { all: bad } }
+    out
+}
+/// Why the library cannot have a C function of this name.
+priv fn not_for_c(name: str) -> Option<str> {
+    if name == "_PG_init" { return .Some("`_PG_init` is written by aorta. Put @pg.init on the function that it calls") }
+    if name.starts_with("aorta_") || name.starts_with("entry_") || name == "Pg_magic_func" { return .Some("`$name` can be a name of what aorta writes: choose another with `name:`") }
+    for n in 0..name.len() { let b = name.byte(n); if !(b == '_' || std.text.is_ascii_alnum(b)) || n == 0 && b <= '9' { return .Some("`$name` cannot be the name of a function in C") } }
+    .None
+}
+priv fn wrong(span: Span, code: str, why: str) -> Problem { Problem { span: span.clone(), code: code.clone(), why: why.clone() } }
+priv fn export_of(i: source.Item) -> Export fails { Problem } {
+    let roles = i.notes.filter { n => n.name != "operator" && n.name != "cast" }
+    if roles.is_empty() { fail wrong(i.notes[0].span, MISPLACED, "@pg.${i.notes[0].name} needs @pg.fn on the same function") }
+    let n = roles[0]
+    if roles.len() > 1 { fail wrong(roles[1].span, CONTRADICTION, "@pg.${n.name} and @pg.${roles[1].name} cannot be on one function") }
+    let own = i.path[i.namespace_.len() + 1..i.path.len()].clone()
+    let e = Export { role: .Addresses, name: own.clone(), namespace_: i.namespace_.clone(), file: i.span.file.clone(), line: i.span.line, params: [], result: .None, fallible: false, expects: Expect {}, gate: i.gate }
+    let .Function(s) = i.kind else {
+        if i.kind is .Service { external: false, .. } { fail wrong(i.span, MISPLACED, "@pg.callback_addresses goes on an `extern` service") }
+        return e
+    }
+    if s.generic || own.contains(".") { fail wrong(i.span, UNFIT, "a function that Postgres calls cannot be generic or a method") }
+    e.role = match n.name {
+        "fn" => .Function
+        "test" => .Test
+        "bench" => .Bench
+        "init" => .Init
+        "export" => {
+            e.c_name = if n.text("name").is_empty() { own.clone() } else { n.text("name") }
+            e.c_type = n.text("type")
+            if not_for_c(e.c_name) is .Some(why) { fail wrong(n.span, UNFIT, why) }
+            .Named }
+        "trigger" => .Trigger
+        "event_trigger" => .EventTrigger
+        "callback" => { if n.text("type") != "MemoryContextCallbackFunction" { fail wrong(n.span, NOT_YET, "@pg.callback is only for (type: \"MemoryContextCallbackFunction\"). Any other callback is a layer for a service of `callbacks`, which has the name of the function that takes it and of its argument") }
+            .Callback }
+        _ => { if [a.value.clone() for a in n.args] != [.Name("emit_log"), .Name("before")] { fail wrong(n.span, NOT_YET, "@pg.hook is only for (emit_log, before). Any other hook is a layer: `pub layer OnStart: pgapi.ExecutorStart_hook { .. }`, see docs/callbacks.md") }
+            .LogHook }
+    }
+    for p in s.params {
+        if p.mode == .Mut && !p.ty.text.starts_with("aorta.Cache<") && !p.ty.text.starts_with("aorta.Session<") && p.ty.text != BENCH && p.ty.text != PROCEDURE { fail wrong(p.span, UNFIT, OWN_COPY) }
+        if p.ty.text == PROCEDURE {
+            if e.role != .Function || !n.has("procedure") { fail wrong(p.span, UNFIT, "only a procedure can commit: write `@pg.fn(procedure)`. A function takes an `aorta.Context`") }
+            if n.has("security_definer") || !n.text("search_path").is_empty() { fail wrong(p.span, CONTRADICTION, "Postgres lets no procedure commit that is `security_definer` or has a `search_path`. Take an `aorta.Context`, or write the schemas into the queries") }
+            if s.params.any({ x => x.ty.text == "aorta.Context" || x.ty.text == "pgapi.MemoryContext" }) { fail wrong(p.span, CONTRADICTION, "an `$PROCEDURE` has the context: `${p.name}.cx()`. What is read in another one would not end with the transaction") }
+            if (s.params.find { x => x.ty.text.contains("aorta.Any") }) is .Some(x) { fail wrong(x.span, UNFIT, "a procedure that commits takes no `aorta.Any`: its value can be stored in a table that changes meanwhile") }
+        }
+        e.params.push(p.clone())
+    }
+    e.result = s.result.clone()
+    if e.role == .Function { agree(n, s)?; e.reads = n.has("stable") || n.has("immutable") }
+    e.fallible = !s.fails.is_empty()
+    match e.role {
+        .Function | .Named => {}
+        .Callback | .LogHook => if e.params.len() != 1 || e.params[0].ty.text != "u64" || e.result.is_some() { fail wrong(i.span, UNFIT, "this callback takes one `u64` and returns nothing") }
+        .Trigger | .EventTrigger => {
+            let data = if e.role == .Trigger { "pgapi.TriggerData" } else { "pgsys.EventTriggerData" }
+            let result = (e.result.clone() ?? TypeText { text: "", span: i.span.clone() }).text
+            if e.params.any({ p => p.ty.text != data && p.ty.text != "aorta.Context" && p.ty.text != "pgapi.MemoryContext" }) { fail wrong(i.span, UNFIT, "@pg.${n.name} takes nothing but a `$data` and an `aorta.Context` or `pgapi.MemoryContext`. Postgres gives it no arguments: `create trigger .. execute function f('x')` puts 'x' into the `$data`") }
+            if !result.is_empty() && !(e.role == .Trigger && result == "aorta.TriggerResult") { fail wrong(i.span, UNFIT, if e.role == .Trigger { "a trigger returns an `aorta.TriggerResult`, or nothing if it leaves the row as it is" } else { "an event trigger returns nothing" }) }
+        }
+        .Bench => if e.params.any({ p => p.ty.text != "aorta.Context" && (p.ty.text != BENCH || p.mode != .Mut) }) || e.params.filter({ p => p.ty.text == BENCH }).len() != 1 || e.result.is_some() { fail wrong(i.span, UNFIT, "@pg.bench takes a `mut b: $BENCH`, and an `aorta.Context` if it needs one, and returns nothing") }
+        .Test => if e.params.any({ p => p.ty.text != "aorta.Context" }) || e.result.is_some() { fail wrong(i.span, UNFIT, "@pg.test takes nothing but an `aorta.Context`, and returns nothing") }
+        _ => if !e.params.is_empty() || e.result.is_some() { fail wrong(i.span, UNFIT, "@pg.${n.name} takes nothing and returns nothing") }
+    }
+    if e.role == .Test {
+        e.expects = Expect { sqlstate: n.text("sqlstate"), error: n.text("error"), leaks: n.text("leaks"), isolated: n.has("isolated") }
+        if !e.expects.isolated && s.needs.any({ x => x == "aorta.testing.Sessions" }) { fail wrong(i.span, UNFIT, "another session sees only what is committed, so a test with `aorta.testing.Sessions` is @pg.test(isolated)") }
+        if (n.args.find { a => a.key == "conf" }) is .Some(a) {
+            let .Some(c) = settings_in(n.text("conf")) else { fail wrong(a.span, UNKNOWN, "`conf` must be like \"work_mem=1MB, jit=off\"") }
+            e.expects.conf = c
+        }
+    }
+    e
+}
+
+/// Options of @pg.fn that exclude each other, or do not fit the function. The rest needs all of the
+/// extension, or what an SQL type is, so tool/schema looks at it.
+priv fn agree(n: Note, s: Signature) fails { Problem } {
+    for group in GROUPS.split("\n") {
+        let these = n.args.filter { a => a.key.is_empty() && (a.value is .Name(w) && group.split(" ").contains(w)) }
+        if these.len() > 1 { fail wrong(these[1].span, CONTRADICTION, "a function is only one of ${std.text.join(group.split(" "), ", ")}") }
+    }
+    for a in n.args {
+        let .Name(option) = a.value else { continue }
+        if !a.key.is_empty() { continue }
+        if option == "strict" && (s.params.find { p => p.ty.sees_null() }) is .Some(p) { fail wrong(a.span, CONTRADICTION, "Postgres never gives NULL to a `strict` function, but `${p.name}` is ${if p.ty.text.starts_with("Option<") { "an Option" } else { "an aorta.Any, which can be NULL" }}") }
+        if option == "procedure" && s.result.is_some() { fail wrong(a.span, CONTRADICTION, "a procedure returns nothing") }
+        if option == "security_definer" && n.text("search_path").is_empty() { fail wrong(a.span, CONTRADICTION, "`security_definer` needs a `search_path`, such as \"@extschema@, pg_temp\": without one, a caller chooses what the names in it mean") }
+    }
+}
+
+/// `a=1, b=x,y` is two settings: a part without `=` belongs to the value before it.
+/// `.None` if there is no value for it to belong to.
+priv fn settings_in(conf: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for part in conf.split(",") {
+        let p = part.trim()
+        if p.contains("=") { out.push(p.clone()) } else if out.is_empty() { return .None } else { let last = out.pop() ?? ""; out.push("$last,$p") }
+    }
+    out.sort()
+    .Some(out)
+}

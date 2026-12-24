@@ -1,0 +1,98 @@
+/// Settles what is known of each callback with other Postgres versions.
+namespace analyze
+
+/// How many claims say `said`, and how many of those have evidence.
+priv fn with_evidence(answers: Vec<(str, str)>, said: str) -> u64 {
+    let n: u64 = 0
+    for a in answers { if a.0 == said && a.1 != "strict" { n += 1 } }
+    n
+}
+
+/// Drops the open question that starts with `about`, or adds it.
+priv fn settle_open(mut k: rules.CallbackClaim, about: str, is_open: bool) {
+    let left = [o.clone() for o in k.open if !o.starts_with(about)]
+    if is_open { if k.open.find_index({ o => o.starts_with(about) }) is .Some(i) { left.push(k.open[i].clone()) } else { left.push("$about: too few versions show it") } }
+    k.open = move left
+}
+
+/// A guarantee holds if every version that knows gives it, and most know. The stricter answer wins otherwise. The answer is
+/// how many callbacks changed.
+pub fn agree_callbacks(mut claims: Vec<rules.CallbackClaim>, others: Vec<Vec<rules.CallbackClaim>>) -> u64 {
+    let known: Vec<Map<str, u64>> = []
+    for list in others { let at: Map<str, u64> = Map.new(); for i in 0..list.len() { at.insert(list[i].callback.clone(), i) }; known.push(move at) }
+    let changed: u64 = 0
+    for i in 0..claims.len() {
+        let mine = claims[i].clone()
+        let same: Vec<rules.CallbackClaim> = [mine.clone()]
+        for o in 0..others.len() {
+            let .Some(j) = known[o].lookup(mine.callback) else { continue }
+            if others[o][j].params.len() == mine.params.len() { same.push(others[o][j].clone()) }
+        }
+        if same.len() == 1 { continue }
+        let k = mine.clone()
+        let states: Vec<(str, str)> = [(c.state.clone(), c.state_grade.clone()) for c in same]
+        // One version that calls it without a transaction is enough, and so is one reason that an error must not leave it.
+        k.state = if states.any({ x => x.0 == "none" }) { "none" } else { "transaction" }
+        k.state_grade = if with_evidence(states, k.state) * 2 > same.len() || k.state == "none" && with_evidence(states, "none") > 0 { if mine.state == k.state && mine.state_grade != "strict" { mine.state_grade.clone() } else { "shown" } } else { "strict" }
+        settle_open(mut k, "whether a transaction is open", k.state_grade == "strict")
+        let errors: Vec<(str, str)> = [(c.error.clone(), c.error_grade.clone()) for c in same]
+        k.error = if errors.any({ x => x.0 == "must not" }) { "must not" } else { "may" }
+        k.error_grade = if k.error == "must not" || with_evidence(errors, "may") * 2 > same.len() { if mine.error == k.error && mine.error_grade != "strict" { mine.error_grade.clone() } else { "shown" } } else { "strict" }
+        // By event too: one version that cannot take an error there is enough.
+        if k.error == "must not" && k.events.is_empty() { for c in same { if k.events.is_empty() { k.events = c.events.clone() } } }
+        for c in same { for e in c.events {
+            let .Some(at) = k.events.find_index({ x => x.param == e.param && x.value == e.value }) else { continue }
+            if e.error == "must not" && k.events[at].error != "must not" { k.events[at].error = "must not"; k.events[at].why = e.why.clone() }
+            if e.state == "none" { k.events[at].state = "none" }
+        } }
+        if k.why == "" { for c in same { if k.why == "" { k.why = c.why.clone() } } }
+        settle_open(mut k, "whether it may raise an error", k.error_grade == "strict")
+        if k.needed != "" {
+            let needs: Vec<(str, str)> = [(c.needed.clone(), c.needed_grade.clone()) for c in same]
+            // What a version shows for itself holds there. But a member without which a statement fails in one version and the
+            // table does not load in another is required in both, so that a layer has the same service everywhere.
+            if mine.needed == "error" && with_evidence(needs, "required") > 0 { k.needed = "required"; k.needed_grade = "shown" } else if mine.open.any({ o => o.starts_with("whether it may be missing") }) {
+                for word in ["optional", "error", "required"] { if with_evidence(needs, word) > 0 { k.needed = word.clone(); k.needed_grade = "shown" } }
+                if with_evidence(needs, k.needed) > 0 { settle_open(mut k, "whether it may be missing", false) }
+            } else if mine.needed == "required" && mine.needed_grade == "shown" {
+                // Called without asking, but some table does without it, or something asks further out.
+                for c in same { if k.needed == "required" && c.needed == "optional" && !c.open.any({ o => o.starts_with("whether it may be missing") }) {
+                    k.needed = "optional"; k.needed_grade = "strict"
+                    k.open.push("when it may be missing: another version shows that it can be, and this one calls it at ${if mine.called_at.is_empty() { "some place" } else { mine.called_at[0].clone() }}")
+                } }
+            }
+        }
+        for p in 0..k.params.len() {
+            let a = k.params[p].clone()
+            if a.null != "" {
+                let nulls: Vec<(str, str)> = [(c.params[p].null.clone(), c.params[p].null_grade.clone()) for c in same]
+                let about = "whether ${a.name} can be NULL"
+                if with_evidence(nulls, "maybe") > 0 { a.null = "maybe"; if mine.params[p].null_grade == "strict" || mine.params[p].null != "maybe" { a.null_grade = "shown" }; settle_open(mut k, about, false) }
+                else if with_evidence(nulls, "never") * 2 > same.len() { a.null = "never"; if mine.params[p].null != "never" { a.null_grade = "shown" }; settle_open(mut k, about, false) }
+                else { a.null = "maybe"; a.null_grade = "strict"; settle_open(mut k, about, true) }
+            }
+            if same.any({ c => c.params[p].call_only != "" }) { a.call_only = "proved"; a.kept = [] }
+            if same.any({ c => c.params[p].held != a.held }) { a.held = "" }
+            if a.given_as != "" && same.any({ c => c.params[p].given_as == "" }) { a.given_as = "" }
+            if a.fill != "" && same.any({ c => c.params[p].fill != a.fill }) { a.fill = "always" }
+            k.params[p] = move a
+        }
+        if k.null != "" {
+            // Here "maybe" is the freedom, and "never" the demand.
+            let nulls: Vec<(str, str)> = [(c.null.clone(), c.null_grade.clone()) for c in same if c.null != ""]
+            if with_evidence(nulls, "never") > 0 && k.null != "never" { k.null = "never"; k.null_grade = "shown" }
+        }
+        for about in ["critical", "interrupts", "lwlocks"] {
+            let all = [if about == "critical" { c.critical.clone() } else if about == "interrupts" { c.interrupts_held.clone() } else { c.lwlocks_held.clone() } for c in same]
+            // Anything held somewhere is held for whoever writes one callback for all.
+            let word = if all.contains("yes") { "yes" } else if all.contains("open") { "open" } else { "not seen" }
+            if about == "critical" { k.critical = word } else if about == "interrupts" { k.interrupts_held = word } else { k.lwlocks_held = word }
+        }
+        if k.result_grade != "proved" && same.any({ c => c.result != k.result && c.result != "open" && c.result_grade != "" }) { k.result = "open"; k.result_grade = ""; settle_open(mut k, "how long its result must live", true) }
+        if same.any({ c => c.context != k.context }) { k.context = "several" }
+        if std.json.encode(k) != std.json.encode(mine) { changed += 1 }
+        claims[i] = move k
+    }
+    changed
+}
+
