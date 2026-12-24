@@ -65,7 +65,9 @@ pub fn agree(mut claims: Vec<rules.Claim>, others: Vec<Vec<rules.Claim>>, modes:
             // A caller's NULL is evidence; a test in one version alone is not. NULL is refused if they are split.
             if a.null != "" && a.null_grade != "proved" {
                 a.null = decide([Vote { said: c.params[p].null.clone(), sure: weight(c.params[p].null_grade) } for c in same if c.params[p].null != ""], "never")
-                if a.null != mine.params[p].null { a.null_grade = "shown" }
+                // One that sees it read without a test knows more than one that loses sight of it.
+                if a.null == "maybe" && !same.any({ c => c.params[p].null == "maybe" && c.params[p].null_grade == "proved" }) && same.any({ c => c.params[p].null == "never" && c.notes.any({ n => n.starts_with("whether ${a.name} can be NULL") && n.ends_with(READ_UNTESTED) }) }) { a.null = "never"; a.null_grade = "strict" }
+                else if a.null != mine.params[p].null { a.null_grade = "shown" }
             }
             if a.needs_grade != "proved" {
                 // Whether there is a demand is for all to say. How much it asks can really differ: a share lock was enough

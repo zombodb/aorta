@@ -136,6 +136,13 @@ fn	coat_without	Rack *(Rack *, int)	extern	ties.h
 fn	coat_sizes	int (int, int *, int *)	extern	ties.h
 fn	shop_new	Shop *(Rack *, const char *, Rack *)	extern	ties.h
 fn	shop_open	int (Shop *)	extern	ties.h
+fn	beads_add	Beads *(Beads *, int)	extern	ties.h
+fn	beads_rest	Beads *(Beads *)	extern	ties.h
+fn	beads_longer	Beads *(Beads *, Beads *)	extern	ties.h
+fn	stall_new	Stall *(const int *, int, void *, Beads *, const char *)	extern	ties.h
+fn	stall_open	int (Stall *)	extern	ties.h
+field	Beads.length	0
+field	Stall.prices	0
 fn	rack_copy	Rack *(const Rack *)	extern	ties.h
 fn	rack_more	void (Rack *, int)	extern	ties.h
 fn	rack_init	void (Rack *, int)	extern	ties.h

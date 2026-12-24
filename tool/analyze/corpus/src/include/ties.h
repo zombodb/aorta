@@ -40,6 +40,15 @@ typedef struct Shop { Rack *rack; const char *sign; Rack *spare; } Shop;
 extern Shop *shop_new(Rack *rack, const char *sign, Rack *spare);
 extern int shop_open(Shop *shop);
 extern Rack *rack_copy(const Rack *rack);
+/* NULL means something in each argument of stall_new, and Postgres passes it: no prices if there are 0, a mark that only its
+   owner reads, an empty string of beads, and a label that goes to somebody who may ask. Not one of them is tested. */
+typedef struct Beads { int length; int *sizes; } Beads;
+extern Beads *beads_add(Beads *beads, int size);
+extern Beads *beads_rest(Beads *beads);
+extern Beads *beads_longer(Beads *one, Beads *other);
+typedef struct Stall { const int *prices; int count; void *mark; Beads *beads; const char *label; } Stall;
+extern Stall *stall_new(const int *prices, int count, void *mark, Beads *beads, const char *label);
+extern int stall_open(Stall *stall);
 /* The first moves the sizes. The second leaves new ones in the rack, and the third leaves a new rack where it is told to. */
 extern void rack_more(Rack *rack, int size);
 extern void rack_init(Rack *rack, int size);

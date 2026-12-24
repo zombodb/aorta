@@ -49,6 +49,17 @@ It exits with 1 if a file of the server could not be compiled or a file was left
 | An error caught by `PG_TRY` still counts | the same |
 | Code behind an option that this build lacks is not seen | analyze a build that has the ones that matter |
 
+**NULL that is stored** is the hard case: `CreateQueryDesc` tests nothing and only keeps its snapshot, and a scan reads through it later. What Postgres's own callers pass is then not enough, because a caller may know that nobody will read it. So the parameter can be NULL only if a caller passes NULL and one of these holds:
+
+| | For example |
+|---|---|
+| No reader of the member is seen that does not test it | a member that leaves for a place without a name |
+| NULL is a value of that type: most functions that take one and give one back also take NULL | `List *`, `Bitmapset *` |
+| It is an array, and a number beside it is 0 in exactly the calls that pass NULL. A note names the number | `argtypes` and `nargs` |
+| It is a `void *`, which only the one who gave it can read | `arg` of a callback |
+
+Otherwise it is `never`, as `strict`, and a note says that Postgres itself passes NULL and which member is read without a test. If one major shows such a reader and another loses sight of it, the first counts.
+
 For a callback, `"not seen"` for a lock means that only the nearest callers were searched.
 
 ## How it works
