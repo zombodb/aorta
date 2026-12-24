@@ -8,7 +8,7 @@
 curl -fsSL https://raw.githubusercontent.com/zombodb/aorta/main/install.sh | sh
 ```
 
-We give out no programs, only source. Aorta needs changes to Blood that are not in a release yet, so the script builds [our fork of Blood](https://github.com/zombodb/blood) first, and then Aorta with it. Blood is written in Blood. So it gets the official release of the Blood project, compares its checksum with the one in [`tool/blood/pin`](../tool/blood/pin), compiles the fork with it, and deletes it. Read [the script](../install.sh) first, if you like.
+We give out no programs, only source. Aorta needs changes to Blood that are not in a release yet, so the script builds [our fork of Blood](https://github.com/eeeebbbbrrrr/blood) first, and then Aorta with it. Blood is written in Blood. So it gets the official release of the Blood project, compares its checksum with the one in [`tool/blood/pin`](../tool/blood/pin), compiles the fork with it, and deletes it. Read [the script](../install.sh) first, if you like.
 
 Everything goes into `~/.aorta`, and nothing else on your machine changes. The first time takes a few minutes, most of them for Blood. At the end it says whether anything is missing, and prints the line that puts `aorta` on your `PATH`. For zsh:
 

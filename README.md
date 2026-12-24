@@ -68,7 +68,7 @@ These commands install the programs that Aorta needs, such as `git` and clang 19
 | Ubuntu 22.04 | the same with `clang-19` from [apt.llvm.org](https://apt.llvm.org) |
 | RHEL 9 and its relatives, Fedora | `sudo dnf install git curl clang binutils make perl bison flex readline-devel zlib-devel glibc-devel tar gzip` |
 
-You do not need to install Blood either. **Aorta has its own version of the Blood compiler**: [our fork](https://github.com/zombodb/blood), at one commit that is [pinned here](tool/blood/pin), with fixes that Postgres extensions need and that no release of Blood has yet. The installer builds it into `~/.aorta`, where only `aorta` uses it. It does not touch a Blood of yours. Alpine and other systems with musl, Macs with Intel processors, and Windows are not supported. `aorta doctor` says whether anything is missing, and how to get it.
+You do not need to install Blood either. **Aorta has its own version of the Blood compiler**: [our fork](https://github.com/eeeebbbbrrrr/blood), at one commit that is [pinned here](tool/blood/pin), with fixes that Postgres extensions need and that no release of Blood has yet. The installer builds it into `~/.aorta`, where only `aorta` uses it. It does not touch a Blood of yours. Alpine and other systems with musl, Macs with Intel processors, and Windows are not supported. `aorta doctor` says whether anything is missing, and how to get it.
 
 ## The idea
 
