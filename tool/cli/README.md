@@ -75,6 +75,8 @@ macros = { ShapeArea = "int32 (Shape *shape)" }
 
 `pgsys` then has the types, constants, inline functions and macros of `shape.h` too. A function that is only declared there is left out unless the server has it. `macros` gives the types of a macro with arguments, which C does not say; those of Postgres are known. A change of a header makes new bindings.
 
+`relocatable` is true unless you write it. With `schema`, which fixes where the extension is, it is false.
+
 ### In an editor
 
 ```sh

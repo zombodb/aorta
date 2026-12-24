@@ -19,6 +19,16 @@ test "what the extension is, and how its development server runs" {
     assert r.control.version == "1.2" && r.control.extensions == ["hstore"] && !r.control.relocatable && r.create == ["citext"]
     assert r.conf == ["jit=off", "work_mem=1MB", "max_connections=9"]
 }
+priv fn moves(extension: str) -> str { try { let c = settings_of("[extension]\n$extension\n[postgres]\nversions = [18]\n")?.control; c.name = "geo"; "${c.relocatable} ${std.text.join(c.problems(), "|")}" } catch { base.Stop { why, .. } => why } }
+test "`schema` alone makes an extension that is not relocatable" {
+    assert moves("version = \"1.0\"") == "true "
+    assert moves("schema = \"geo\"") == "false "
+    assert moves("schema = \"\"") == "true "
+    assert moves("relocatable = false\nschema = \"geo\"") == "false "
+    let refused = "true `schema` fixes the schema, so `relocatable` must be false"
+    assert moves("schema = \"geo\"\nrelocatable = true") == refused
+    assert moves("relocatable = true\nschema = \"geo\"") == refused
+}
 test "a project for another release says how to get that one" {
     assert told("aorta = \"${base.VERSION}\"\n[postgres]\nversions = [18]\n") == "1 18 30 0"
     let other = told("# mine\naorta = \"9.9.9\"\n[postgres]\nversions = [18]\n")
