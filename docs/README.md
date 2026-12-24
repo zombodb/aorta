@@ -11,7 +11,7 @@
 | [Queries](queries.md) | ask the database from a function, and write to it |
 | [Working with the server](server.md) | write SQL of your own, run code at start, keep values between calls, go on after an error |
 | [Tests](testing.md) | test it, also with commits, workers and more than one session |
-| [Recipes](recipes.md) | copy a setting, a query with typed results, an aggregate, an error with a hint, a cached lookup |
+| [Recipes](recipes.md) | copy a setting, a query with typed results, a plan and its rows, an aggregate, an error with a hint, a cached lookup |
 | [Reference](reference.md) | see all that `aorta` itself offers, and all annotations, a line for each |
 | [Editors](editors.md) | see mistakes and names in Neovim, VS Code or another editor |
 | [Releases and upgrades](upgrades.md) | give those who have an old version a way to the new one |

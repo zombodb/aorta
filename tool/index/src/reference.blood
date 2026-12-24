@@ -14,7 +14,7 @@ priv const SECTIONS: str = """
     Ranges: Range RangeOf RangeBound
     JSON: Jsonb Json JsonObject JsonList NewObject NewList NewJson IntoJson
     Addresses: Inet
-    Values of any type, and rows: Any Tuple Column
+    Values of any type, and rows: Any Tuple Column Slot
     Settings: Size kb mb gb millis with_setting with_settings set_local IntoSetting
     Queries: Row Prepared Cursor Outcome
     Procedures that commit: Procedure HeldCursor

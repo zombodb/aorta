@@ -1,5 +1,5 @@
 # What a name of the headers that is not bound is in Blood: names, a tab, and the words that `aorta show` prints.
-# For one that is bound but that Blood has something better for, `aorta show` prints the words first. It must stand here without a *.
+# For one that is bound but that Blood has something better for, `aorta show` prints the words first. It must stand here without a *, and a field with its whole name.
 # A name can have a * at one end. The first line that fits counts.
 PG_GETARG_*_COPY	An argument of the function that it may change: `fn f(move a: str)`. docs/functions.md has the type for each type of SQL.
 PG_GETARG_*_SLICE	`pgsys.pg_detoast_datum_slice`, for an argument that the function takes as `pgsys.Datum`.
@@ -69,3 +69,4 @@ SPI_copytuple	The rows of `cx.rows(sql, args)`, which stay as long as `cx`. For 
 SPI_modifytuple	`pgapi.Transaction.heap_modify_tuple_by_cols(.., cx)`: a new tuple in `cx`.
 SPI_returntuple	A result of the function: a struct with `@pg.composite`, or an `aorta.Tuple`, which `r.tuple()` makes of a row of a query. See docs/functions.md.
 SPI_palloc	What a query gives stays as long as `cx` anyway. For a value of your own, `cx.text(s)` or `cx.place_all(v)`. See docs/queries.md.
+pgsys.TupleTableSlot.tts_values pgsys.TupleTableSlot.tts_isnull	`aorta.Slot.open(cx, slot).column(n)?`, which knows how many columns there are, and of which types. This array has `tts_tupleDescriptor->natts` of them, filled in up to `tts_nvalid`, and nothing checks an index. `pgsys.slot_getattr(slot, n, isnull)?` reads one, counted from 1.

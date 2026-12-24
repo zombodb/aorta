@@ -32,6 +32,11 @@ pub fn all_rows(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pgapi.Tup
         n += 1 }
     n
 }
+pub fn all_values(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pgapi.TupleTableSlot>, cx: aorta.Context) -> i32 needs { pgapi.Transaction, aorta.Mem } fails { aorta.Error } {
+    let n: i32 = 0
+    while pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)? is .Some(row) { if aorta.Slot.open(cx, row).column(1)? is .Some(x) { n += x.get<i32>()? ?? 0 } }
+    n
+}
 pub fn roll_back_if_the_release_fails() needs { pgapi.Transaction, pgsys.Raw } fails { aorta.Error } {
     let s = pgapi.Transaction.BeginInternalSubTransaction(.None)?
     if pgapi.Transaction.ReleaseCurrentSubTransaction_or_back(move s) is .Some((back, e)) { pgapi.Transaction.RollbackAndReleaseCurrentSubTransaction(move back)?
