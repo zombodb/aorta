@@ -50,6 +50,8 @@ pub fn settings_of(text: str) -> Settings fails { base.Stop } {
         }
         let .Table { entries: keys } = section.value else { fail unknown(section.key, [k.clone() for k in KEYS]) }
         for k in keys { s.set("${section.key}.${k.key}", k.value) catch { base.Stop { why, .. } => fail base.Stop { code: 2, why: why.replace("aorta.toml:", "aorta.toml:${line_of(text, section.key, k.key)}:") } } }
+        // Postgres refuses a relocatable extension with a schema, so without a word about it there is only one answer.
+        if section.key == "extension" && !s.control.schema.is_empty() && !keys.any({ k => k.key == "relocatable" }) { s.control.relocatable = false }
         if keys.is_empty() && !(KEYS.any { k => k.starts_with("${section.key}.") }) { fail unknown("[${section.key}]", ["[extension]", "[postgres]", "[run]", "[test]", "[bindings]"]) }
     }
     if s.versions.is_empty() { fail wrong("[postgres] needs `versions`, such as [17, 18]") }
