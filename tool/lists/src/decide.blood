@@ -1,0 +1,87 @@
+/// From what is said about lists to one answer for each.
+namespace lists
+
+/// The one type that fits all of `said`. Nodes of several kinds are what all of them are, or `Node`.
+/// `.Some("")`: it holds different things, and nobody can say more.
+pub fn Source.agreed(s: Source, said: Vec<Type>) -> Option<str> {
+    let names: Vec<str> = []
+    for t in said { let n = if t.stars == 0 { t.name.clone() } else { "${t.name} ${"*".repeat(t.stars)}" }; if !names.contains(n) { names.push(n) } }
+    if names.is_empty() { return .None }
+    if names.len() == 1 { return .Some(names[0].clone()) }
+    let all: Vec<Vec<str>> = []
+    for t in said { let k = if t.stars == 1 { s.kinds(t.name) } else { [] }; if k.is_empty() { return .Some("") }; all.push(k) }
+    for t in said { if t.name != "Expr" && all.all({ k => k.contains(t.name) }) { return .Some("${t.name} *") } }
+    .Some("Node *")
+}
+priv fn type_of(answer: str) -> Type { let stars = answer.len() - answer.replace("*", "").len(); Type { name: answer.replace("*", "").trim().clone(), stars } }
+
+/// The answer for each home. What is said of a home itself counts first. Where nothing is, its neighbors' answers do.
+///
+/// Who only fills a list says what he puts in, and another may put in something else: core gives `create_foreignscan_path` a list
+/// of `DefElem`, and an extension gives it what it likes. So a kind of node needs a reader somewhere, or it is just `Node`.
+pub fn Source.answers(s: Source, e: Evidence) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let read: Set<str> = Set.new()
+    for h in e.said.keys_view() {
+        if of_lists(h) { continue }
+        let said = e.said.lookup(h) ?? []
+        if s.agreed([t.clone() for (t, _) in said]) is .Some(a) { out.insert(h.clone(), a); if said.any({ x => x.1 }) { read.insert(h.clone()) } }
+    }
+    loop {
+        let found: Vec<(str, str, bool)> = []
+        for h in e.next.keys_view() {
+            let near = [n.clone() for n in (e.next.lookup(h) ?? Set.new()).items() if out.contains(n)]
+            let known = near.any({ n => read.contains(n) })
+            if out.contains(h) { if known && !read.contains(h) && near.any({ n => read.contains(n) && out.lookup(n) == out.lookup(h) }) { found.push((h.clone(), out.lookup(h) ?? "", true)) }; continue }
+            if of_lists(h) || near.any({ n => out.lookup(n) == .Some("") }) { continue }
+            if s.agreed([type_of(out.lookup(n) ?? "") for n in near]) is .Some(a) && !a.is_empty() { found.push((h.clone(), a, known)) }
+        }
+        if found.is_empty() { break }
+        for (h, a, known) in found { out.insert(h.clone(), a.clone()); if known { read.insert(h.clone()) } }
+    }
+    for h in [k.clone() for k in out.keys_view()] { if !read.contains(h) && !s.kinds(type_of(out.lookup(h) ?? "").name).is_empty() { out.insert(h.clone(), "Node *") } }
+    out
+}
+priv fn of_lists(home: str) -> bool { LISTS.contains(" ${stem(home.split("(")[0].clone())} ") }
+/// The functions of lists themselves take any.
+priv const LISTS: str = " list_length list_nth list_member list_member_ptr list_free list_free_deep list_sort list_qsort equal new_list check_list_invariants enlarge_list lfirst linitial llast list_cell_number list_head list_tail list_second_cell list_nth_cell list_last_cell lnext lsecond lthird lfourth list_oid_cmp list_int_cmp list_deduplicate list_insert_nth lappend lcons list_copy list_copy_deep list_copy_head list_copy_tail list_copy_move list_concat list_concat_copy list_concat_unique list_concat_unique_ptr list_truncate list_delete list_delete_ptr list_delete_first list_delete_first_n list_delete_last list_delete_cell list_delete_nth_cell list_union list_union_ptr list_difference list_difference_ptr list_intersection list_append_unique list_append_unique_ptr for_each_from_setup for_each_cell_setup for_both_cell_setup "
+
+/// `Query.rtable`, `pull_var_clause()` or `ExecTypeFromTL(targetList)`, with what the list holds, for what the headers declare.
+pub fn Source.public_answers(s: Source) -> Map<str, str> {
+    let e = Evidence {}
+    for n in 0..s.functions.len() { s.study(n, mut e) }
+    let all = s.answers(e)
+    let out: Map<str, str> = Map.new()
+    for h in all.keys_view() {
+        let a = all.lookup(h) ?? continue
+        let open = h.find("(") ?? h.find(".") ?? continue
+        let owner = h[0..open].clone()
+        if a.is_empty() || !s.public.contains(owner) { continue }
+        if h.contains(".") || h.ends_with("()") { out.insert(h.clone(), a); continue }
+        let at = std.num.parse_u64(h[open + 1..h.len() - 1]) ?? continue
+        let params = s.params.lookup(owner) ?? continue
+        if at < params.len() && !params[at].name.is_empty() { out.insert("$owner(${params[at].name})", a) }
+    }
+    out
+}
+
+/// The lines of rules/lists.txt. Where a list holds nodes of any kind in one major, all of them say so: it is
+/// likely that the others only show less of it.
+pub fn lines(all: Vec<(u32, Map<str, str>)>) -> Vec<str> {
+    let homes: Set<str> = Set.new()
+    for (_, m) in all { for h in m.keys_view() { homes.insert(h.clone()) } }
+    let sorted = homes.items()
+    sorted.sort()
+    let out: Vec<str> = []
+    for h in sorted {
+        let said: Vec<(str, Vec<str>)> = []
+        let any = all.any({ v => v.1.lookup(h) == .Some("Node *") })
+        for (major, m) in all {
+            let a = m.lookup(h) ?? continue
+            if any && a.ends_with(" *") && a != "char *" && a != "List *" { a = "Node *" }
+            if said.find_index({ x => x.0 == a }) is .Some(i) { said[i].1.push("$major") } else { said.push((a, ["$major"])) }
+        }
+        for (a, majors) in said { out.push("${std.text.join(majors, " ")}\t$h\t$a") }
+    }
+    out
+}

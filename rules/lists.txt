@@ -1,0 +1,1360 @@
+# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element.
+15 16 17 18 19	A_ArrayExpr.elements	Node *
+15 16 17 18 19	A_Expr.name	String *
+15 16 17 18 19	A_Indirection.indirection	Node *
+15 16 17 18 19	AccessPriv.cols	String *
+15 16 17 18 19	AddRelationNewConstraints()	CookedConstraint *
+15 16 17 18 19	AddRelationNewConstraints(newColDefaults)	RawColumnDefault *
+15 16 17 18 19	AddRelationNewConstraints(newConstraints)	Constraint *
+18 19	AddRelationNotNullConstraints()	int
+18 19	AddRelationNotNullConstraints(constraints)	Constraint *
+18 19	AddRelationNotNullConstraints(existing_constraints)	char *
+18 19	AddRelationNotNullConstraints(old_notnulls)	CookedConstraint *
+15 16 17 18 19	Agg.chain	Agg *
+15 16 17 18 19	Agg.groupingSets	List *
+16 17 18 19	AggInfo.aggrefs	Aggref *
+15 16 17 18 19	AggPath.groupClause	SortGroupClause *
+15 16 17 18 19	AggPath.qual	Node *
+15 16 17 18 19	AggState.aggs	Aggref *
+15 16 17 18 19	AggState.all_grouped_cols	int
+15 16 17 18 19	AggState.hash_batches	HashAggBatch *
+15 16 17 18 19	AggStatePerAggData.aggdirectargs	ExprState *
+15 16 17 18 19	AggTransInfo.args	Node *
+15 16 17 18 19	Aggref.aggargtypes	Oid
+15 16 17 18 19	Aggref.aggdirectargs	Node *
+15 16 17 18 19	Aggref.aggdistinct	SortGroupClause *
+15 16 17 18 19	Aggref.aggorder	SortGroupClause *
+15 16 17 18 19	Aggref.args	Node *
+15 16 17 18 19	AggregateCreate(aggcombinefnName)	Node *
+15 16 17 18 19	AggregateCreate(aggdeserialfnName)	Node *
+15 16 17 18 19	AggregateCreate(aggfinalfnName)	Node *
+15 16 17 18 19	AggregateCreate(aggmfinalfnName)	Node *
+15 16 17 18 19	AggregateCreate(aggminvtransfnName)	Node *
+15 16 17 18 19	AggregateCreate(aggmtransfnName)	Node *
+15 16 17 18 19	AggregateCreate(aggserialfnName)	Node *
+15 16 17 18 19	AggregateCreate(aggsortopName)	Node *
+19	AggregateCreate(aggsupportfuncName)	Node *
+15 16 17 18 19	AggregateCreate(aggtransfnName)	Node *
+15 16 17 18 19	AggregateCreate(parameterDefaults)	Node *
+15 16 17 18 19	Alias.colnames	Node *
+15 16 17 18 19	AlterCollationStmt.collname	Node *
+15 16 17 18 19	AlterDatabaseStmt.options	DefElem *
+15 16 17 18 19	AlterDefaultPrivilegesStmt.options	DefElem *
+15 16 17 18 19	AlterDomainAddConstraint(names)	String *
+15 16 17 18 19	AlterDomainDefault(names)	String *
+15 16 17 18 19	AlterDomainDropConstraint(names)	String *
+15 16 17 18 19	AlterDomainNotNull(names)	String *
+15 16 17 18 19	AlterDomainStmt.typeName	String *
+15 16 17 18 19	AlterDomainValidateConstraint(names)	String *
+15 16 17 18 19	AlterEnumStmt.typeName	String *
+15 16 17 18 19	AlterExtensionStmt.options	DefElem *
+15 16 17 18 19	AlterFdwStmt.func_options	DefElem *
+15 16 17 18 19	AlterFdwStmt.options	DefElem *
+15 16 17 18 19	AlterForeignServerStmt.options	DefElem *
+15 16 17 18 19	AlterFunctionStmt.actions	DefElem *
+15 16 17 18 19	AlterOpFamilyStmt.items	CreateOpClassItem *
+15 16 17 18 19	AlterOpFamilyStmt.opfamilyname	String *
+15 16 17 18 19	AlterOperatorStmt.options	DefElem *
+15 16 17 18 19	AlterPolicyStmt.roles	RoleSpec *
+15 16 17 18 19	AlterPublicationStmt.options	DefElem *
+15 16 17 18 19	AlterPublicationStmt.pubobjects	PublicationObjSpec *
+17 18 19	AlterReplicationSlotCmd.options	DefElem *
+15 16 17 18 19	AlterRoleStmt.options	DefElem *
+15 16 17 18 19	AlterSeqStmt.options	DefElem *
+15 16 17 18 19	AlterStatsStmt.defnames	Node *
+15 16 17 18 19	AlterSubscriptionStmt.options	DefElem *
+15 16 17 18 19	AlterSubscriptionStmt.publication	String *
+15 16 17 18 19	AlterTSConfigurationStmt.cfgname	Node *
+15 16 17 18 19	AlterTSConfigurationStmt.dicts	List *
+15 16 17 18 19	AlterTSConfigurationStmt.tokentype	String *
+15 16 17 18 19	AlterTSDictionaryStmt.dictname	Node *
+15 16 17 18 19	AlterTSDictionaryStmt.options	DefElem *
+15 16 17 18 19	AlterTableGetLockLevel(cmds)	AlterTableCmd *
+15 16 17 18 19	AlterTableGetRelOptionsLockLevel(defList)	DefElem *
+15 16 17 18 19	AlterTableInternal(cmds)	AlterTableCmd *
+15 16 17 18 19	AlterTableMoveAllStmt.roles	RoleSpec *
+15 16 17 18 19	AlterTableSpaceOptionsStmt.options	DefElem *
+15 16 17 18 19	AlterTableStmt.cmds	AlterTableCmd *
+15 16 17 18 19	AlterTypeNamespace(names)	String *
+15 16 17 18 19	AlterTypeOwner(names)	String *
+15 16 17 18 19	AlterTypeStmt.options	DefElem *
+15 16 17 18 19	AlterTypeStmt.typeName	String *
+15 16 17 18 19	AlterUserMappingStmt.options	DefElem *
+15 16 17 18 19	AlternativeSubPlan.subplans	Node *
+15 16 17 18 19	Append.appendplans	Plan *
+19	Append.child_append_relid_sets	Bitmapset *
+19	AppendPath.child_append_relid_sets	Bitmapset *
+15 16 17 18 19	AppendPath.subpaths	Path *
+19	AppendPathInput.child_append_relid_sets	Bitmapset *
+19	AppendPathInput.subpaths	Path *
+15 16 17 18 19	AppendRelInfo.translated_vars	Node *
+15 16 17 18 19	ArrayExpr.elements	Node *
+15 16 17 18 19	BaseBackupCmd.options	DefElem *
+15 16 17 18 19	BeginCopyFrom(attnamelist)	String *
+15 16 17 18 19	BeginCopyFrom(options)	DefElem *
+15 16 17 18 19	BeginCopyTo(attnamelist)	String *
+15 16 17 18 19	BeginCopyTo(options)	DefElem *
+15 16 17 18 19	BitmapAnd.bitmapplans	Plan *
+15 16 17 18 19	BitmapAndPath.bitmapquals	Path *
+15 16 17 18 19	BitmapHeapScan.bitmapqualorig	Node *
+15 16 17 18 19	BitmapIndexScan.indexqual	Expr *
+15 16 17 18 19	BitmapIndexScan.indexqualorig	Node *
+15 16 17 18 19	BitmapOr.bitmapplans	Plan *
+15 16 17 18 19	BitmapOrPath.bitmapquals	Path *
+15 16 17 18 19	BoolExpr.args	Node *
+17 18 19	BuildDescForRelation(columns)	Node *
+15 16	BuildDescForRelation(schema)	Node *
+15 16 17 18 19	BuildDescFromLists(collations)	Oid
+15 16 17 18 19	BuildDescFromLists(names)	String *
+15 16 17 18 19	BuildDescFromLists(types)	Oid
+15 16 17 18 19	BuildDescFromLists(typmods)	int
+15 16 17 18 19	BuildOnConflictExcludedTargetlist()	TargetEntry *
+15 16 17 18 19	CTECycleClause.cycle_col_list	String *
+15 16 17 18 19	CTESearchClause.search_col_list	String *
+15 16 17 18 19	CachedExpression.invalItems	PlanInvalItem *
+15 16 17 18 19	CachedPlan.stmt_list	PlannedStmt *
+15 16 17 18 19	CachedPlanGetTargetList()	TargetEntry *
+15 16 17 18 19	CachedPlanSource.invalItems	PlanInvalItem *
+15 16 17 18 19	CachedPlanSource.query_list	Query *
+15 16 17 18 19	CallStmt.outargs	Node *
+15 16 17 18 19	CaseExpr.args	Node *
+15 16 17 18 19	CheckAttributeType(containing_rowtypes)	Oid
+15 16 17 18 19	CheckIndexCompatible(attributeList)	IndexElem *
+15 16 17 18 19	CheckIndexCompatible(exclusionOpNames)	List *
+19	CheckPointStmt.options	DefElem *
+19	CheckTypeDependencyInExpr(rtable)	RangeTblEntry *
+15 16 17 18 19	CheckUsageOnTypesInExpr(rtable)	RangeTblEntry *
+17 18 19	CheckValidResultRel(mergeActions)	MergeAction *
+15 16 17	CheckValidResultRelNew(mergeActions)	MergeAction *
+15 16 17 18 19	ChooseConstraintName(others)	char *
+15 16 17 18 19	ChoosePortalStrategy(stmts)	Node *
+15 16 17 18	ClusterStmt.params	DefElem *
+15 16 17 18 19	CoalesceExpr.args	Node *
+15 16 17 18 19	CollateClause.collname	Node *
+15 16 17 18 19	ColumnDef.constraints	Constraint *
+15 16 17 18 19	ColumnRef.fields	Node *
+16 17 18 19	CombineRangeTables(src_perminfos)	RTEPermissionInfo *
+16 17 18 19	CombineRangeTables(src_rtable)	RangeTblEntry *
+15 16 17 18 19	CommonTableExpr.aliascolnames	String *
+15 16 17 18 19	CommonTableExpr.ctecolcollations	Oid
+15 16 17 18 19	CommonTableExpr.ctecolnames	String *
+15 16 17 18 19	CommonTableExpr.ctecoltypes	Oid
+15 16 17 18 19	CommonTableExpr.ctecoltypmods	int
+15	CompleteCachedPlan(querytree_list)	PlannedStmt *
+16 17 18 19	CompleteCachedPlan(querytree_list)	Query *
+15 16 17 18 19	Constraint.exclusions	List *
+15 16 17 18 19	Constraint.fk_attrs	String *
+15 16 17 18 19	Constraint.fk_del_set_cols	String *
+15 16 17 18 19	Constraint.including	String *
+15 16 17 18 19	Constraint.keys	String *
+15 16 17 18 19	Constraint.old_conpfeqop	Oid
+15 16 17 18 19	Constraint.options	DefElem *
+15 16 17 18 19	Constraint.pk_attrs	String *
+15 16 17 18 19	ConstraintsSetStmt.constraints	RangeVar *
+15 16 17 18 19	CopyFormatOptions.convert_select	String *
+15 16 17 18 19	CopyFormatOptions.force_notnull	String *
+15 16 17 18 19	CopyFormatOptions.force_null	String *
+15 16 17 18 19	CopyFormatOptions.force_quote	String *
+15 16 17 18 19	CopyFromStateData.attnumlist	int
+15 16 17 18 19	CopyFromStateData.range_table	RangeTblEntry *
+16 17 18 19	CopyFromStateData.rteperminfos	RTEPermissionInfo *
+15 16 17 18 19	CopyGetAttnums()	int
+15 16 17 18 19	CopyGetAttnums(attnamelist)	String *
+15 16 17 18 19	CopyStmt.attlist	String *
+15 16 17 18 19	CopyStmt.options	DefElem *
+15 16 17 18 19	CreateAmStmt.handler_name	Node *
+15 16 17 18 19	CreateConversionStmt.conversion_name	Node *
+15 16 17 18 19	CreateConversionStmt.func_name	Node *
+15 16 17 18 19	CreateDecodingContext(output_plugin_options)	DefElem *
+15 16 17 18 19	CreateDomainStmt.constraints	Constraint *
+15 16 17 18 19	CreateDomainStmt.domainname	Node *
+15 16 17 18 19	CreateEnumStmt.typeName	Node *
+15 16 17 18 19	CreateEnumStmt.vals	String *
+15 16 17 18 19	CreateEventTrigStmt.funcname	Node *
+15 16 17 18 19	CreateEventTrigStmt.whenclause	DefElem *
+15 16 17 18 19	CreateExtensionStmt.options	DefElem *
+15 16 17 18 19	CreateFdwStmt.func_options	DefElem *
+15 16 17 18 19	CreateFdwStmt.options	DefElem *
+15 16 17 18 19	CreateForeignServerStmt.options	DefElem *
+15 16 17 18 19	CreateForeignTableStmt.options	DefElem *
+15 16 17 18 19	CreateFunctionStmt.funcname	Node *
+15 16 17 18 19	CreateFunctionStmt.options	DefElem *
+15 16 17 18 19	CreateFunctionStmt.parameters	Node *
+15 16 17 18 19	CreateOpClassItem.class_args	TypeName *
+15 16 17 18 19	CreateOpClassItem.order_family	String *
+15 16 17 18 19	CreateOpClassStmt.items	CreateOpClassItem *
+15 16 17 18 19	CreateOpClassStmt.opclassname	Node *
+15 16 17 18 19	CreateOpClassStmt.opfamilyname	String *
+15 16 17 18 19	CreateOpFamilyStmt.opfamilyname	Node *
+15 16 17 18 19	CreatePLangStmt.plhandler	Node *
+15 16 17 18 19	CreatePLangStmt.plinline	Node *
+15 16 17 18 19	CreatePLangStmt.plvalidator	Node *
+15 16 17 18 19	CreatePolicyStmt.roles	RoleSpec *
+15 16 17 18 19	CreatePublicationStmt.options	DefElem *
+15 16 17 18 19	CreatePublicationStmt.pubobjects	PublicationObjSpec *
+15 16 17 18 19	CreateRangeStmt.params	DefElem *
+15 16 17 18 19	CreateRangeStmt.typeName	Node *
+15 16 17 18 19	CreateReplicationSlotCmd.options	DefElem *
+15 16 17 18 19	CreateRoleStmt.options	DefElem *
+15 16 17 18 19	CreateSchemaStmt.schemaElts	Node *
+15 16 17 18 19	CreateSeqStmt.options	DefElem *
+15 16 17 18 19	CreateStatistics(relids)	Oid
+15 16 17 18 19	CreateStatsStmt.defnames	Node *
+15 16 17 18 19	CreateStatsStmt.exprs	StatsElem *
+15 16 17 18 19	CreateStatsStmt.relations	Node *
+15 16 17 18 19	CreateStatsStmt.stat_types	String *
+15 16 17 18 19	CreateStmt.constraints	Node *
+15 16 17 18 19	CreateStmt.inhRelations	RangeVar *
+18 19	CreateStmt.nnconstraints	Constraint *
+15 16 17 18 19	CreateStmt.options	DefElem *
+15 16 17 18 19	CreateStmt.tableElts	Node *
+15 16 17 18 19	CreateSubscriptionStmt.options	DefElem *
+15 16 17 18 19	CreateSubscriptionStmt.publication	String *
+15 16 17 18 19	CreateTableSpaceStmt.options	DefElem *
+15 16 17 18 19	CreateTrigStmt.args	String *
+15 16 17 18 19	CreateTrigStmt.columns	String *
+15 16 17 18 19	CreateTrigStmt.funcname	String *
+15 16 17 18 19	CreateTrigStmt.transitionRels	Node *
+15 16 17 18 19	CreateUserMappingStmt.options	DefElem *
+15 16 17 18 19	CreatedbStmt.options	DefElem *
+15 16 17 18 19	CustomPath.custom_paths	Path *
+15 16 17 18 19	CustomScan.custom_plans	Plan *
+15 16 17 18 19	CustomScan.custom_scan_tlist	Node *
+15 16 17 18 19	CustomScanState.custom_ps	PlanState *
+15 16 17 18 19	DeconstructQualifiedName(names)	String *
+15 16 17 18 19	DefineAggregate(args)	Node *
+15 16 17 18 19	DefineAggregate(name)	Node *
+15 16 17 18 19	DefineAggregate(parameters)	DefElem *
+15 16 17 18 19	DefineCollation(names)	Node *
+15 16 17 18 19	DefineCollation(parameters)	DefElem *
+15 16 17 18 19	DefineCompositeType(coldeflist)	Node *
+15 16 17 18 19	DefineOperator(names)	Node *
+15 16 17 18 19	DefineOperator(parameters)	DefElem *
+15 16 17 18 19	DefineQueryRewrite(action)	Query *
+15 16 17 18 19	DefineTSConfiguration(names)	Node *
+15 16 17 18 19	DefineTSConfiguration(parameters)	DefElem *
+15 16 17 18 19	DefineTSDictionary(names)	Node *
+15 16 17 18 19	DefineTSDictionary(parameters)	DefElem *
+15 16 17 18 19	DefineTSParser(names)	Node *
+15 16 17 18 19	DefineTSParser(parameters)	DefElem *
+15 16 17 18 19	DefineTSTemplate(names)	Node *
+15 16 17 18 19	DefineTSTemplate(parameters)	DefElem *
+15 16 17 18 19	DefineType(names)	Node *
+15 16 17 18 19	DefineType(parameters)	DefElem *
+15 16 17	DeleteStmt.returningList	ResTarget *
+15 16 17 18 19	DeleteStmt.usingClause	Node *
+15 16 17 18 19	DoStmt.args	DefElem *
+15 16 17 18 19	DomainConstraintRef.constraints	DomainConstraintState *
+15 16 17 18 19	DropOwnedStmt.roles	RoleSpec *
+15 16 17 18 19	DropRoleStmt.roles	RoleSpec *
+15 16 17 18 19	DropStmt.objects	Node *
+15 16 17 18 19	DropdbStmt.options	DefElem *
+15 16 17 18 19	EPQState.arowMarks	ExecAuxRowMark *
+16 17 18 19	EPQState.resultRelations	int
+16 17 18 19	EPQState.tuple_table	TupleTableSlot *
+15	EPQStateExtra.resultRelations	int
+15	EPQStateExtra.tuple_table	TupleTableSlot *
+15 16 17 18 19	EState.es_auxmodifytables	PlanState *
+15 16 17 18 19	EState.es_exprcontexts	ExprContext *
+15 16 17 18 19	EState.es_insert_pending_modifytables	ModifyTableState *
+15 16 17 18 19	EState.es_insert_pending_result_relations	ResultRelInfo *
+15 16 17 18 19	EState.es_opened_result_relations	ResultRelInfo *
+18 19	EState.es_part_prune_infos	PartitionPruneInfo *
+18 19	EState.es_part_prune_results	Bitmapset *
+18 19	EState.es_part_prune_states	PartitionPruneState *
+15 16 17 18 19	EState.es_range_table	RangeTblEntry *
+15	EState.es_resultrelinfo_extra	ResultRelInfoExtra *
+16 17 18 19	EState.es_rteperminfos	RTEPermissionInfo *
+15 16 17 18 19	EState.es_subplanstates	PlanState *
+15 16 17 18 19	EState.es_trig_target_relations	ResultRelInfo *
+15 16 17 18 19	EState.es_tupleTable	TupleTableSlot *
+15 16 17 18 19	EState.es_tuple_routing_result_relations	ResultRelInfo *
+19	ElidedNode.child_append_relid_sets	Bitmapset *
+15 16 17 18 19	EnumValuesCreate(vals)	String *
+15 16 17	EquivalenceClass.ec_derives	RestrictInfo *
+18 19	EquivalenceClass.ec_derives_list	RestrictInfo *
+15 16 17 18 19	EquivalenceClass.ec_members	EquivalenceMember *
+15 16 17 18 19	EquivalenceClass.ec_opfamilies	Oid
+15 16 17 18 19	EquivalenceClass.ec_sources	RestrictInfo *
+18 19	EquivalenceMemberIterator.current_list	EquivalenceMember *
+15 16 17 18 19	EvalPlanQualInit(auxrowmarks)	ExecAuxRowMark *
+16 17 18 19	EvalPlanQualInit(resultRelations)	int
+15	EvalPlanQualInitExt(auxrowmarks)	ExecAuxRowMark *
+15	EvalPlanQualInitExt(resultRelations)	int
+15 16 17 18 19	EvalPlanQualSetPlan(auxrowmarks)	ExecAuxRowMark *
+15 16 17 18 19	EventCacheLookup()	EventTriggerCacheItem *
+15 16 17 18 19	EventTriggerCollectAlterOpFam(operators)	OpFamilyMember *
+15 16 17 18 19	EventTriggerCollectAlterOpFam(procedures)	OpFamilyMember *
+15 16 17 18 19	EventTriggerCollectCreateOpClass(operators)	OpFamilyMember *
+15 16 17 18 19	EventTriggerCollectCreateOpClass(procedures)	OpFamilyMember *
+15 16 17 18 19	ExecARInsertTriggers(recheckIndexes)	Oid
+15 16 17 18 19	ExecARUpdateTriggers(recheckIndexes)	Oid
+15 16 17 18 19	ExecBuildAuxRowMark(targetlist)	TargetEntry *
+18 19	ExecBuildHash32Expr(collations)	Oid
+18 19	ExecBuildHash32Expr(hash_exprs)	Expr *
+15 16 17 18 19	ExecBuildParamSetEqual(param_exprs)	Node *
+15 16 17 18 19	ExecBuildProjectionInfo(targetList)	TargetEntry *
+15 16 17 18 19	ExecBuildUpdateProjection(targetColnos)	int
+15 16 17 18 19	ExecBuildUpdateProjection(targetList)	TargetEntry *
+15 16 17 18 19	ExecCheckIndexConstraints(arbiterIndexes)	Oid
+16 17 18 19	ExecCheckPermissions(rangeTable)	RangeTblEntry *
+16 17 18 19	ExecCheckPermissions(rteperminfos)	RTEPermissionInfo *
+15	ExecCheckRTPerms(rangeTable)	RangeTblEntry *
+15 16 17 18 19	ExecCleanTargetListLength(targetlist)	TargetEntry *
+15 16 17 18 19	ExecCleanTypeFromTL(targetList)	TargetEntry *
+15 16 17 18 19	ExecFindJunkAttributeInTlist(targetlist)	TargetEntry *
+15 16 17 18 19	ExecGetAncestorResultRels()	ResultRelInfo *
+15 16 17	ExecHashGetHashValue(hashkeys)	ExprState *
+15 16 17	ExecHashTableCreate(hashCollations)	Oid
+15 16 17	ExecHashTableCreate(hashOperators)	Oid
+15 16 17 18 19	ExecIndexBuildScanKeys(quals)	Expr *
+15 16 17 18 19	ExecInitCheck(qual)	Node *
+15 16 17 18 19	ExecInitExprList()	ExprState *
+15 16 17 18 19	ExecInitExprList(nodes)	Node *
+15 16 17 18 19	ExecInitJunkFilter(targetList)	TargetEntry *
+15 16 17 18 19	ExecInitJunkFilterConversion(targetList)	TargetEntry *
+15 16 17 18 19	ExecInitQual(qual)	Expr *
+16 17 18 19	ExecInitRangeTable(permInfos)	RTEPermissionInfo *
+15 16 17 18 19	ExecInitRangeTable(rangeTable)	RangeTblEntry *
+15 16 17 18 19	ExecInsertIndexTuples()	Oid
+15 16 17 18 19	ExecInsertIndexTuples(arbiterIndexes)	Oid
+15 16 17 18 19	ExecPrepareCheck(qual)	Expr *
+15 16 17 18 19	ExecPrepareExprList()	ExprState *
+15 16 17 18 19	ExecPrepareExprList(nodes)	Node *
+15 16 17 18 19	ExecPrepareQual(qual)	Node *
+18 19	ExecRelGenVirtualNotNull(notnull_virtual_attrs)	int
+15 16 17 18 19	ExecResetTupleTable(tupleTable)	TupleTableSlot *
+15 16 17 18 19	ExecTargetListLength(targetlist)	TargetEntry *
+15 16 17 18 19	ExecTypeFromExprList(exprList)	Node *
+15 16 17 18 19	ExecTypeFromTL(targetList)	Node *
+15 16 17 18 19	ExecTypeSetColNames(namesList)	Node *
+15 16 17 18 19	ExecuteStmt.params	Node *
+15 16 17 18 19	ExecuteTruncateGuts(explicit_rels)	RelationData *
+15 16 17 18 19	ExecuteTruncateGuts(relids)	Oid
+15 16 17 18 19	ExecuteTruncateGuts(relids_logged)	Oid
+15 16 17 18 19	ExplainPropertyList(data)	char *
+15 16 17 18 19	ExplainPropertyListNested(data)	char *
+15 16 17 18 19	ExplainState.deparse_cxt	deparse_namespace *
+15 16 17 18 19	ExplainState.grouping_stack	int
+15 16 17 18 19	ExplainState.rtable	RangeTblEntry *
+15 16 17 18 19	ExplainState.rtable_names	char *
+15 16 17 18 19	ExplainStmt.options	DefElem *
+15 16 17 18 19	FetchPortalTargetList()	TargetEntry *
+15 16 17 18 19	FetchPreparedStatementTargetList()	TargetEntry *
+15 16 17 18 19	FetchStatementTargetList()	TargetEntry *
+15 16 17 18 19	FieldStore.fieldnums	int
+15 16 17 18 19	FieldStore.newvals	Node *
+17 18 19	FilterWalSummaries()	WalSummaryFile *
+17 18 19	FilterWalSummaries(wslist)	WalSummaryFile *
+15 16 17 18 19	ForeignDataWrapper.options	DefElem *
+15 16 17 18 19	ForeignPath.fdw_private	Node *
+17 18 19	ForeignPath.fdw_restrictinfo	RestrictInfo *
+15 16 17 18 19	ForeignScan.fdw_exprs	Node *
+15 16 17 18 19	ForeignScan.fdw_private	Node *
+15 16 17 18 19	ForeignScan.fdw_recheck_quals	Expr *
+15 16 17 18 19	ForeignScan.fdw_scan_tlist	TargetEntry *
+15 16 17 18 19	ForeignServer.options	DefElem *
+15 16 17 18 19	ForeignTable.options	DefElem *
+15 16 17 18 19	FromExpr.fromlist	Node *
+15 16 17 18 19	FuncCall.agg_order	SortBy *
+15 16 17 18 19	FuncCall.args	Node *
+15 16 17 18 19	FuncCall.funcname	String *
+15 16 17 18 19	FuncExpr.args	Node *
+15 16 17 18 19	FuncnameGetCandidates(argnames)	char *
+15 16 17 18 19	FuncnameGetCandidates(names)	String *
+15 16 17 18 19	FunctionScan.functions	RangeTblFunction *
+15 16 17 18 19	GISTBuildBuffers.bufferEmptyingQueue	GISTNodeBuffer *
+15 16 17 18 19	GeqoPrivateData.initial_rels	RelOptInfo *
+19	GetAllPublicationRelations()	Oid
+15 16 17 18	GetAllTablesPublicationRelations()	Oid
+15 16 17 18 19	GetAllTablesPublications()	Oid
+19	GetExcludedPublicationTables()	Oid
+15 16 17 18 19	GetForeignColumnOptions()	DefElem *
+19	GetIncludedPublicationRelations()	Oid
+15 16 17 18 19	GetPubPartitionOptionRelations()	Oid
+15 16 17 18 19	GetPubPartitionOptionRelations(result)	Oid
+15 16 17 18	GetPublicationRelations()	Oid
+15 16 17 18 19	GetPublicationSchemas()	Oid
+18 19	GetPublicationsStr(publications)	String *
+19	GetRelationExcludedPublications()	Oid
+19	GetRelationIncludedPublications()	Oid
+15 16 17 18	GetRelationPublications()	Oid
+15 16 17 18 19	GetSchemaPublicationRelations()	Oid
+15 16 17 18 19	GetSchemaPublications()	Oid
+15	GetSubscriptionNotReadyRelations()	SubscriptionRelState *
+15 16 17 18 19	GetSubscriptionRelations()	SubscriptionRelState *
+15 16 17 18 19	GetTopMostAncestorInPublication(ancestors)	Oid
+17 18 19	GetWalSummaries()	WalSummaryFile *
+15 16 17 18 19	GrantRoleStmt.granted_roles	AccessPriv *
+15 16 17 18 19	GrantRoleStmt.grantee_roles	RoleSpec *
+16 17 18 19	GrantRoleStmt.opt	DefElem *
+15 16 17 18 19	GrantStmt.grantees	RoleSpec *
+15 16 17 18 19	GrantStmt.objects	Node *
+15 16 17 18 19	GrantStmt.privileges	AccessPriv *
+17 18 19	GroupByOrdering.clauses	SortGroupClause *
+17 18 19	GroupByOrdering.pathkeys	PathKey *
+15 16 17 18 19	GroupPath.groupClause	SortGroupClause *
+15 16 17 18 19	GroupPath.qual	Node *
+15 16 17 18 19	GroupPathExtraData.targetList	TargetEntry *
+15 16 17 18 19	GroupResultPath.quals	Node *
+15 16 17 18 19	GroupingFunc.args	Node *
+15 16 17 18 19	GroupingFunc.cols	int
+15 16 17 18 19	GroupingFunc.refs	int
+15 16 17 18 19	GroupingSetData.set	int
+15 16 17 18 19	GroupingSetsPath.qual	Node *
+15 16 17 18 19	GroupingSetsPath.rollups	RollupData *
+15 16 17 18 19	Hash.hashkeys	Node *
+15 16 17 18 19	HashJoin.hashclauses	Node *
+15 16 17 18 19	HashJoin.hashcollations	Oid
+15 16 17 18 19	HashJoin.hashkeys	Node *
+15 16 17 18 19	HashJoin.hashoperators	Oid
+15 16 17	HashJoinState.hj_Collations	Oid
+15 16 17	HashJoinState.hj_HashOperators	Oid
+15 16 17	HashJoinState.hj_OuterHashKeys	ExprState *
+15 16 17 18 19	HashPath.path_hashclauses	RestrictInfo *
+15 16 17	HashState.hashkeys	ExprState *
+15 16 17 18 19	HbaLine.databases	AuthToken *
+19	HbaLine.oauth_opt_keys	char *
+19	HbaLine.oauth_opt_vals	char *
+15 16 17 18	HbaLine.radiusservers	char *
+15 16 17 18 19	HbaLine.roles	AuthToken *
+19	HostsLine.hostnames	char *
+15 16 17 18 19	ImportForeignSchemaStmt.options	DefElem *
+15 16 17 18 19	ImportForeignSchemaStmt.table_list	RangeVar *
+15 16 17 18 19	IncrementVarSublevelsUp_rtable(rtable)	RangeTblEntry *
+15 16 17 18 19	IndexClause.indexcols	int
+15 16 17 18 19	IndexClause.indexquals	RestrictInfo *
+15 16 17 18 19	IndexElem.collation	Node *
+15 16 17 18 19	IndexElem.opclass	String *
+15 16 17 18 19	IndexElem.opclassopts	DefElem *
+15 16 17 18 19	IndexInfo.ii_Expressions	Node *
+15 16 17 18 19	IndexInfo.ii_ExpressionsState	ExprState *
+15 16 17 18 19	IndexInfo.ii_Predicate	Node *
+15 16 17 18 19	IndexOnlyScan.indexorderby	Node *
+15 16 17 18 19	IndexOnlyScan.indexqual	Node *
+15 16 17 18 19	IndexOnlyScan.indextlist	TargetEntry *
+15 16 17 18 19	IndexOnlyScan.recheckqual	Expr *
+15 16 17 18 19	IndexOptInfo.indexprs	Node *
+15 16 17 18 19	IndexOptInfo.indextlist	TargetEntry *
+15 16 17 18 19	IndexOptInfo.indpred	Node *
+15 16 17 18 19	IndexOptInfo.indrestrictinfo	RestrictInfo *
+15 16 17 18 19	IndexPath.indexclauses	IndexClause *
+15 16 17 18 19	IndexPath.indexorderbycols	int
+15 16 17 18 19	IndexPath.indexorderbys	Node *
+15 16 17 18 19	IndexScan.indexorderby	Expr *
+15 16 17 18 19	IndexScan.indexorderbyops	Oid
+15 16 17 18 19	IndexScan.indexorderbyorig	Node *
+15 16 17 18 19	IndexScan.indexqual	Expr *
+15 16 17 18 19	IndexScan.indexqualorig	Node *
+15 16 17 18 19	IndexScanState.indexorderbyorig	ExprState *
+15 16 17 18 19	IndexStmt.excludeOpNames	List *
+15 16 17 18 19	IndexStmt.indexIncludingParams	Node *
+15 16 17 18 19	IndexStmt.indexParams	IndexElem *
+15 16 17 18 19	IndexStmt.options	DefElem *
+15 16 17 18 19	InferClause.indexElems	IndexElem *
+19	InjectionPointList()	InjectionPointData *
+15 16 17 18 19	InsertExtensionTuple(requiredExtensions)	Oid
+15 16 17 18 19	InsertStmt.cols	ResTarget *
+15 16 17	InsertStmt.returningList	ResTarget *
+15 16 17 18 19	InternalGrant.col_privs	AccessPriv *
+15 16 17 18 19	InternalGrant.grantees	Oid
+15 16 17 18 19	InternalGrant.objects	Oid
+15 16 17 18 19	IntoClause.colNames	String *
+15 16 17 18 19	IntoClause.options	DefElem *
+15 16 17 18 19	InvalidatePublicationRels(relids)	Oid
+15 16 17 18 19	Join.joinqual	Node *
+15 16 17 18 19	JoinExpr.usingClause	String *
+15 16 17 18 19	JoinPath.joinrestrictinfo	RestrictInfo *
+15 16 17 18 19	JoinPathExtraData.mergeclause_list	RestrictInfo *
+15 16 17 18 19	JoinPathExtraData.restrictlist	RestrictInfo *
+16 17 18 19	JsonAggConstructor.agg_order	SortBy *
+16 17 18 19	JsonConstructorExpr.args	Node *
+17 18 19	JsonExpr.passing_names	String *
+17 18 19	JsonExpr.passing_values	Node *
+17 18 19	JsonExprState.args	JsonPathVariable *
+17 18 19	JsonPathExists(vars)	JsonPathVariable *
+17 18 19	JsonPathQuery(vars)	JsonPathVariable *
+17 18 19	JsonPathValue(vars)	JsonPathVariable *
+15 16 17 18 19	JunkFilter.jf_targetList	TargetEntry *
+15 16 17 18 19	LLVMJitContext.handles	LLVMJitHandle *
+15 16 17 18 19	LockRows.rowMarks	PlanRowMark *
+15 16 17 18 19	LockRowsPath.rowMarks	PlanRowMark *
+15 16 17 18 19	LockRowsState.lr_arowMarks	ExecAuxRowMark *
+15 16 17 18 19	LockStmt.relations	RangeVar *
+15 16 17 18 19	LockingClause.lockedRels	RangeVar *
+15 16 17 18 19	LogicalDecodingContext.output_plugin_options	DefElem *
+15 16 17 18 19	LookupCollation(collnames)	Node *
+15 16 17 18 19	LookupFuncName(funcname)	Node *
+15 16 17 18 19	LookupOperName(opername)	Node *
+15 16 17 18 19	Memoize.param_exprs	Node *
+15 16 17 18 19	MemoizePath.hash_operators	Oid
+15 16 17 18 19	MemoizePath.param_exprs	Node *
+15 16 17 18 19	MergeAction.targetList	TargetEntry *
+15 16 17 18 19	MergeAction.updateColnos	int
+19	MergeAppend.child_append_relid_sets	Bitmapset *
+15 16 17 18 19	MergeAppend.mergeplans	Plan *
+19	MergeAppendPath.child_append_relid_sets	Bitmapset *
+15 16 17 18 19	MergeAppendPath.subpaths	Path *
+15 16 17 18 19	MergeJoin.mergeclauses	Node *
+15 16 17 18 19	MergePath.innersortkeys	PathKey *
+15 16 17 18 19	MergePath.outersortkeys	PathKey *
+15 16 17 18 19	MergePath.path_mergeclauses	RestrictInfo *
+15 16 17 18 19	MergeStmt.mergeWhenClauses	MergeWhenClause *
+17	MergeStmt.returningList	ResTarget *
+15 16 17 18 19	MergeWhenClause.targetList	ResTarget *
+15 16 17 18 19	MergeWhenClause.values	Node *
+15 16 17 18 19	MinMaxAggPath.mmaggregates	MinMaxAggInfo *
+15 16 17 18 19	MinMaxAggPath.quals	Node *
+15 16 17 18 19	MinMaxExpr.args	Node *
+15 16 17 18 19	ModifyTable.arbiterIndexes	Oid
+15 16 17 18 19	ModifyTable.exclRelTlist	TargetEntry *
+15 16 17 18 19	ModifyTable.fdwPrivLists	List *
+15 16 17 18 19	ModifyTable.mergeActionLists	List *
+17	ModifyTable.mergeJoinConditions	Node *
+18 19	ModifyTable.mergeJoinConditions	List *
+15 16 17 18 19	ModifyTable.onConflictCols	int
+15 16 17 18 19	ModifyTable.onConflictSet	TargetEntry *
+15 16 17 18 19	ModifyTable.resultRelations	int
+15 16 17 18 19	ModifyTable.returningLists	List *
+15 16 17 18 19	ModifyTable.rowMarks	PlanRowMark *
+15 16 17 18 19	ModifyTable.updateColnosLists	List *
+15 16 17 18 19	ModifyTable.withCheckOptionLists	List *
+15 16 17 18 19	ModifyTablePath.mergeActionLists	List *
+17 18 19	ModifyTablePath.mergeJoinConditions	Node *
+15 16 17 18 19	ModifyTablePath.resultRelations	int
+15 16 17 18 19	ModifyTablePath.returningLists	List *
+15 16 17 18 19	ModifyTablePath.rowMarks	PlanRowMark *
+15 16 17 18 19	ModifyTablePath.updateColnosLists	List *
+15 16 17 18 19	ModifyTablePath.withCheckOptionLists	List *
+19	ModifyTableState.mt_fdwPrivLists	List *
+18 19	ModifyTableState.mt_mergeActionLists	List *
+18 19	ModifyTableState.mt_mergeJoinConditions	Node *
+18 19	ModifyTableState.mt_updateColnosLists	List *
+15 16 17 18 19	NameListToQuotedString(names)	String *
+15 16 17 18 19	NameListToString(names)	Node *
+15 16 17 18 19	NestLoop.nestParams	NestLoopParam *
+15 16 17 18 19	ObjectWithArgs.objargs	TypeName *
+15 16 17 18 19	ObjectWithArgs.objfuncargs	FunctionParameter *
+15 16 17 18 19	ObjectWithArgs.objname	Node *
+15 16 17 18 19	OnConflictClause.targetList	ResTarget *
+15 16 17 18 19	OnConflictExpr.arbiterElems	InferenceElem *
+15 16 17 18 19	OnConflictExpr.exclRelTlist	TargetEntry *
+15 16 17 18 19	OnConflictExpr.onConflictSet	TargetEntry *
+15 16 17 18 19	OpExpr.args	Node *
+15 16 17 18 19	OperatorCreate(commutatorName)	Node *
+15 16 17 18 19	OperatorCreate(negatorName)	Node *
+17 18 19	OperatorLookup(operatorName)	Node *
+15 16 17 18 19	OpernameGetCandidates(names)	String *
+15 16 17 18 19	OpernameGetOprid(names)	String *
+15 16	OverrideSearchPath.schemas	Oid
+15 16 17 18 19	PGOutputData.publication_names	char *
+15 16 17 18 19	PGOutputData.publications	Publication *
+15 16 17 18 19	PLAssignStmt.indirection	Node *
+15 16 17 18 19	ParamPathInfo.ppi_clauses	RestrictInfo *
+18 19	ParseExplainOptionList(options)	DefElem *
+15 16 17 18 19	ParseFuncOrColumn(fargs)	Node *
+15 16 17 18 19	ParseFuncOrColumn(funcname)	String *
+15 16 17 18 19	ParseState.p_ctenamespace	CommonTableExpr *
+15 16 17 18 19	ParseState.p_future_ctes	CommonTableExpr *
+15 16 17 18 19	ParseState.p_joinexprs	JoinExpr *
+15 16 17 18 19	ParseState.p_joinlist	Node *
+15 16 17 18 19	ParseState.p_locking_clause	LockingClause *
+15 16 17 18 19	ParseState.p_multiassign_exprs	TargetEntry *
+15 16 17 18 19	ParseState.p_namespace	ParseNamespaceItem *
+16 17 18 19	ParseState.p_nullingrels	Bitmapset *
+15 16 17 18 19	ParseState.p_rtable	RangeTblEntry *
+16 17 18 19	ParseState.p_rteperminfos	RTEPermissionInfo *
+15 16 17 18 19	ParseState.p_windowdefs	WindowDef *
+15 16 17 18 19	PartConstraintImpliedByRelConstraint(partConstraint)	Expr *
+15 16 17 18 19	PartitionBoundSpec.listdatums	Node *
+15 16 17 18 19	PartitionBoundSpec.lowerdatums	PartitionRangeDatum *
+15 16 17 18 19	PartitionBoundSpec.upperdatums	PartitionRangeDatum *
+15 16 17 18 19	PartitionElem.collation	Node *
+15 16 17 18 19	PartitionElem.opclass	Node *
+15 16 17 18 19	PartitionKeyData.partexprs	Node *
+15 16 17 18 19	PartitionPruneInfo.prune_infos	List *
+15 16 17 18 19	PartitionPruneStepCombine.source_stepids	int
+15 16 17 18 19	PartitionPruneStepOp.cmpfns	Oid
+15 16 17 18 19	PartitionPruneStepOp.exprs	Expr *
+15 16 17 18 19	PartitionSpec.partParams	PartitionElem *
+15 16 17 18 19	PartitionedRelPruneInfo.exec_pruning_steps	Node *
+15 16 17 18 19	PartitionedRelPruneInfo.initial_pruning_steps	Node *
+15 16 17 18 19	PartitionedRelPruningData.exec_pruning_steps	PartitionPruneStep *
+15 16 17 18 19	PartitionedRelPruningData.initial_pruning_steps	PartitionPruneStep *
+15 16 17 18 19	Path.pathkeys	PathKey *
+15 16 17 18 19	PathTarget.exprs	Node *
+15 16 17 18 19	Plan.initPlan	SubPlan *
+15 16 17 18 19	Plan.qual	Node *
+15 16 17 18 19	Plan.targetlist	TargetEntry *
+15 16 17 18 19	PlanState.initPlan	SubPlanState *
+15 16 17 18 19	PlanState.subPlan	SubPlanState *
+15 16 17 18 19	PlannedStmt.appendRelations	AppendRelInfo *
+19	PlannedStmt.elidedNodes	ElidedNode *
+19	PlannedStmt.extension_state	DefElem *
+15 16 17 18 19	PlannedStmt.invalItems	PlanInvalItem *
+15 16 17 18 19	PlannedStmt.paramExecTypes	Oid
+18 19	PlannedStmt.partPruneInfos	PartitionPruneInfo *
+16 17 18 19	PlannedStmt.permInfos	RTEPermissionInfo *
+15 16 17 18 19	PlannedStmt.relationOids	Oid
+15 16 17 18	PlannedStmt.resultRelations	int
+15 16 17 18 19	PlannedStmt.rowMarks	PlanRowMark *
+15 16 17 18 19	PlannedStmt.rtable	RangeTblEntry *
+15 16 17 18 19	PlannedStmt.subplans	Plan *
+19	PlannedStmt.subrtinfos	SubPlanRTInfo *
+15 16 17 18 19	PlannerGlobal.appendRelations	AppendRelInfo *
+19	PlannerGlobal.elidedNodes	ElidedNode *
+15 16 17 18 19	PlannerGlobal.finalrowmarks	PlanRowMark *
+15 16 17 18 19	PlannerGlobal.finalrtable	RangeTblEntry *
+16 17 18 19	PlannerGlobal.finalrteperminfos	RTEPermissionInfo *
+15 16 17 18 19	PlannerGlobal.invalItems	PlanInvalItem *
+15 16 17 18 19	PlannerGlobal.paramExecTypes	Oid
+18 19	PlannerGlobal.partPruneInfos	PartitionPruneInfo *
+15 16 17 18 19	PlannerGlobal.relationOids	Oid
+15 16 17 18 19	PlannerGlobal.resultRelations	int
+17 18 19	PlannerGlobal.subpaths	Path *
+19	PlannerGlobal.subplanNames	char *
+15 16 17 18 19	PlannerGlobal.subplans	Plan *
+15 16 17 18 19	PlannerGlobal.subroots	PlannerInfo *
+19	PlannerGlobal.subrtinfos	SubPlanRTInfo *
+19	PlannerInfo.agg_clause_list	AggClauseInfo *
+15 16 17 18 19	PlannerInfo.agginfos	AggInfo *
+15 16 17 18 19	PlannerInfo.aggtransinfos	AggTransInfo *
+15 16 17 18 19	PlannerInfo.append_rel_list	AppendRelInfo *
+15 16 17 18 19	PlannerInfo.canon_pathkeys	PathKey *
+15 16 17 18 19	PlannerInfo.cte_plan_ids	int
+15 16 17 18 19	PlannerInfo.curOuterParams	NestLoopParam *
+15 16 17 18 19	PlannerInfo.distinct_pathkeys	PathKey *
+15 16 17 18 19	PlannerInfo.eq_classes	EquivalenceClass *
+15 16 17 18 19	PlannerInfo.fkey_list	ForeignKeyOptInfo *
+15	PlannerInfo.full_join_clauses	RestrictInfo *
+16 17 18 19	PlannerInfo.full_join_clauses	OuterJoinClauseInfo *
+19	PlannerInfo.group_expr_list	GroupingExprInfo *
+15 16 17 18 19	PlannerInfo.group_pathkeys	PathKey *
+15 16 17 18 19	PlannerInfo.init_plans	SubPlan *
+15 16 17 18 19	PlannerInfo.initial_rels	RelOptInfo *
+19	PlannerInfo.join_alias_phvs	PlaceHolderVar *
+16 17 18 19	PlannerInfo.join_domains	JoinDomain *
+15 16 17 18 19	PlannerInfo.join_info_list	SpecialJoinInfo *
+15 16 17 18 19	PlannerInfo.join_rel_list	RelOptInfo *
+15	PlannerInfo.left_join_clauses	RestrictInfo *
+16 17 18 19	PlannerInfo.left_join_clauses	OuterJoinClauseInfo *
+15 16 17 18 19	PlannerInfo.minmax_aggs	MinMaxAggInfo *
+15 16 17 18 19	PlannerInfo.multiexpr_params	List *
+18 19	PlannerInfo.partPruneInfos	PartitionPruneInfo *
+15 16 17 18 19	PlannerInfo.part_schemes	PartitionSchemeData *
+15 16 17 18 19	PlannerInfo.placeholder_list	PlaceHolderInfo *
+15 16 17 18 19	PlannerInfo.plan_params	PlannerParamItem *
+16 17 18 19	PlannerInfo.processed_distinctClause	SortGroupClause *
+16 17 18 19	PlannerInfo.processed_groupClause	SortGroupClause *
+15 16 17 18 19	PlannerInfo.processed_tlist	TargetEntry *
+15 16 17 18 19	PlannerInfo.query_pathkeys	PathKey *
+15	PlannerInfo.right_join_clauses	RestrictInfo *
+16 17 18 19	PlannerInfo.right_join_clauses	OuterJoinClauseInfo *
+15 16 17 18 19	PlannerInfo.rowMarks	PlanRowMark *
+15 16 17 18 19	PlannerInfo.row_identity_vars	RowIdentityVarInfo *
+17 18 19	PlannerInfo.setop_pathkeys	PathKey *
+15 16 17 18 19	PlannerInfo.sort_pathkeys	PathKey *
+19	PlannerInfo.tlist_vars	Node *
+15 16 17 18 19	PlannerInfo.update_colnos	int
+15 16 17 18 19	PlannerInfo.window_pathkeys	PathKey *
+19	Port.guc_options	char *
+15 16 17 18 19	PortalData.stmts	PlannedStmt *
+15 16 17 18 19	PortalDefineQuery(stmts)	PlannedStmt *
+15 16 17 18 19	PrepareStmt.argtypes	TypeName *
+15 16 17 18 19	ProcedureCreate(parameterDefaults)	Node *
+18 19	ProcedureCreate(trfoids)	Oid
+15 16 17 18 19	ProcessCopyOptions(options)	DefElem *
+15 16 17 18 19	PublicationRelInfo.columns	String *
+15 16 17 18 19	PublicationTable.columns	String *
+15 16 17 18 19	QualifiedNameGetCreationNamespace(names)	Node *
+15 16 17 18 19	Query.constraintDeps	Oid
+15 16 17 18 19	Query.cteList	CommonTableExpr *
+15 16 17 18 19	Query.distinctClause	SortGroupClause *
+15 16 17 18 19	Query.groupClause	SortGroupClause *
+15 16 17 18 19	Query.groupingSets	Node *
+15 16 17 18 19	Query.mergeActionList	MergeAction *
+15 16 17 18 19	Query.returningList	TargetEntry *
+15 16 17 18 19	Query.rowMarks	RowMarkClause *
+15 16 17 18 19	Query.rtable	RangeTblEntry *
+16 17 18 19	Query.rteperminfos	RTEPermissionInfo *
+15 16 17 18 19	Query.sortClause	SortGroupClause *
+15 16 17 18 19	Query.targetList	TargetEntry *
+15 16 17 18 19	Query.windowClause	WindowClause *
+15 16 17 18 19	Query.withCheckOptions	WithCheckOption *
+15 16 17 18 19	QueryRewrite()	Query *
+15 16 17 18 19	RangeFunction.functions	List *
+15 16 17 18 19	RangeTableFunc.columns	RangeTableFuncCol *
+15 16 17 18 19	RangeTableFunc.namespaces	ResTarget *
+15 16 17 18 19	RangeTableSample.args	Node *
+15 16 17 18 19	RangeTableSample.method	Node *
+15 16 17 18 19	RangeTblEntry.colcollations	Oid
+15 16 17 18 19	RangeTblEntry.coltypes	Oid
+15 16 17 18 19	RangeTblEntry.coltypmods	int
+15 16 17 18 19	RangeTblEntry.functions	RangeTblFunction *
+18 19	RangeTblEntry.groupexprs	Node *
+15 16 17 18 19	RangeTblEntry.joinaliasvars	Node *
+15 16 17 18 19	RangeTblEntry.joinleftcols	int
+15 16 17 18 19	RangeTblEntry.joinrightcols	int
+15 16 17 18 19	RangeTblEntry.securityQuals	Node *
+15 16 17 18 19	RangeTblEntry.values_lists	List *
+15 16 17 18 19	RangeTblFunction.funccolcollations	Oid
+15 16 17 18 19	RangeTblFunction.funccolnames	String *
+15 16 17 18 19	RangeTblFunction.funccoltypes	Oid
+15 16 17 18 19	RangeTblFunction.funccoltypmods	int
+15 16 17 18 19	ReassignOwnedStmt.roles	RoleSpec *
+15 16 17 18 19	RecursiveUnionPath.distinctList	SortGroupClause *
+15 16 17 18 19	ReindexStmt.params	DefElem *
+19	RelAggInfo.group_clauses	SortGroupClause *
+19	RelAggInfo.group_exprs	Node *
+15 16 17 18 19	RelOptInfo.baserestrictinfo	RestrictInfo *
+15 16 17 18 19	RelOptInfo.cheapest_parameterized_paths	Path *
+15 16 17 18 19	RelOptInfo.indexlist	IndexOptInfo *
+15 16 17 18 19	RelOptInfo.joininfo	RestrictInfo *
+15 16 17 18 19	RelOptInfo.lateral_vars	Node *
+15 16 17 18 19	RelOptInfo.non_unique_for_rels	Bitmapset *
+15 16 17 18 19	RelOptInfo.partial_pathlist	Path *
+15 16 17 18 19	RelOptInfo.partition_qual	Node *
+15 16 17 18 19	RelOptInfo.pathlist	Path *
+15 16 17 18 19	RelOptInfo.ppilist	ParamPathInfo *
+15 16 17 18 19	RelOptInfo.statlist	StatisticExtInfo *
+15 16 17 18 19	RelOptInfo.subplan_params	PlannerParamItem *
+15 16 17	RelOptInfo.unique_for_rels	Bitmapset *
+18 19	RelOptInfo.unique_for_rels	UniqueRelInfo *
+19	RelOptInfo.unique_groupclause	SortGroupClause *
+19	RelOptInfo.unique_pathkeys	PathKey *
+15 16 17 18 19	RelationData.rd_fkeylist	ForeignKeyCacheInfo *
+15 16 17 18 19	RelationData.rd_indexlist	Oid
+15 16 17 18 19	RelationData.rd_indexprs	Node *
+15 16 17 18 19	RelationData.rd_indpred	Node *
+15 16 17 18 19	RelationData.rd_partcheck	Expr *
+15 16 17 18 19	RelationData.rd_statlist	Oid
+15 16 17 18 19	RelationGetDummyIndexExpressions()	Node *
+15 16 17 18 19	RelationGetFKeyList()	ForeignKeyCacheInfo *
+15 16 17 18 19	RelationGetIndexExpressions()	Node *
+15 16 17 18 19	RelationGetIndexList()	Oid
+15 16 17 18 19	RelationGetIndexPredicate()	Node *
+15 16 17 18 19	RelationGetPartitionQual()	Expr *
+15 16 17 18 19	RelationGetStatExtList()	Oid
+19	RepackStmt.params	DefElem *
+18 19	ReplaceVarFromTargetList(targetlist)	TargetEntry *
+15 16 17 18 19	ReplaceVarsFromTargetList(targetlist)	TargetEntry *
+18 19	ReportApplyConflict(conflicttuples)	ConflictTupleInfo *
+15 16 17 18 19	ResTarget.indirection	Node *
+15 16 17 18 19	ResolveOpClass(opclass)	Node *
+15 16 17 18 19	RestrictInfo.mergeopfamilies	Oid
+15 16 17 18 19	RestrictInfo.scansel_cache	MergeScanSelCache *
+15 16 17 18 19	ResultRelInfo.ri_WithCheckOptionExprs	ExprState *
+15 16 17 18 19	ResultRelInfo.ri_WithCheckOptions	WithCheckOption *
+15 16 17 18 19	ResultRelInfo.ri_ancestorResultRels	ResultRelInfo *
+15 16	ResultRelInfo.ri_matchedMergeAction	MergeActionState *
+15 16	ResultRelInfo.ri_notMatchedMergeAction	MergeActionState *
+15 16 17 18 19	ResultRelInfo.ri_onConflictArbiterIndexes	Oid
+15 16 17 18 19	ResultRelInfo.ri_returningList	TargetEntry *
+18 19	ReturningClause.exprs	ResTarget *
+18 19	ReturningClause.options	ReturningOption *
+15 16 17 18 19	RewriteRule.actions	Query *
+15 16 17 18 19	RollupData.groupClause	SortGroupClause *
+15 16 17 18 19	RollupData.gsets	List *
+15 16 17 18 19	RollupData.gsets_data	GroupingSetData *
+15 16 17 18 19	RowCompareExpr.inputcollids	Oid
+15 16 17 18 19	RowCompareExpr.largs	Node *
+15 16 17 18 19	RowCompareExpr.opfamilies	Oid
+15 16 17 18 19	RowCompareExpr.opnos	Oid
+15 16 17 18 19	RowCompareExpr.rargs	Node *
+15 16 17 18 19	RowExpr.args	Node *
+15 16 17 18 19	RowExpr.colnames	String *
+15 16 17 18 19	RowSecurityDesc.policies	RowSecurityPolicy *
+15 16 17 18 19	RuleStmt.actions	Node *
+15 16 17 18 19	SPI_plan_get_plan_sources()	CachedPlanSource *
+17 18 19	SS_compute_initplan_cost(init_plans)	SubPlan *
+15 16 17 18 19	SampleScanState.args	ExprState *
+15 16 17 18 19	ScalarArrayOpExpr.args	Node *
+17 18 19	SearchPathMatcher.schemas	Oid
+15 16 17 18 19	SelectStmt.distinctClause	Node *
+15 16 17 18 19	SelectStmt.fromClause	Node *
+15 16 17 18 19	SelectStmt.lockingClause	LockingClause *
+15 16 17 18 19	SelectStmt.sortClause	SortBy *
+15 16 17 18 19	SelectStmt.targetList	ResTarget *
+15 16 17 18 19	SelectStmt.valuesLists	List *
+15 16 17 18 19	SelectStmt.windowClause	WindowDef *
+15 16 17 18 19	SendRowDescriptionMessage(targetlist)	TargetEntry *
+15 16 17 18 19	SetExprState.args	ExprState *
+15 16 17	SetOpPath.distinctList	SortGroupClause *
+18 19	SetOpPath.groupList	SortGroupClause *
+15 16 17 18 19	SetOperationStmt.colCollations	Oid
+15 16 17 18 19	SetOperationStmt.colTypes	Oid
+15 16 17 18 19	SetOperationStmt.colTypmods	int
+15 16 17 18 19	SetOperationStmt.groupClauses	SortGroupClause *
+15 16 17 18 19	SetPGVariable(args)	Node *
+15 16 17 18 19	SortBy.useOp	String *
+15 16 17 18 19	SpecialJoinInfo.semi_operators	Oid
+15 16 17 18 19	SpecialJoinInfo.semi_rhs_exprs	Node *
+15 16 17 18 19	StartReplicationCmd.options	DefElem *
+15 16 17 18 19	StatisticExtInfo.exprs	Node *
+15 16 17 18 19	SubLink.operName	String *
+15 16 17 18 19	SubPlan.args	Node *
+15 16 17 18 19	SubPlan.parParam	int
+15 16 17 18 19	SubPlan.paramIds	int
+15 16 17 18 19	SubPlan.setParam	int
+15 16 17	SubPlanState.args	ExprState *
+15 16 17 18 19	SubscriptingRef.reflowerindexpr	Node *
+15 16 17 18 19	SubscriptingRef.refupperindexpr	Node *
+15 16 17 18 19	Subscription.publications	String *
+18 19	SupportRequestModifyInPlace.args	Param *
+15 16 17 18 19	SupportRequestSelectivity.args	Node *
+15 16 17 18 19	SystemFuncName()	String *
+16 17 18 19	TS_execute_locations()	ExecPhraseData *
+15 16 17 18 19	TableFunc.colcollations	Oid
+15 16 17 18 19	TableFunc.coldefexprs	Node *
+15 16 17 18 19	TableFunc.colexprs	Node *
+15 16 17 18 19	TableFunc.colnames	String *
+15 16 17 18 19	TableFunc.coltypes	Oid
+15 16 17 18 19	TableFunc.coltypmods	int
+17 18 19	TableFunc.colvalexprs	Node *
+15 16 17 18 19	TableFunc.ns_names	String *
+15 16 17 18 19	TableFunc.ns_uris	Node *
+17 18 19	TableFunc.passingvalexprs	Node *
+15 16 17 18 19	TableFuncScanState.coldefexprs	ExprState *
+15 16 17 18 19	TableFuncScanState.colexprs	ExprState *
+17 18 19	TableFuncScanState.colvalexprs	ExprState *
+15 16 17 18 19	TableFuncScanState.ns_names	String *
+15 16 17 18 19	TableFuncScanState.ns_uris	ExprState *
+17 18 19	TableFuncScanState.passingvalexprs	ExprState *
+15 16 17 18 19	TableSampleClause.args	Node *
+15 16 17 18 19	TidPath.tidquals	Node *
+15 16 17 18 19	TidRangePath.tidrangequals	Node *
+15 16 17 18 19	TidRangeScan.tidrangequals	OpExpr *
+15 16 17 18 19	TidRangeScanState.trss_tidexprs	TidOpExpr *
+15 16 17 18 19	TidScan.tidquals	Expr *
+15 16 17 18 19	TidScanState.tss_tidexprs	TidExpr *
+15 16 17 18 19	TokenizedAuthLine.fields	List *
+15 16 17 18 19	TransactionStmt.options	DefElem *
+15 16 17 18 19	TruncateStmt.relations	RangeVar *
+15 16 17 18 19	TsmRoutine.parameterTypes	Oid
+15 16 17 18 19	TypeGetTupleDesc(colaliases)	String *
+15 16 17 18 19	TypeName.names	String *
+15 16 17 18 19	TypeName.typmods	Node *
+15 16 17 18 19	TypeNameListToString(typenames)	TypeName *
+15 16 17 18	UniquePath.in_operators	Oid
+15 16 17 18	UniquePath.uniq_exprs	Expr *
+15 16 17 18 19	UpdateStmt.fromClause	Node *
+15 16 17	UpdateStmt.returningList	ResTarget *
+15 16 17 18 19	UpdateStmt.targetList	ResTarget *
+15 16 17 18 19	UserMapping.options	DefElem *
+15 16 17 18 19	VacuumRelation.va_cols	String *
+15 16 17 18 19	VacuumStmt.options	DefElem *
+15 16 17 18 19	VacuumStmt.rels	VacuumRelation *
+15 16 17 18 19	ValuesScan.values_lists	List *
+15 16 17 18 19	VariableSetStmt.args	Node *
+15 16 17 18 19	ViewStmt.aliases	String *
+15 16 17 18 19	ViewStmt.options	DefElem *
+15 16 17 18 19	WaitForLockersMultiple(locktags)	LOCKTAG *
+19	WaitStmt.options	DefElem *
+17 18 19	WalSummariesAreComplete(wslist)	WalSummaryFile *
+15 16 17 18 19	WindowAgg.runCondition	Expr *
+15 16 17 18 19	WindowAgg.runConditionOrig	Node *
+15 16 17 18 19	WindowAggPath.qual	Node *
+17 18 19	WindowAggPath.runCondition	Expr *
+15 16 17 18 19	WindowAggState.funcs	WindowFuncExprState *
+15 16 17 18 19	WindowClause.orderClause	SortGroupClause *
+15 16 17 18 19	WindowClause.partitionClause	SortGroupClause *
+15 16	WindowClause.runCondition	Expr *
+15 16 17 18 19	WindowDef.orderClause	SortBy *
+15 16 17 18 19	WindowFunc.args	Node *
+17 18 19	WindowFunc.runCondition	WindowFuncRunCondition *
+15 16 17 18 19	WindowFuncExprState.args	ExprState *
+15 16 17 18 19	WithClause.ctes	CommonTableExpr *
+15 16 17 18 19	XmlExpr.arg_names	String *
+15 16 17 18 19	XmlExpr.args	Node *
+15 16 17 18 19	XmlExpr.named_args	Node *
+15 16 17 18 19	_SPI_plan.plancache_list	CachedPlanSource *
+15 16 17 18 19	addRangeTableEntryForFunction(coldeflists)	List *
+15 16 17 18 19	addRangeTableEntryForFunction(funcexprs)	Node *
+15 16 17 18 19	addRangeTableEntryForFunction(funcnames)	char *
+18 19	addRangeTableEntryForGroup(groupClauses)	TargetEntry *
+15 16 17 18 19	addRangeTableEntryForJoin(aliasvars)	Node *
+15 16 17 18 19	addRangeTableEntryForJoin(colnames)	String *
+15 16 17 18 19	addRangeTableEntryForJoin(leftcols)	int
+15 16 17 18 19	addRangeTableEntryForJoin(rightcols)	int
+15 16 17 18 19	addRangeTableEntryForValues(colcollations)	Oid
+15 16 17 18 19	addRangeTableEntryForValues(coltypes)	Oid
+15 16 17 18 19	addRangeTableEntryForValues(coltypmods)	int
+15 16 17 18 19	addRangeTableEntryForValues(exprs)	List *
+15 16 17 18 19	addTargetToSortList()	SortGroupClause *
+15 16 17 18 19	addTargetToSortList(sortlist)	SortGroupClause *
+15 16 17 18 19	addTargetToSortList(targetlist)	TargetEntry *
+19	add_child_rel_pathkey_equivalences(pathkeys)	PathKey *
+15 16 17 18 19	add_new_columns_to_pathtarget(exprs)	Expr *
+15 16 17 18 19	add_partial_path_precheck(pathkeys)	PathKey *
+15 16 17 18 19	add_path_precheck(pathkeys)	PathKey *
+15 16 17 18 19	add_paths_to_append_rel(live_childrels)	RelOptInfo *
+15 16 17 18 19	add_paths_to_joinrel(restrictlist)	RestrictInfo *
+15 16 17 18 19	add_predicate_to_index_quals()	Node *
+15 16 17 18 19	add_predicate_to_index_quals(indexQuals)	RestrictInfo *
+17 18 19	add_setop_child_rel_equivalences(child_tlist)	TargetEntry *
+17 18 19	add_setop_child_rel_equivalences(setop_pathkeys)	PathKey *
+15 16 17 18 19	add_to_flat_tlist()	TargetEntry *
+15 16 17 18 19	add_to_flat_tlist(exprs)	Expr *
+15 16 17 18 19	add_to_flat_tlist(tlist)	TargetEntry *
+18	add_vars_to_attr_needed(vars)	Node *
+15 16 17 18 19	add_vars_to_targetlist(vars)	Node *
+15 16 17 18 19	adjust_inherited_attnums()	int
+15 16 17 18 19	adjust_inherited_attnums(attnums)	int
+15 16 17 18 19	adjust_inherited_attnums_multilevel()	int
+15 16 17 18 19	adjust_inherited_attnums_multilevel(attnums)	int
+15 16 17 18 19	analyzeCTETargetList(tlist)	TargetEntry *
+15 16 17 18 19	analyze_rel(va_cols)	String *
+16 17 18 19	append_pathkeys()	PathKey *
+16 17 18 19	append_pathkeys(source)	PathKey *
+16 17 18 19	append_pathkeys(target)	PathKey *
+15 16 17 18 19	apply_pathtarget_labeling_to_tlist(tlist)	TargetEntry *
+15 16 17 18 19	apply_tlist_labeling(dest_tlist)	TargetEntry *
+15 16 17 18 19	apply_tlist_labeling(src_tlist)	TargetEntry *
+15 16 17 18 19	assignSortGroupRef(tlist)	TargetEntry *
+15 16 17 18 19	assign_list_collations(exprs)	Node *
+15	base_yy_extra_type.parsetree	Node *
+15 16 17 18 19	bbsink_state.tablespaces	tablespaceinfo *
+15 16 17 18 19	bms_overlap_list(b)	int
+15 16 17 18 19	btadjustmembers(operators)	OpFamilyMember *
+15 16 17 18 19	build_base_rel_tlists(final_tlist)	TargetEntry *
+15 16 17 18 19	build_child_join_rel(restrictlist)	RestrictInfo *
+15 16 17 18 19	build_expression_pathkey()	PathKey *
+15 16 17 18 19	build_index_pathkeys()	PathKey *
+15 16 17 18 19	build_join_pathkeys()	PathKey *
+15 16 17 18 19	build_join_pathkeys(outer_pathkeys)	PathKey *
+16 17 18 19	build_join_rel(pushed_down_joins)	SpecialJoinInfo *
+15 16 17 18 19	build_partition_pathkeys()	PathKey *
+15 16 17 18 19	build_physical_tlist()	TargetEntry *
+15 16 17 18 19	change_plan_targetlist(tlist)	TargetEntry *
+15 16 17 18 19	checkInsertTargets()	ResTarget *
+15 16 17 18 19	checkInsertTargets(cols)	ResTarget *
+15 16 17 18 19	checkNameSpaceConflicts(namespace1)	ParseNamespaceItem *
+15 16 17 18 19	checkNameSpaceConflicts(namespace2)	ParseNamespaceItem *
+15 16 17 18 19	check_functional_grouping(grouping_columns)	Node *
+15 16 17 18 19	check_role(tokens)	AuthToken *
+15 16 17 18 19	check_sql_fn_retval(queryTreeLists)	List *
+15 16	check_sql_fn_retval_ext(queryTreeLists)	List *
+15 16 17 18 19	check_sql_fn_statements(queryTreeLists)	List *
+15 16 17 18 19	choose_best_statistics(stats)	StatisticExtInfo *
+15 16 17 18 19	clauselist_selectivity(clauses)	RestrictInfo *
+15 16 17 18 19	clauselist_selectivity_ext(clauses)	Node *
+19	collectDependenciesOfExpr(rtable)	RangeTblEntry *
+15 16 17 18 19	compare_pathkeys(keys1)	PathKey *
+15 16 17 18 19	compare_pathkeys(keys2)	PathKey *
+15 16 17 18 19	compatible_oper(op)	String *
+15 16 17 18 19	compatible_oper_opid(op)	String *
+15 16 17 18 19	compute_semi_anti_join_factors(restrictlist)	RestrictInfo *
+15 16 17 18 19	contain_exec_param(param_ids)	int
+15 16 17 18 19	convert_subquery_pathkeys()	PathKey *
+15 16 17 18 19	convert_subquery_pathkeys(subquery_pathkeys)	PathKey *
+15 16 17 18 19	convert_subquery_pathkeys(subquery_tlist)	TargetEntry *
+15 16 17 18 19	cost_agg(quals)	Node *
+15 16 17 18 19	cost_group(quals)	Node *
+15 16 17 18 19	cost_incremental_sort(pathkeys)	PathKey *
+15 16 17 18 19	cost_merge_append(pathkeys)	PathKey *
+15 16 17 18 19	cost_qual_eval(quals)	Node *
+15 16 17 18 19	cost_sort(pathkeys)	PathKey *
+15 16 17 18 19	cost_tidrangescan(tidrangequals)	Node *
+15 16 17 18 19	cost_tidscan(tidquals)	RestrictInfo *
+15 16 17 18 19	cost_windowagg(windowFuncs)	WindowFunc *
+15 16 17 18 19	count_nonjunk_tlist_entries(tlist)	TargetEntry *
+15 16 17 18 19	create_agg_path(groupClause)	SortGroupClause *
+15 16 17 18 19	create_agg_path(qual)	Node *
+15 16 17 18	create_append_path(partial_subpaths)	Path *
+15 16 17 18 19	create_append_path(pathkeys)	PathKey *
+15 16 17 18	create_append_path(subpaths)	Path *
+15 16 17 18 19	create_bitmap_and_path(bitmapquals)	Path *
+15 16 17 18 19	create_bitmap_or_path(bitmapquals)	Path *
+17 18 19	create_ctescan_path(pathkeys)	PathKey *
+15 16 17 18 19	create_foreign_join_path(fdw_private)	Node *
+17 18 19	create_foreign_join_path(fdw_restrictinfo)	RestrictInfo *
+15 16 17 18 19	create_foreign_join_path(pathkeys)	PathKey *
+15 16 17 18 19	create_foreign_upper_path(fdw_private)	Node *
+17 18 19	create_foreign_upper_path(fdw_restrictinfo)	RestrictInfo *
+15 16 17 18 19	create_foreign_upper_path(pathkeys)	PathKey *
+15 16 17 18 19	create_foreignscan_path(fdw_private)	Node *
+17 18 19	create_foreignscan_path(fdw_restrictinfo)	RestrictInfo *
+15 16 17 18 19	create_foreignscan_path(pathkeys)	PathKey *
+15 16 17 18 19	create_functionscan_path(pathkeys)	PathKey *
+15 16 17 18 19	create_gather_merge_path(pathkeys)	PathKey *
+15 16 17 18 19	create_group_path(groupClause)	SortGroupClause *
+15 16 17 18 19	create_group_path(qual)	Node *
+15 16 17 18 19	create_group_result_path(havingqual)	Node *
+15 16 17 18 19	create_groupingsets_path(having_qual)	Node *
+15 16 17 18 19	create_groupingsets_path(rollups)	RollupData *
+15 16 17 18 19	create_hashjoin_path(hashclauses)	RestrictInfo *
+15 16 17 18 19	create_hashjoin_path(restrict_clauses)	RestrictInfo *
+15 16 17 18 19	create_incremental_sort_path(pathkeys)	PathKey *
+15 16 17 18 19	create_index_path(indexclauses)	IndexClause *
+15 16 17 18 19	create_index_path(indexorderbycols)	int
+15 16 17 18 19	create_index_path(indexorderbys)	Node *
+15 16 17 18 19	create_index_path(pathkeys)	PathKey *
+15 16 17 18 19	create_lockrows_path(rowMarks)	PlanRowMark *
+15 16 17 18 19	create_memoize_path(hash_operators)	Oid
+15 16 17 18 19	create_memoize_path(param_exprs)	Node *
+19	create_merge_append_path(child_append_relid_sets)	Bitmapset *
+15 16 17 18 19	create_merge_append_path(pathkeys)	PathKey *
+15 16 17 18 19	create_merge_append_path(subpaths)	Path *
+15 16 17 18 19	create_mergejoin_path(innersortkeys)	PathKey *
+15 16 17 18 19	create_mergejoin_path(mergeclauses)	RestrictInfo *
+15 16 17 18 19	create_mergejoin_path(outersortkeys)	PathKey *
+15 16 17 18 19	create_mergejoin_path(pathkeys)	PathKey *
+15 16 17 18 19	create_mergejoin_path(restrict_clauses)	RestrictInfo *
+15 16 17 18 19	create_minmaxagg_path(mmaggregates)	MinMaxAggInfo *
+15 16 17 18 19	create_minmaxagg_path(quals)	Node *
+15 16 17 18 19	create_modifytable_path(mergeActionLists)	List *
+17 18 19	create_modifytable_path(mergeJoinConditions)	Node *
+15 16 17 18 19	create_modifytable_path(resultRelations)	int
+15 16 17 18 19	create_modifytable_path(returningLists)	List *
+15 16 17 18 19	create_modifytable_path(rowMarks)	PlanRowMark *
+15 16 17 18 19	create_modifytable_path(updateColnosLists)	List *
+15 16 17 18 19	create_modifytable_path(withCheckOptionLists)	List *
+15 16 17 18 19	create_nestloop_path(pathkeys)	PathKey *
+15 16 17 18 19	create_nestloop_path(restrict_clauses)	RestrictInfo *
+15 16 17 18 19	create_recursiveunion_path(distinctList)	SortGroupClause *
+15 16 17	create_setop_path(distinctList)	SortGroupClause *
+18 19	create_setop_path(groupList)	SortGroupClause *
+15 16 17 18 19	create_sort_path(pathkeys)	PathKey *
+15 16 17 18 19	create_subqueryscan_path(pathkeys)	PathKey *
+15 16 17 18 19	create_tidrangescan_path(tidrangequals)	Node *
+15 16 17 18 19	create_tidscan_path(tidquals)	RestrictInfo *
+15 16 17 18 19	create_windowagg_path(qual)	Node *
+17 18 19	create_windowagg_path(runCondition)	Expr *
+15 16 17 18 19	create_windowagg_path(windowFuncs)	WindowFunc *
+15 16 17 18 19	deconstruct_jointree()	Node *
+15 16 17 18 19	defGetQualifiedName()	Node *
+15 16 17 18 19	deparse_context_for()	deparse_namespace *
+15 16 17 18 19	deparse_context_for_plan_tree()	deparse_namespace *
+15 16 17 18 19	deparse_context_for_plan_tree(rtable_names)	char *
+15 16 17 18 19	deparse_expression(dpcontext)	deparse_namespace *
+15 16 17 18 19	dependencies_clauselist_selectivity(clauses)	Node *
+15 16 17 18 19	deserialize_deflist()	Node *
+17 18 19	error_view_not_updatable(mergeActionList)	MergeAction *
+18 19	estimate_multivariate_bucketsize()	RestrictInfo *
+18 19	estimate_multivariate_bucketsize(hashclauses)	RestrictInfo *
+15 16 17 18 19	estimate_num_groups(groupExprs)	Node *
+15 16 17 18 19	examine_opclause_args(args)	Node *
+15 16 17 18 19	expandNSItemAttrs()	TargetEntry *
+15 16 17 18 19	expandNSItemVars()	Node *
+15 16 17 18 19	expandTableLikeClause()	Node *
+15 16 17 18 19	expand_function_arguments()	Node *
+15 16 17 18 19	expand_function_arguments(args)	Node *
+15 16 17 18 19	expand_grouping_sets()	Node *
+15 16 17 18 19	expand_grouping_sets(groupingSets)	Node *
+15 16 17 18 19	extract_actual_clauses()	Node *
+15 16 17 18 19	extract_actual_clauses(restrictinfo_list)	RestrictInfo *
+15 16 17 18 19	extract_actual_join_clauses(restrictinfo_list)	RestrictInfo *
+15 16 17 18 19	extract_grouping_collations(groupClause)	SortGroupClause *
+15 16 17 18 19	extract_grouping_collations(tlist)	TargetEntry *
+15 16 17 18 19	extract_grouping_cols(groupClause)	SortGroupClause *
+15 16 17 18 19	extract_grouping_cols(tlist)	TargetEntry *
+15 16 17 18 19	extract_grouping_ops(groupClause)	SortGroupClause *
+15 16 17 18 19	extract_update_targetlist_colnos()	int
+15 16 17 18 19	extract_update_targetlist_colnos(tlist)	TargetEntry *
+15 16 17 18 19	fetch_search_path()	Oid
+15 16 17 18 19	find_all_inheritors()	Oid
+15 16 17 18 19	find_computable_ec_member(exprs)	Node *
+15 16 17 18 19	find_forced_null_vars()	Node *
+15 16 17 18 19	find_inheritance_children()	Oid
+15 16 17 18 19	find_inheritance_children_extended()	Oid
+15 16 17 18 19	find_mergeclauses_for_outer_pathkeys()	RestrictInfo *
+15 16 17 18 19	find_mergeclauses_for_outer_pathkeys(pathkeys)	PathKey *
+15 16 17 18 19	find_mergeclauses_for_outer_pathkeys(restrictinfos)	RestrictInfo *
+15 16 17 18 19	find_nonnullable_vars()	Node *
+15 16 17 18 19	func_get_detail(fargnames)	char *
+15 16 17 18 19	func_get_detail(fargs)	Node *
+15 16 17 18 19	func_get_detail(funcname)	String *
+15 16 17 18 19	func_signature_string(argnames)	char *
+15 16 17 18 19	func_signature_string(funcname)	String *
+15 16 17 18 19	funcname_signature_string(argnames)	char *
+15 16 17 18 19	function_selectivity(args)	Node *
+15 16 17 18 19	generate_implied_equalities_for_column()	RestrictInfo *
+15 16 17 18 19	generate_join_implied_equalities()	RestrictInfo *
+15 16 17 18 19	generate_join_implied_equalities_for_ecs()	RestrictInfo *
+15 16 17 18 19	generate_join_implied_equalities_for_ecs(eclasses)	EquivalenceClass *
+15 16 17 18 19	generic_restriction_selectivity(args)	Node *
+15 16 17 18 19	geqo(initial_rels)	RelOptInfo *
+15 16 17 18 19	getAutoExtensionsOfObject()	Oid
+15 16 17 18 19	getOwnedSequences()	Oid
+16 17 18 19	getRTEPermissionInfo(rteperminfos)	RTEPermissionInfo *
+15 16 17 18 19	get_actual_clauses()	Node *
+15 16 17 18 19	get_actual_clauses(restrictinfo_list)	RestrictInfo *
+15 16 17 18 19	get_cheapest_fractional_path_for_pathkeys(pathkeys)	PathKey *
+15 16 17 18 19	get_cheapest_fractional_path_for_pathkeys(paths)	Path *
+15 16 17 18 19	get_cheapest_parallel_safe_total_inner(paths)	Path *
+15 16 17 18 19	get_cheapest_path_for_pathkeys(pathkeys)	PathKey *
+15 16 17 18 19	get_cheapest_path_for_pathkeys(paths)	Path *
+16 17 18 19	get_collation_oid(collname)	Node *
+15	get_collation_oid(name)	Node *
+16 17 18 19	get_conversion_oid(conname)	Node *
+15	get_conversion_oid(name)	Node *
+15 16 17 18 19	get_eclass_for_sort_expr(opfamilies)	Oid
+15 16 17 18 19	get_index_ref_constraints()	Oid
+15 16 17 18 19	get_join_variables(args)	Node *
+15 16 17 18 19	get_matching_partitions(pruning_steps)	PartitionPruneStep *
+15 16 17 18 19	get_mergejoin_opfamilies()	Oid
+15 16 17 18 19	get_object_address_rv(object)	Node *
+15 16 17	get_op_btree_interpretation()	OpBtreeInterpretation *
+18 19	get_op_index_interpretation()	OpIndexInterpretation *
+15 16 17 18 19	get_opclass_oid(opclassname)	String *
+15 16 17 18 19	get_opfamily_oid(opfamilyname)	String *
+15 16 17 18 19	get_parameterized_baserel_size(param_clauses)	RestrictInfo *
+15 16 17 18 19	get_parameterized_joinrel_size(restrict_clauses)	RestrictInfo *
+15 16 17 18 19	get_partition_ancestors()	Oid
+15 16 17 18 19	get_partition_exprs()	Node *
+15 16 17 18 19	get_plan_rowmark(rowmarks)	PlanRowMark *
+15 16 17 18 19	get_proposed_default_constraint()	Node *
+15 16 17 18 19	get_proposed_default_constraint(new_part_constraints)	Expr *
+15 16 17 18 19	get_qual_from_partbound()	Node *
+15 16 17 18 19	get_quals_from_indexclauses()	RestrictInfo *
+15 16 17 18 19	get_quals_from_indexclauses(indexclauses)	IndexClause *
+15 16 17 18 19	get_range_partbound_string(bound_datums)	PartitionRangeDatum *
+15 16 17 18 19	get_restriction_variable(args)	Node *
+15 16 17 18 19	get_sortgroupclause_expr(targetList)	TargetEntry *
+15 16 17 18 19	get_sortgroupclause_tle(targetList)	Node *
+15 16 17 18 19	get_sortgrouplist_exprs()	Node *
+15 16 17 18 19	get_sortgrouplist_exprs(sgClauses)	SortGroupClause *
+15 16 17 18 19	get_sortgrouplist_exprs(targetList)	TargetEntry *
+15 16 17 18 19	get_sortgroupref_clause(clauses)	SortGroupClause *
+15 16 17 18 19	get_sortgroupref_clause_noerr(clauses)	SortGroupClause *
+15 16 17 18 19	get_sortgroupref_tle(targetList)	Node *
+15 16 17 18 19	get_statistics_object_oid(names)	Node *
+15 16 17 18 19	get_tle_by_resno(tlist)	TargetEntry *
+15 16 17 18 19	get_tlist_exprs()	Node *
+15 16 17 18 19	get_tlist_exprs(tlist)	TargetEntry *
+15 16 17 18 19	get_ts_config_oid(names)	Node *
+15 16 17 18 19	get_ts_dict_oid(names)	Node *
+15 16 17 18 19	get_ts_parser_oid(names)	Node *
+15 16 17 18 19	get_ts_template_oid(names)	Node *
+17 18 19	get_useful_group_keys_orderings()	GroupByOrdering *
+18 19	get_window_frame_options_for_explain(dpcontext)	deparse_namespace *
+15 16 17 18 19	ginadjustmembers(functions)	OpFamilyMember *
+15 16 17 18 19	ginadjustmembers(operators)	OpFamilyMember *
+15 16 17 18 19	gistadjustmembers(functions)	OpFamilyMember *
+15 16 17 18 19	gistadjustmembers(operators)	OpFamilyMember *
+15 16 17 18 19	grouping_is_hashable(groupClause)	SortGroupClause *
+15 16 17 18 19	grouping_is_sortable(groupClause)	SortGroupClause *
+15 16	has_pseudoconstant_clauses(restrictinfo_list)	RestrictInfo *
+15 16 17 18 19	has_stats_of_kind(stats)	StatisticExtInfo *
+15 16 17 18 19	hashadjustmembers(operators)	OpFamilyMember *
+15 16 17 18 19	heap_create_with_catalog(cooked_constraints)	CookedConstraint *
+15 16 17 18 19	heap_truncate(relids)	Oid
+15 16 17 18 19	heap_truncate_check_FKs(relations)	RelationData *
+15 16 17 18 19	heap_truncate_find_FKs()	Oid
+15 16 17 18 19	heap_truncate_find_FKs(relationIds)	Oid
+15 16 17 18 19	identify_current_nestloop_params()	NestLoopParam *
+15 16 17 18 19	identify_opfamily_groups()	OpFamilyOpFuncGroup *
+15 16 17 18 19	index_create(indexColNames)	char *
+15 16 17 18 19	index_other_operands_eval_cost(indexquals)	Node *
+15 16 17 18 19	infer_arbiter_indexes()	Oid
+15 16 17 18 19	initial_cost_hashjoin(hashclauses)	RestrictInfo *
+15 16 17 18 19	initial_cost_mergejoin(innersortkeys)	PathKey *
+15 16 17 18 19	initial_cost_mergejoin(mergeclauses)	RestrictInfo *
+15 16 17 18 19	initial_cost_mergejoin(outersortkeys)	PathKey *
+15 16 17 18 19	innerrel_is_unique(restrictlist)	RestrictInfo *
+18	innerrel_is_unique_ext(restrictlist)	RestrictInfo *
+15 16 17 18 19	interpret_function_parameter_list(parameters)	Node *
+15 16 17 18 19	is_redundant_derived_clause(clauselist)	RestrictInfo *
+15 16 17 18 19	is_redundant_with_indexclauses(indexclauses)	IndexClause *
+15 16 17 18 19	join_selectivity(args)	Node *
+17 18 19	jspIsMutable(varexprs)	Node *
+17 18 19	jspIsMutable(varnames)	String *
+15 16 17 18 19	left_oper(op)	String *
+15 16 17 18 19	local_relopts.options	local_relopt *
+15 16 17 18 19	logicalrep_read_truncate()	Oid
+15 16 17 18 19	logicalrep_workers_find()	LogicalRepWorker *
+15 16 17 18 19	makeA_Expr(name)	String *
+15 16 17 18 19	makeAlias(colnames)	String *
+15 16 17 18 19	makeBoolExpr(args)	Node *
+15 16 17 18 19	makeFromExpr(fromlist)	Node *
+15 16 17 18 19	makeFuncCall(args)	Node *
+15 16 17 18 19	makeFuncCall(name)	String *
+15 16 17 18 19	makeFuncExpr(args)	Node *
+15 16 17 18 19	makeGroupingSet(content)	Node *
+15 16 17 18 19	makeIndexInfo(expressions)	Node *
+15 16 17 18 19	makeIndexInfo(predicates)	Node *
+15 16 17 18 19	makeRangeVarFromNameList(names)	String *
+15 16 17 18 19	makeTypeNameFromNameList(names)	String *
+15 16 17 18 19	makeVacuumRelation(va_cols)	String *
+18 19	make_SAOP_expr(exprs)	Node *
+15 16 17 18 19	make_agg(chain)	Node *
+15 16 17 18 19	make_agg(groupingSets)	List *
+15 16 17 18 19	make_agg(qual)	Node *
+15 16 17 18 19	make_agg(tlist)	TargetEntry *
+15 16 17 18 19	make_andclause(andclauses)	Node *
+15 16 17 18 19	make_ands_explicit(andclauses)	Node *
+15 16 17 18 19	make_ands_implicit()	Node *
+15 16 17 18 19	make_fn_arguments(fargs)	Node *
+15 16 17 18 19	make_foreignscan(fdw_exprs)	Node *
+15 16 17 18 19	make_foreignscan(fdw_private)	Node *
+15 16 17 18 19	make_foreignscan(fdw_recheck_quals)	Expr *
+15 16 17 18 19	make_foreignscan(fdw_scan_tlist)	TargetEntry *
+15 16 17 18 19	make_foreignscan(qpqual)	Node *
+15 16 17 18 19	make_foreignscan(qptlist)	TargetEntry *
+15 16 17 18 19	make_inner_pathkeys_for_merge()	PathKey *
+15 16 17 18 19	make_inner_pathkeys_for_merge(mergeclauses)	RestrictInfo *
+15 16 17 18 19	make_inner_pathkeys_for_merge(outer_pathkeys)	PathKey *
+15 16 17 18 19	make_one_rel(joinlist)	Node *
+15 16 17 18 19	make_op(opname)	String *
+15 16 17 18 19	make_orclause(orclauses)	Node *
+15 16 17 18 19	make_partition_pruneinfo(prunequal)	Node *
+15 16 17 18 19	make_partition_pruneinfo(subpaths)	Path *
+15 16 17 18 19	make_pathkeys_for_sortclauses()	PathKey *
+15 16 17 18 19	make_pathkeys_for_sortclauses(sortclauses)	SortGroupClause *
+15 16 17 18 19	make_pathkeys_for_sortclauses(tlist)	Node *
+16 17 18 19	make_pathkeys_for_sortclauses_extended()	PathKey *
+16 17 18 19	make_pathkeys_for_sortclauses_extended(tlist)	TargetEntry *
+15 16 17 18 19	make_pathtarget_from_tlist(tlist)	TargetEntry *
+15 16 17 18 19	make_scalar_array_op(opname)	String *
+15 16 17 18 19	make_sort_from_sortclauses(sortcls)	SortGroupClause *
+15 16 17 18 19	make_tlist_from_pathtarget()	TargetEntry *
+15 16 17 18 19	map_partition_varattnos()	Expr *
+15 16 17 18 19	map_partition_varattnos(expr)	Expr *
+15 16 17 18 19	markTargetListOrigins(targetlist)	TargetEntry *
+16 17 18 19	mbms_add_member()	Bitmapset *
+16 17 18 19	mbms_add_member(a)	Bitmapset *
+16 17 18 19	mbms_add_members()	Bitmapset *
+16 17 18 19	mbms_add_members(a)	Bitmapset *
+16 17 18 19	mbms_add_members(b)	Bitmapset *
+16 17 18 19	mbms_int_members()	Bitmapset *
+16 17 18 19	mbms_int_members(a)	Bitmapset *
+16 17 18 19	mbms_int_members(b)	Bitmapset *
+16 17 18 19	mbms_is_member(a)	Bitmapset *
+16 17 18 19	mbms_overlap_sets(a)	Bitmapset *
+16 17 18 19	mbms_overlap_sets(b)	Bitmapset *
+15 16 17 18 19	mcv_clauselist_selectivity(clauses)	Node *
+15 16 17 18 19	oid_array_to_list()	Oid
+17 18 19	op_signature_string(op)	Node *
+15 16 17 18 19	oper(opname)	String *
+15 16 17 18 19	pathkeys_contained_in(keys1)	PathKey *
+15 16 17 18 19	pathkeys_contained_in(keys2)	PathKey *
+15 16 17 18 19	pathkeys_count_contained_in(keys1)	PathKey *
+15 16 17 18 19	pathkeys_count_contained_in(keys2)	PathKey *
+15 16 17 18 19	pg_analyze_and_rewrite_fixedparams()	Node *
+15 16 17 18 19	pg_analyze_and_rewrite_varparams()	Node *
+15 16 17 18 19	pg_analyze_and_rewrite_withcb()	Node *
+15 16 17 18 19	pg_parse_query()	RawStmt *
+15 16 17 18 19	pg_plan_queries()	PlannedStmt *
+15 16 17 18 19	pg_plan_queries(querytrees)	Node *
+15 16 17 18 19	pg_rewrite_query()	Query *
+15 16 17 18 19	predicate_implied_by(clause_list)	Node *
+15 16 17 18 19	predicate_implied_by(predicate_list)	Node *
+15 16 17 18 19	predicate_refuted_by(clause_list)	Node *
+15 16 17 18 19	predicate_refuted_by(predicate_list)	Node *
+15 16	print_expr(rtable)	RangeTblEntry *
+15 16 17 18 19	print_pathkeys(pathkeys)	PathKey *
+15 16	print_pathkeys(rtable)	RangeTblEntry *
+15 16 17 18 19	print_rt(rtable)	RangeTblEntry *
+15 16	print_tl(rtable)	RangeTblEntry *
+15 16 17 18 19	print_tl(tlist)	TargetEntry *
+15 16 17 18 19	process_subquery_nestloop_params(subplan_params)	PlannerParamItem *
+15 16 17	pub_collist_contains_invalid_column(ancestors)	Oid
+18 19	pub_collist_validate(columns)	String *
+18 19	pub_contains_invalid_column(ancestors)	Oid
+15 16 17 18 19	pub_rf_contains_invalid_column(ancestors)	Oid
+15 16 17 18 19	pull_var_clause()	Node *
+15 16 17 18 19	pull_vars_of_level()	Node *
+15 16 17 18	query_is_distinct_for(colnos)	int
+19	query_is_distinct_for(distinct_cols)	DistinctColInfo *
+15 16 17 18	query_is_distinct_for(opids)	Oid
+15	range_table_mutator()	RangeTblEntry *
+15	range_table_mutator(rtable)	RangeTblEntry *
+16 17 18 19	range_table_mutator_impl()	Node *
+16 17 18 19	range_table_mutator_impl(rtable)	RangeTblEntry *
+15	range_table_walker(rtable)	RangeTblEntry *
+16 17 18 19	range_table_walker_impl(rtable)	RangeTblEntry *
+15 16 17 18 19	raw_parser()	Node *
+15 16 17 18 19	readTimeLineHistory()	TimeLineHistoryEntry *
+15 16 17 18 19	recordDependencyOnExpr(rtable)	RangeTblEntry *
+18	relation_has_unique_index_ext(exprlist)	Node *
+18	relation_has_unique_index_ext(oprlist)	Oid
+18	relation_has_unique_index_ext(restrictlist)	RestrictInfo *
+15 16 17 18	relation_has_unique_index_for(exprlist)	Node *
+15 16 17 18	relation_has_unique_index_for(oprlist)	Oid
+15 16 17 18 19	relation_has_unique_index_for(restrictlist)	RestrictInfo *
+15 16 17 18 19	relation_is_updatable(outer_reloids)	Oid
+15	remove_useless_joins()	Node *
+15	remove_useless_joins(joinlist)	Node *
+18 19	remove_useless_self_joins(joinlist)	Node *
+15 16 17 18 19	resolveTargetListUnknowns(targetlist)	TargetEntry *
+15 16 17 18 19	restriction_selectivity(args)	Node *
+15 16 17 18 19	roleSpecsToIds()	Oid
+15 16 17 18 19	roleSpecsToIds(memberNames)	RoleSpec *
+15 16 17 18 19	select_common_type(exprs)	Node *
+15 16 17 18 19	select_common_typmod(exprs)	Node *
+15 16 17 18 19	select_outer_pathkeys_for_merge()	PathKey *
+15 16 17 18 19	select_outer_pathkeys_for_merge(mergeclauses)	RestrictInfo *
+15 16 17 18 19	select_rtable_names_for_explain()	char *
+15 16 17 18 19	select_rtable_names_for_explain(rtable)	RangeTblEntry *
+15 16 17 18 19	sequence_options()	DefElem *
+15 16 17 18 19	serialize_deflist(deflist)	DefElem *
+15 16 17 18 19	set_deparse_context_plan()	deparse_namespace *
+15 16 17 18 19	set_deparse_context_plan(ancestors)	Node *
+15 16 17 18 19	set_deparse_context_plan(dpcontext)	deparse_namespace *
+15 16 17 18 19	set_joinrel_size_estimates(restrictlist)	RestrictInfo *
+15 16 17 18 19	shdepDropOwned(roleids)	Oid
+15 16 17 18 19	shdepReassignOwned(roleids)	Oid
+15 16 17 18 19	spgadjustmembers(functions)	OpFamilyMember *
+15 16 17 18 19	spgadjustmembers(operators)	OpFamilyMember *
+15 16 17 18 19	standard_join_search(initial_rels)	RelOptInfo *
+15 16 17 18 19	statext_clauselist_selectivity(clauses)	Node *
+15 16 17 18 19	stringToQualifiedNameList()	String *
+15 16 17 18 19	strlist_to_textarray(list)	char *
+15 16 17 18 19	targetIsInSortList(sortList)	SortGroupClause *
+15 16 17 18 19	textToQualifiedNameList()	String *
+15 16 17 18 19	tliInHistory(expectedTLEs)	TimeLineHistoryEntry *
+15 16 17 18 19	tliOfPointInHistory(history)	TimeLineHistoryEntry *
+15 16 17 18 19	tliSwitchPoint(history)	TimeLineHistoryEntry *
+15 16 17 18 19	tlist_member(targetlist)	TargetEntry *
+15 16 17 18 19	tlist_same_collations(colCollations)	Oid
+15 16 17 18 19	tlist_same_collations(tlist)	TargetEntry *
+15 16 17 18 19	tlist_same_datatypes(colTypes)	Oid
+15 16 17 18 19	tlist_same_datatypes(tlist)	TargetEntry *
+15 16 17 18 19	tlist_same_exprs(tlist1)	TargetEntry *
+15 16 17 18 19	tlist_same_exprs(tlist2)	TargetEntry *
+15 16 17 18 19	transformAggregateCall(aggorder)	SortBy *
+15 16 17 18 19	transformAggregateCall(args)	Node *
+15 16 17 18 19	transformAssignedExpr(indirection)	Node *
+15 16 17 18 19	transformAssignmentIndirection(indirection)	Node *
+15 16 17 18 19	transformContainerSubscripts(indirection)	Node *
+15 16 17 18 19	transformCreateSchemaStmtElements()	Node *
+15 16 17 18 19	transformCreateSchemaStmtElements(schemaElts)	Node *
+15 16 17 18 19	transformCreateStmt()	Node *
+15 16 17 18 19	transformDistinctClause()	SortGroupClause *
+15 16 17 18 19	transformDistinctClause(sortClause)	SortGroupClause *
+15 16 17 18 19	transformDistinctOnClause()	SortGroupClause *
+15 16 17 18 19	transformDistinctOnClause(distinctlist)	Node *
+15 16 17 18 19	transformDistinctOnClause(sortClause)	SortGroupClause *
+15 16 17 18 19	transformExpressionList()	Node *
+15 16 17 18 19	transformExpressionList(exprlist)	Node *
+15 16 17 18 19	transformFromClause(frmList)	Node *
+15 16 17 18 19	transformGenericOptions(options)	DefElem *
+15 16 17 18 19	transformGroupClause()	SortGroupClause *
+15 16 17 18 19	transformGroupClause(sortClause)	SortGroupClause *
+15 16 17 18 19	transformInsertRow()	Expr *
+15 16 17 18 19	transformInsertRow(attrnos)	int
+15 16 17 18 19	transformInsertRow(exprlist)	Expr *
+15 16 17 18 19	transformInsertRow(icolumns)	ResTarget *
+15 16 17 18 19	transformInsertRow(stmtcols)	ResTarget *
+15 16 17 18 19	transformRelOptions(defList)	DefElem *
+17	transformReturningList()	TargetEntry *
+17	transformReturningList(returningList)	ResTarget *
+15 16 17 18 19	transformSortClause()	SortGroupClause *
+15 16 17 18 19	transformSortClause(orderlist)	SortBy *
+15 16 17 18 19	transformTargetList()	TargetEntry *
+15 16 17 18 19	transformTargetList(targetlist)	ResTarget *
+15 16 17 18 19	transformUpdateTargetList()	TargetEntry *
+15 16 17 18 19	transformUpdateTargetList(origTlist)	ResTarget *
+15 16 17 18 19	transformWindowDefinitions()	WindowClause *
+15 16 17 18 19	transformWindowDefinitions(windowdefs)	WindowDef *
+15 16 17 18 19	transformWithClause()	CommonTableExpr *
+15 16 17 18 19	trim_mergeclauses_for_inner_pathkeys()	RestrictInfo *
+15 16 17 18 19	trim_mergeclauses_for_inner_pathkeys(mergeclauses)	RestrictInfo *
+15 16 17 18 19	trim_mergeclauses_for_inner_pathkeys(pathkeys)	PathKey *
+15 16 17 18 19	truncate_useless_pathkeys()	PathKey *
+15 16 17 18 19	truncate_useless_pathkeys(pathkeys)	PathKey *
+15 16 17 18 19	untransformRelOptions()	DefElem *
+15 16 17 18 19	updateTargetListEntry(indirection)	Node *
+15 16 17 18 19	vacuum(relations)	VacuumRelation *
+15 16 17 18 19	verify_common_type(exprs)	Node *
+17 18 19	view_has_instead_trigger(mergeActionList)	MergeAction *

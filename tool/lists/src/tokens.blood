@@ -1,0 +1,69 @@
+/// C as a row of words and marks. Comments and directives are gone, and a string is `""`.
+namespace lists
+
+/// `first`: it stands at the beginning of its line. A `}` there ends a function, whatever the `#if`s in it did to its braces.
+pub struct Token { pub text: str, pub first: bool }
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+pub fn Token.is_name(t: Token) -> bool { is_word(t.text.byte(0)) && t.text.byte(0) > '9' }
+
+pub fn tokens(s: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let (i, start, blank) = (0u64, 0u64, true)
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\n' { i += 1; start = i; blank = true; continue }
+        if b <= ' ' { i += 1; continue }
+        if s.matches_at(i, "/*") { i = (std.text.find_from(s, "*/", i + 2) ?? s.len()) + 2; continue }
+        if s.matches_at(i, "//") { i = std.text.find_from(s, "\n", i) ?? s.len(); continue }
+        if b == '#' && blank {
+            // To the end of the line, past continued lines and comments.
+            while i < s.len() && s.byte(i) != '\n' {
+                if s.matches_at(i, "/*") { i = (std.text.find_from(s, "*/", i + 2) ?? s.len()) + 2 } else { i += if s.byte(i) == '\\' { 2 } else { 1 } }
+            }
+            continue
+        }
+        let first = i == start
+        blank = false
+        if b == '"' || b == '\'' {
+            i += 1
+            while i < s.len() && s.byte(i) != b && s.byte(i) != '\n' { i += if s.byte(i) == '\\' { 2 } else { 1 } }
+            i += 1
+            out.push(Token { text: if b == '"' { "\"\"" } else { "0" }, first })
+            continue
+        }
+        let from = i
+        if is_word(b) { while i < s.len() && is_word(s.byte(i)) { i += 1 } }
+        else { i += if ["->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "|=", "&=", "++", "--"].any({ w => s.matches_at(from, w) }) { 2 } else { 1 } }
+        // What is not ASCII is only in strings and comments.
+        if b < 128 { out.push(Token { text: s[from..i].clone(), first }) }
+    }
+    out
+}
+
+/// Past the bracket that closes the one at `at`, but not past `end`.
+pub fn past(t: [Token], at: u64, end: u64) -> u64 {
+    let (depth, i) = (0u64, at)
+    while i < end {
+        let w = t[i].text
+        if w == "(" || w == "[" || w == "{" { depth += 1 }
+        else if w == ")" || w == "]" || w == "}" { if depth <= 1 { return i + 1 }; depth -= 1 }
+        i += 1
+    }
+    end
+}
+@derive(Copy) pub struct Part { pub from: u64, pub to: u64 }
+/// What stands between the commas in the brackets at `at`.
+pub fn arguments(t: [Token], at: u64, end: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let close = past(t, at, end) - 1
+    let (from, i) = (at + 1, at + 1)
+    while i < close {
+        let w = t[i].text
+        if w == "," { out.push(Part { from, to: i }); from = i + 1; i += 1 }
+        else if w == "(" || w == "[" || w == "{" { i = past(t, i, close) }
+        else { i += 1 }
+    }
+    if from < close { out.push(Part { from, to: close }) }
+    out
+}
