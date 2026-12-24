@@ -31,6 +31,7 @@ infer -> pick -> read -> refute -> import and test -> sample -> repair the analy
 | [`reviewed.jsonl`](reviewed.jsonl) | the answers of readers. One with `"whole": true` replaces what was inferred | this loop |
 | [`read.txt`](read.txt) | a digest of the C code that each answer was read from | `tool/reread --accept` |
 | [`macros.txt`](macros.txt) | macros, with the C type that they get as a function. `quiet`: cannot raise an error. `&`: the macro changes that argument | `tool/macros`, never by hand |
+| [`lists.txt`](lists.txt) | what each `List` holds: a field, a parameter or a result. `aorta show` prints it | `tool/lists`, never by hand |
 | [`instead.txt`](instead.txt) | what to write in Blood for a macro that cannot be a function; `aorta show` prints it | by hand |
 | [`since.txt`](since.txt) | the symbols that each minor added to the server | `tool/linux/since` |
 | [`core.txt`](core.txt) | the few macros and functions that the runtime itself needs | by hand |
@@ -105,6 +106,7 @@ Only if the source trees or `tool/analyze` changed. Name all majors at once, sin
 - `--check` holds every claim against every call in core and contrib. **Core is a large body of correct programs, so a claim that core breaks is wrong**, or costs authors a needless test.
 - It exits with 1 if a file could not be read, and names it. The same trees and compiler give the same bytes. Five majors take a few minutes and 3 GB.
 - **If the headers changed**, make the macros first: `blood build macros.main --release -o macros.out`, then `./macros.out` with one tree for each major and `-o ../rules/macros.txt`. `--left` lists macros that extensions use and that have neither a type nor a line in `instead.txt`.
+- **What lists hold** is a file of its own, and takes seconds: [`tool/lists`](../tool/lists/README.md).
 
 ## 2. Pick what to read
 
@@ -291,7 +293,7 @@ A release candidate makes no promise about its binary interface: an extension th
 Between 145 and 432 declarations change with each major, and many more functions change inside.
 
 1. Add the major to `majors()` in `tool/postgres/src/releases.blood`, and to `versions` in `tool/bindgen/tests/aorta.toml` and `runtime/tests/aorta.toml`. Put the first line of the major, its `.0`, into `since.txt`: `tool/linux/since 20.0 >> rules/since.txt`.
-2. Make `macros.txt` and `contracts.jsonl` anew, with the new tree beside all the others (step 1 above).
+2. Make `macros.txt`, `lists.txt` and `contracts.jsonl` anew, with the new tree beside all the others (step 1 above).
 3. **For a function with the same `c_type`**, run `reread` with the new tree. If the code is the same, add the major to the `majors` of the answer, and accept it for that tree. If it changed, read it again as for a new minor. If it now behaves differently, give the new major an answer of its own.
 4. **For a new function, or a changed `c_type`**, there is no answer. Pick those that core's own extensions call (step 2 above), and go through the whole loop with them.
 5. Read what is `open` for the new major only. A sign that only one major shows is often an accident of who calls what there.

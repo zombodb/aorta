@@ -77,8 +77,30 @@ pub fn claim_for(texts: Contracts, function: str, major: u32) -> Option<rules.Cl
     rules.make_alike(mut all, answers)
     .Some(all[own].claims[0].clone())
 }
-/// The texts of rules/contracts.jsonl and rules/reviewed.jsonl.
-pub struct Contracts { pub inferred: str, pub reviewed: str = "" }
+/// The texts of rules/contracts.jsonl, rules/reviewed.jsonl and rules/lists.txt.
+pub struct Contracts { pub inferred: str, pub reviewed: str = "", pub lists: str = "" }
+
+/// What the lists of `owner` hold in this major, which is a function or a struct: `.rtable`, `()` or `(tlist)`, and the C type.
+priv fn lists_of(text: str, owner: str, major: u32) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for mark in [".", "("] {
+        let key = "\t$owner$mark"
+        let at: u64 = 0
+        loop {
+            let here = std.text.find_from(text, key, at) ?? break
+            let from = here
+            while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+            at = std.text.find_from(text, "\n", here) ?? text.len()
+            let line = text[from..at].clone()
+            let p = [w.clone() for w in line.split("\t")]
+            if p.len() == 3 && " ${p[0]} ".contains(" $major ") { out.push((p[1][owner.len()..p[1].len()].clone(), p[2].clone())) }
+        }
+    }
+    out
+}
+priv const BY_USE: str = "That is how Postgres's own source uses it."
+/// How to read one: a list of numbers has functions of its own.
+priv fn held(typ: str) -> str { match typ { "int" => "`int`: list_nth_int reads them", "Oid" => "`Oid`: list_nth_oid reads them", "xid" => "`TransactionId`: lfirst_xid reads them, from a cell of list_nth_cell", _ => "`$typ`${if typ == "Node *" { ", of any kind" } else { "" }}" } }
 
 /// A parameter: its name, its type, and whether the call takes it over.
 priv struct Param { name: str, typ: str, moved: bool }
@@ -178,7 +200,10 @@ pub fn Names.shown(x: Names, n: Name, contracts: Contracts, major: u32) -> Shown
     let out = Shown { name: n.full.clone(), kind: n.kind.word(), signature: n.sig.clone(), about: "", file: n.file.clone(), line: n.line }
     for l in n.doc.split("\n") { if l.starts_with("OPEN: ") { out.unchecked.push(l[6..l.len()].clone()) } else if !l.is_empty() && !said_below(l.trim()) { about.push(l.trim().clone()) } }
     out.about = std.text.join(about, " ")
-    for m in x.below(n.full) { if x.find("${n.full}.$m") is .Some(k) { if !inner_part(k) { out.members.push(k.sig.clone()) } } }
+    let raw = n.full.starts_with("pgsys.")
+    let lists = if raw && n.kind == .Struct { lists_of(contracts.lists, n.last(), major) } else { [] }
+    for m in x.below(n.full) { if x.find("${n.full}.$m") is .Some(k) { if !inner_part(k) { out.members.push("${k.sig}${match lists.find({ l => l.0 == ".$m" }) { .Some(l) => "   // a List of ${held(l.1)}", .None => "" }}") } } }
+    if raw && n.kind == .Field { for (what, typ) in lists_of(contracts.lists, n.space()[6..n.space().len()].clone(), major) { if what == ".${n.last()}" { out.rules.push("It is a List of ${held(typ)}. $BY_USE") } } }
     if n.is_inner() { out.also = "It is for the code that aorta generates. docs/reference.md has what is for you." }
     if !(n.kind is .Fn | .Method) {
         if n.full.starts_with("pgapi.") && out.members.is_empty() && !x.below("pgsys.${n.last()}").is_empty() { out.also = "It stands for a pointer to pgsys.${n.last()}, which has the fields: aorta show pgsys.${n.last()}" }
@@ -188,6 +213,9 @@ pub fn Names.shown(x: Names, n: Name, contracts: Contracts, major: u32) -> Shown
     if c is .Some(k) { out.c_type = k.c_type.clone(); out.header = k.header.clone() }
     let typed = !n.full.starts_with("pgsys.")
     x.rules_of(n, c, typed, mut out)
+    if n.full.starts_with("pgapi.") || n.full.starts_with("pgsys.") {
+        for (what, typ) in lists_of(contracts.lists, n.last(), major) { out.rules.push(if what == "()" { "The result is a List of ${held(typ)}. $BY_USE" } else { "${what[1..what.len() - 1]} is a List of ${held(typ)}. $BY_USE" }) }
+    }
     x.call_of(n, typed, mut out)
     if n.full.starts_with("pgapi.") { if x.find("pgsys.${n.last()}") is .Some(raw) { out.also = "The same with C's own pointers, and nothing checked: ${raw.full}${raw.sig[(raw.sig.find("(") ?? 0)..(raw.sig.find(" needs {") ?? raw.sig.len())]}" } }
     if !typed && c is .Some(k) {
@@ -357,4 +385,14 @@ test "a function with an owner, and what is not known" {
     let whole = "{\"c_type\":\"Relation (Oid)\",\"documents\":[\"Close it.\"],\"evidence\":[{\"file\":\"a.c\",\"symbol\":\"table_try\"}],\"function\":\"table_try\",\"majors\":[18],\"set\":{\"result\":\"owned\",\"release\":[\"table_close\"]},\"whole\":true}\n"
     let read = x.shown(found[0], Contracts { inferred, reviewed: whole }, 18)
     assert read.rules[read.rules.len() - 1] == "These rules were read from the C code." && read.unchecked.len() == 1
+}
+test "a list says what it holds: a field, a result and a parameter, in this major" {
+    let x = Names {}
+    x.read("types.blood", "namespace pgsys\npub struct Query { pub rtable: std.ffi.MutPtr<List>, pub jointree: u8 }\npub fn names(rtable: std.ffi.MutPtr<List>, n: i32) -> std.ffi.MutPtr<List> needs { std.Unsafe } { x }\n", true)
+    let contracts = Contracts { inferred: "", lists: "# What\n17 18\tQuery.rtable\tRangeTblEntry *\n15\tQuery.rtable\tNode *\n18\tQueryDesc.rtable\tchar *\n17 18\tnames()\tchar *\n17 18\tnames(rtable)\tOid\n18\tnames_of(n)\tint\n" }
+    assert lists_of(contracts.lists, "Query", 18) == [(".rtable", "RangeTblEntry *")] && lists_of(contracts.lists, "Query", 15) == [(".rtable", "Node *")] && lists_of(contracts.lists, "Query", 16).is_empty()
+    assert x.shown(x.named("Query")[0], contracts, 18).members == ["pub rtable: std.ffi.MutPtr<List>   // a List of `RangeTblEntry *`", "pub jointree: u8"]
+    assert x.shown(x.named("Query.rtable")[0], contracts, 15).rules == ["It is a List of `Node *`, of any kind. $BY_USE"]
+    let rules = x.shown(x.named("names")[0], contracts, 18).rules
+    assert rules.contains("The result is a List of `char *`. $BY_USE") && rules.contains("rtable is a List of `Oid`: list_nth_oid reads them. $BY_USE")
 }
