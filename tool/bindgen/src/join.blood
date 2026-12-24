@@ -29,6 +29,8 @@ pub enum Give {
 
 pub struct Operation {
     pub service: u64, pub name: str, pub function: str
+    /// What `pgsys` has for a hook that was the first: it takes the same, but for the previous hook.
+    pub alone: str = ""
     /// What stands above it.
     pub about: str = ""
     pub arguments: Vec<Argument> = []
@@ -305,6 +307,7 @@ pub fn Operation.body(o: Operation, kinds: Map<str, Held>, b: Below, mut direct:
         call = "Direct.${ident(o.function)}(${std.text.join(args, ", ")})"
         if b.fails { call = "{ let r_ = false; aorta.ok($call)?; r_ }" }
     }
+    if o.alone != "" { call = "if ${args[0]}.is_null() { pgsys.${o.alone}(${std.text.join(args[1..args.len()].to_vec(), ", ")})? } else { $call }" }
     let result = b.result != ""
     let answer = ""
     if o.guard != "" { answer = guard_of(kinds, o.guard, o.arguments[o.guarded].name); if o.guard_if { answer = "if r_ { .Some($answer) } else { .None }" } }

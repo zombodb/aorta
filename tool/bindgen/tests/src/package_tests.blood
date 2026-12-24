@@ -23,11 +23,11 @@ test "each hook can be the first one, and hooks.blood has one of each" {
         let text = module("pgsys/src")?
         let ours = std.sys.Fs.read_text("bindgen_tests/src/hooks.blood")?
         let bad: Vec<str> = []
-        for piece in text.split("\n/// The parameters of a hook, and what ran here before")[1..].to_vec() {
+        for piece in text.split("\n/// The parameters of a hook, and the previous hook")[1..].to_vec() {
             let part = piece.clone()
             let name = part[(part.find("pub struct ") ?? 0) + 11..part.len()].split_whitespace()[0].clone()
             if part.lines()[0].contains(", or `") || part.lines()[0].contains(", which may be the function") { continue }
-            let rest = part[part.find("pub fn $name.next(") ?? 0..part.len()].clone()
+            let rest = part[part.find("pub fn $name.prev(") ?? 0..part.len()].clone()
             let next = rest[0..rest.find("\n}\n") ?? rest.len()].clone()
             if !next.contains("if before_.p.is_null() { return ") { bad.push(name.clone()) }
             // Nobody can use emit_log_hook yet.
