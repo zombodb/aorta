@@ -1,0 +1,57 @@
+namespace postgres
+
+test "the processes that crashed are in the log, and those that were killed are not" {
+    let log = "9 LOG:  client backend (PID 41) was terminated by signal 9: Killed\n9 LOG:  server process (PID 42) was terminated by signal 11: Segmentation fault\n42 LOG:  mine\n9 LOG:  parallel worker (PID 43) was terminated by signal 6\n9 LOG:  client backend (PID 44) exited with exit code 2\n"
+    assert crashes_in(log) == [(42, "9 LOG:  server process (PID 42) was terminated by signal 11: Segmentation fault"), (43, "9 LOG:  parallel worker (PID 43) was terminated by signal 6")]
+}
+priv fn crash(pid: u32, library: str, entry: str) -> Crash { Crash { pid, parent: 9, since: std.time.Timestamp { ns: 0 }, program: "/bin/postgres", data: "/d", library: library.clone(), entry: entry.clone() } }
+priv fn report(pid: u32, function: str) -> str { "{\"name\":\"postgres\"}\n{\"pid\": $pid, \"parentPid\": 9, \"faultingThread\": 1, \"other\": {\"a\": [1]}, \"threads\": [{\"frames\": [{\"symbol\": \"idle\"}]}, {\"id\": 5, \"frames\": [{\"imageOffset\": 8, \"symbol\": \"blood$$geo_geo.$function$$0a1b\", \"imageIndex\": 1}, {\"imageOffset\": 9}, {\"symbol\": \"aorta_test_$function\"}, {\"symbol\": \"ExecResult\"}]}], \"usedImages\": [{\"name\": \"postgres\"}, {\"base\": 1, \"name\": \"geo.dylib\"}, {\"size\": 0}]}" }
+priv fn reports() -> Vec<Report> {
+    let out: Vec<Report> = []
+    for text in [report(41, "a"), report(42, "b")] { if report_in(text) is .Some(r) { out.push(r) } }
+    out
+}
+test "a report of macOS is that of one process, and has the stack of the thread that crashed" {
+    assert stack_of(crash(42, "geo", "aorta_test_a"), reports()) == .Some(["geo.b"])
+    for text in ["", "{}\n", report(42, "b")[0..90].clone()] { assert report_in(text).is_none() }       // still being written
+}
+test "for a crash that macOS knows the earlier report counts, if it is of the same test" {
+    let note = "the same crash earlier: macOS wrote no new one)"
+    assert stack_of(crash(50, "geo", "aorta_test_b"), reports()) == .Some(["geo.b", "(from the report on PID 42, $note"]) && stack_of(crash(50, "geo", ""), reports()) == .Some(["geo.a", "(from the report on PID 41, $note"])
+    assert stack_of(crash(50, "geo", "aorta_test_c"), reports()).is_none() && stack_of(crash(50, "ge", ""), reports()).is_none() && stack_of(crash(50, "", ""), reports()).is_none()
+}
+test "the symbols in what the programs of Linux print" {
+    let systemd = "           PID: 42 (postgres)\n                Stack trace of thread 42:\n                #0  0x00007f01 blood$$geo_geo.area$$0a1b (geo.so + 0x6200)\n                #1  0x000055d0 ExecResult (postgres + 0x2e)\n"
+    let gdb = "[New LWP 42]\n#0  0x00007f01 in blood$$geo_geo.area$$0a1b () from /a/geo.so\n#1  0x000055d0 in ExecResult ()\n"
+    let lldb = "* thread #1, name = 'postgres', stop reason = signal SIGSEGV\n  * frame #0: 0x00007f01 geo.so`blood$$geo_geo.area$$0a1b + 40\n    frame #1: 0x000055d0 postgres`ExecResult + 46\n"
+    for text in [systemd, gdb, lldb] { assert symbols_in_trace(text) == ["blood$$geo_geo.area$$0a1b"] }
+}
+test "a symbol is the function that an author wrote" {
+    for (symbol, name) in [("blood$$geo_geo.Shape.area$$0a1b", "geo.Shape.area"), ("blood$$geo_shapes.area$$0a1b", "geo_shapes.area"), ("blood$$pgsys_aorta.c_text$$0a1b", "aorta.c_text")
+        ("blood$$geo_geo.each_0123456789abcdef0123456789abcdef0123456789abcdef012$$0a1b", "geo.each"), ("blood$$geo_geo.each_add$$0a1b", "geo.each_add"), ("blood$$geo_geo.each$$clos0$$0a1b", "geo.each")] { assert function_of(symbol) == .Some(name.clone()) }
+    for symbol in ["blood$$std.ffi.Ptr.read$$0a1b", "blood$$glue_glue.aorta_fn_area$$0a1b", "blood$$0a1b", "blood$$", "aorta_fn_area", ""] { assert function_of(symbol).is_none() }
+}
+test "a stack begins at the crash, and says something also where everything is inlined" {
+    assert shown(["blood$$std.ffi.Ptr.read$$1", "blood$$geo_geo.inner$$2", "blood$$geo_geo.area$$3", "aorta_fn_area", "ExecResult"]) == ["geo.inner", "geo.area"]
+    assert shown(["blood$$geo_geo.down$$1" for _ in 0..50]).len() == 6
+    assert shown(["aorta_fn_area", "ExecResult"]) == ["aorta_fn_area, with all that was compiled into it"] && shown(["ExecResult"]) == ["no function of the extension is on it"]
+}
+/// A machine with lldb, and gdb if the core file is called `core`.
+priv layer Debuggers: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let gdb = cmd.program == "env"
+        if gdb && !cmd.args.contains("/d/core") { return std.sys.Output { status: .Code { code: 127 }, stdout: "", stderr: "" } }
+        std.sys.Output { status: .Code { code: 0 }, stdout: if gdb { "[New LWP 41]\n#0  0x01 in blood$$geo_geo.other$$1 ()\n" } else { "frame #0: 0x01 geo.so`blood$$geo_geo.area$$1 + 4\n" }, stderr: "" }
+    }
+    ..
+}
+test "a core file is that of the process, wherever the system puts it" { provide { std.sys.MemFs, std.sys.Process.Test } { provide { Debuggers } {
+    let c = crash(42, "geo", "")
+    std.sys.Fs.make_dir_all("/d")?; std.sys.Fs.make_dir_all("/cores")?
+    std.sys.write_text("/d/core", "")?
+    assert in_a_core(c, "core").is_none()
+    std.sys.write_text("/cores/core.42", "")?
+    assert in_a_core(c, "core").is_none() && in_a_core(c, "/cores/core.%p") == .Some(["geo.area"])
+    c.since = std.time.Timestamp { ns: 9_000_000_000_000_000_000 }
+    assert in_a_core(c, "/cores/core.%p").is_none()
+} } }

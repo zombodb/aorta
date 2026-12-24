@@ -163,7 +163,7 @@ priv fn check_major(j: Job, i: postgres.Install, m: project.Plan, b: project.Bin
 }
 
 /// Everything but psql's own output goes to standard error, so that `aorta run -c` can be used in a pipe.
-priv fn run_command(words: Vec<str>, r: RunOptions, o: Where) -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { base.Stop, project.Faults, std.sys.IoError } {
+priv fn run_command(words: Vec<str>, r: RunOptions, o: Where) -> u8 needs { std.sys.Host } fails { base.Stop, project.Faults, std.sys.IoError } {
     let j = job(words, o.directory)?
     if j.rest.len() > 1 { fail base.Stop { code: 2, why: "one database at a time: `${j.rest[0]}` or `${j.rest[1]}`?" } }
     if j.installs.len() > 1 && !r.stay { fail base.Stop { code: 2, why: "psql is for one major. For several: aorta run ${std.text.join(words, " ")} --no-psql" } }
@@ -194,7 +194,7 @@ priv fn run_command(words: Vec<str>, r: RunOptions, o: Where) -> u8 needs { std.
                 note("pg$major  Hooks work only in sessions that have loaded ${c.name}, by calling one of its functions. To load it in every session,\n      write in aorta.toml under [run]: conf = { session_preload_libraries = \"${c.library_file()}\" }")
             }
         }
-        if !r.stay { return open_psql(m.install, dev, database, r.psql, r.sql, r.more)? }
+        if !r.stay { return open_psql(m.install, dev, database, r.psql, r.sql, r.more, c.library_file(), o.json)? }
     }
     0
 }

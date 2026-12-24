@@ -13,6 +13,7 @@ priv const FORMAT: u32 = 1
 @derive(std.Json) priv struct FaultEvent { format: u32, event: str, file: str, line: u64, column: u64, code: str, message: str, more: Vec<str>, majors: Vec<u32> }
 @derive(std.Json) priv struct BuildEvent { format: u32, event: str, major: u32, did: str, release: bool, library: str, files: Vec<str>, ms: u64, oldest: str }
 @derive(std.Json) priv struct ExtensionEvent { format: u32, event: str, major: u32, name: str, database: str, did: str, url: str }
+@derive(std.Json) priv struct CrashEvent { format: u32, event: str, major: u32, pid: u32, stack: Vec<str>, log: str }
 @derive(std.Json) priv struct FileEvent { format: u32, event: str, major: u32, did: str, file: str }
 @derive(std.Json) priv struct PartEvent { format: u32, event: str, major: u32, file: str, text: str }
 

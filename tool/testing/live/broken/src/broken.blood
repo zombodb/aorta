@@ -22,9 +22,13 @@ pub fn fails_with_a_trap() { let two: i32 = 2
 @pg.test
 pub fn fails_with_interrupts_held() needs { pgsys.Raw } { pgsys.HOLD_INTERRUPTS() }
 
+fn writes(at: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(at).write(1) }
+/// For `aorta run`.
+@pg.fn
+pub fn crash() needs { std.Unsafe } { writes(8) }
 /// Two, so that they can break each other's sessions.
 @pg.test
-pub fn crashes() needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(8).write(1) }
+pub fn crashes() needs { std.Unsafe } { writes(8) }
 @pg.test
 pub fn crashes_too() needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(16).write(1) }
 @pg.test
