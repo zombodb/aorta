@@ -92,3 +92,16 @@ test "what a part becomes is not changed once more" {
     let more = t.offset(second, 1)
     assert t.given(t.offset(first, -1), [more, ZERO]) == second
 }
+
+test "a range that is asked for with one comparison counts around at its own width" {
+    let t = Terms.new()
+    let a = t.param(0)
+    for width in [8u64, 32] {
+        let (less, hundred) = (t.number(-100, width), t.number(100, width))
+        let moved = t.sum(.Add, a, less, width)
+        let within = t.test(.Ult, moved, hundred, width)
+        let positive = t.test(.Sge, a, hundred, width)
+        // From 100 to 199, and in 8 bits most of these are negative.
+        assert t.implies(within, positive) == (width == 32)
+    }
+}
