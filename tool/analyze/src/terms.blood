@@ -375,9 +375,16 @@ pub fn Terms.implies(t: Terms, x: u64, y: u64) -> bool {
     if t.nodes[x] is .Both(a, b) && (t.implies(a, y) || t.implies(b, y)) { return true }
     let .Test { is, a, b, .. } = t.nodes[x] else { return false }
     let .Test { is: wanted, a: of, b: against, .. } = t.nodes[y] else { return false }
-    if a != of { return false }
     let .Number(n) = t.nodes[b] else { return false }
     let .Number(m) = t.nodes[against] else { return false }
+    // Below a number without a sign is from 0 on, which is how clang asks for both ends of a range at once.
+    if (is == .Ult || is == .Ule) && n >= 0 && (is == .Ule || n > 0) {
+        let last = if is == .Ult { n - 1 } else { n }
+        let (from, more): (u64, i64) = match t.nodes[a] { .Sum { math: .Add, a: x, b: y, .. } => if t.nodes[y] is .Number(k) { (x, k) } else { (a, 0) }, .Offset { of: x, by } => (x, by), _ => (a, 0) }
+        if a == of && (below(wanted, false, last, m) || above(wanted, false, 0, m)) { return true }
+        if from == of && more < 0 && more > -2147483648 && last < 2147483648 && (below(wanted, false, last - more, m) || above(wanted, false, 0 - more, m)) { return true }
+    }
+    if a != of { return false }
     match is {
         .Eq => wanted.holds(n, m),
         .Slt => n != -9223372036854775807 - 1 && below(wanted, false, n - 1, m),

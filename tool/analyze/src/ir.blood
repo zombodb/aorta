@@ -319,6 +319,8 @@ pub struct Module {
     pub constants: Set<str>
     /// Variables that only this file knows: another file can have one of the same name.
     pub own: Set<str>
+    /// The type of each variable that this file defines, by its name with the `@`.
+    pub defined: Map<str, str>
     /// The functions in the file and those that it uses, with their `@`.
     pub functions: Set<str>
     /// The named struct types, and each variable with an initial value that holds a function.
@@ -332,6 +334,7 @@ pub fn Module.parse(move text: str) -> Module {
     let constants: Set<str> = Set.new()
     let own: Set<str> = Set.new()
     let functions: Set<str> = Set.new()
+    let defined: Map<str, str> = Map.new()
     let types: Map<str, str> = Map.new()
     let tables: Vec<str> = []
     let (source, dir) = ("", "")
@@ -353,6 +356,11 @@ pub fn Module.parse(move text: str) -> Module {
             if line.contains(" = internal ") || line.contains(" = private ") { own.insert(line[0..name_end(line, 0)].clone()) }
             let body: view str = line[name_end(line, 0)..line.len()]
             let start = std.text.find_sub_in(body, 0, body.len(), " constant ") ?? (std.text.find_sub_in(body, 0, body.len(), " global ") ?? body.len())
+            if start < body.len() && !body[0..start].contains(" external") {
+                let from = std.text.find_byte_in(body, start + 1, body.len(), ' ') + 1
+                let end = if body.byte(from) == '[' || body.byte(from) == '{' { rules.bracket_end(body, from) } else if body[from..body.len()].starts_with("<{") { (std.text.find_sub_in(body, from, body.len(), "}>") ?? from) + 2 } else { from }
+                if end > from { defined.insert(line[0..name_end(line, 0)].clone(), body[from..end].clone()) }
+            }
             if start < body.len() && body.contains("ptr @") && body.contains("{ ") {
                 let from = std.text.find_byte_in(body, start + 1, body.len(), ' ') + 1
                 tables.push(body[from..body.len()].clone())
@@ -363,7 +371,7 @@ pub fn Module.parse(move text: str) -> Module {
         }
         at = end + 1
     }
-    Module { text, source, dir, metadata, strings, constants, own, functions, types, tables }
+    Module { text, source, dir, metadata, strings, constants, own, defined, functions, types, tables }
 }
 
 priv fn Module.node(m: Module, id: u64) -> view str {

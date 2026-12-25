@@ -16,12 +16,16 @@ pub enum Move {
     Fill { at: u64, from: u64, size: u64, of: Vec<u64>, from_of: Vec<u64> }
     /// `names` are the C names of the arguments, if the file has its own copy of the function.
     Call { to: u64, function: u64, args: Vec<u64>, names: Vec<str>, line: u64, site: u64, of: Vec<Vec<u64>> }
+    /// What comes next touches the element `index` of an array of `count`. `signed`: the index is a number of `width` bits with
+    /// a sign. If the array is a variable of another file, `array` is its name in `Terms.texts`, and `each` the size of an element.
+    Within { index: u64, count: u64, signed: bool, width: u64, array: u64, each: u64, line: u64 }
 }
 
 pub enum Exit {
     Return(u64)
     Go(u64)
-    Fork { on: u64, yes: u64, no: u64 }
+    /// `tests`: if `on` has no name, what is compared in it.
+    Fork { on: u64, yes: u64, no: u64, tests: Vec<u64> }
     Switch { on: u64, width: u64, cases: Vec<(i64, u64)>, other: u64 }
     /// An assertion fails.
     Fail { said: u64, line: u64 }
@@ -143,6 +147,72 @@ priv fn Graph.address(mut g: Graph, m: Module, private: Map<str, u64>, body: Bod
         let size = g.terms.number(size.to_i64(), 64)
         let by = g.terms.sum(.Mul, by, size, 64)
         out = g.terms.index(out, by)
+    }
+    out
+}
+
+/// What the indexes have to stay below that lead to the address `text`, for the arrays whose length the code says. The end of
+/// an array is a good address, so this counts only where memory is touched.
+priv fn Graph.limits(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, text: str, line: u64) -> Vec<Move> {
+    let out: Vec<Move> = []
+    let name = arg_value(text).clone()
+    // How many bytes the address is behind the element.
+    let more: i64 = 0
+    for _ in 0..12 {
+        if !name.starts_with("%") { break }
+        let Some(at) = body.definitions.lookup(name) else { break }
+        let op = op_of(body.instructions[at].text).to_owned()
+        if !op.starts_with("getelementptr ") { break }
+        let args = [a.clone() for a in rules.split_args(plain_gep(op)) if !a.starts_with("!")]
+        if args.len() < 3 { break }
+        let moving = [i for i in 2..args.len() if arg_value(args[i]).starts_with("%")]
+        let base = arg_value(args[1]).clone()
+        if moving.is_empty() {
+            let here = g.value(m, private, body, mut v, name)
+            let from = g.operand(m, private, body, mut v, args[1])
+            if here != from { if g.terms.nodes[here] is .Offset { of, by } && of == from { more += by } else { break } }
+            name = base
+            continue
+        }
+        let c_type = args[0].clone()
+        let last = moving[moving.len() - 1]
+        for i in 2..args.len() {
+            let (count, each, array): (u64, u64, u64) = (0, 0, 0)
+            if i == 2 {
+                each = size_of(m, c_type).size
+                if moving.contains(2) && base.starts_with("@") { array = g.terms.text(if m.own.contains(base) { "${plain_name(base, 0, base.len())} ${m.source}" } else { plain_name(base, 0, base.len()) }) }
+            } else if c_type.starts_with("[") {
+                let of = std.text.find_sub_in(c_type, 0, c_type.len(), " x ") ?? 0
+                count = (try std.num.parse_u64(c_type[1..of])).ok() ?? 0
+                c_type = c_type[of + 3..c_type.len() - 1].clone()
+                each = size_of(m, c_type).size
+                if i == 3 && base.starts_with("@") && arg_value(args[2]) == "0" { array = g.terms.text(if m.own.contains(base) { "${plain_name(base, 0, base.len())} ${m.source}" } else { plain_name(base, 0, base.len()) }) }
+                // The last member of a struct is often declared with one element, and has more.
+                else if count == 1 { count = 0 }
+            } else {
+                let wanted = (try std.num.parse_u64(arg_value(args[i]))).ok() ?? NO_VALUE
+                let parts = parts_of(m, c_type)
+                if wanted >= parts.len() { break }
+                c_type = parts[wanted].clone()
+                continue
+            }
+            if !moving.contains(i) || each == 0 || count == 0 && array == 0 { continue }
+            // Behind the element, or before it, is another one.
+            let size = each.to_i64()
+            let steps = if i == last { if more >= 0 { more / size } else { (more - size + 1) / size } } else { 0 }
+            let index = g.operand(m, private, body, mut v, args[i])
+            if index == UNNAMED { continue }
+            let how = if body.definitions.lookup(arg_value(args[i])) is .Some(d) { op_of(body.instructions[d].text).to_owned() } else { "" }
+            let (signed, width) = (true, 64u64)
+            if how.starts_with("sext ") { width = width_in(how[0..std.text.find_sub_in(how, 0, how.len(), " to ") ?? how.len()]) }
+            if g.terms.nodes[index] is .Wide { of, from } { index = of; width = from; signed = how.starts_with("zext nneg ") }
+            if steps != 0 { index = if width == 64 { g.terms.offset(index, steps) } else { let n = g.terms.number(steps, width); g.terms.sum(.Add, index, n, width) } }
+            out.push(.Within { index, count, signed, width, array, each, line })
+        }
+        // What the first index does to a pointer that is not the array itself, nobody can say.
+        if moving.contains(2) { break }
+        more = 0
+        name = base
     }
     out
 }
@@ -304,6 +374,29 @@ priv fn Graph.numbered(mut g: Graph, m: Module, private: Map<str, u64>, body: Bo
     v.numbers.lookup(name) ?? NO_VALUE
 }
 
+/// All that the condition `name` depends on and that has a name of its own.
+priv fn Graph.compared_in(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let todo: Vec<str> = [name.clone()]
+    let at: u64 = 0
+    while at < todo.len() && at < 60 {
+        let now = todo[at].clone()
+        at += 1
+        let x = g.value(m, private, body, mut v, now)
+        if x != UNNAMED && !out.contains(x) { out.push(x) }
+        let .Some(d) = body.definitions.lookup(now) else { continue }
+        let op = op_of(body.instructions[d].text).to_owned()
+        if op.starts_with("load ") || op.starts_with("phi ") { continue }
+        let i = std.text.find_byte_in(op, 0, op.len(), '%')
+        while i < op.len() {
+            let end = name_end(op, i)
+            if end > i && !todo.contains(op[i..end]) { todo.push(op[i..end].clone()) }
+            i = std.text.find_byte_in(op, if end > i { end } else { i + 1 }, op.len(), '%')
+        }
+    }
+    out
+}
+
 /// Reads a function whose instructions are in `body`.
 fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str, Vec<str>>, body: Body, reports: Vec<str>) -> Steps {
     let v = Values { given: Map.new(), known: Map.new(), numbers: Map.new() }
@@ -342,6 +435,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 let member = if m.accessed_member(text) is .Some((of, offset)) && of != "" { "m $of $offset" } else { "" }
                 let member = g.terms.text(member)
                 let from = if at != UNNAMED || constant { at } else { g.operand(m, private, body, mut v, args[1]) }
+                for l in g.limits(m, private, body, mut v, args[1], m.line_of(text)) { block.moves.push(l.clone()) }
                 block.moves.push(.Load { to, at, width, member, from, bytes: bytes_in(m, args[0]), of: if constant { [] } else { named_in(from_where, args[1]) } })
             } else if op.starts_with("store ") {
                 let args = rules.split_args(op)
@@ -350,6 +444,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 for a in args[1..args.len()] { if a.starts_with("ptr ") { to = a.clone() } }
                 let width = width_in(args[0])
                 let is = if width == 0 { UNNAMED } else { g.operand(m, private, body, mut v, args[0]) }
+                for l in g.limits(m, private, body, mut v, to, m.line_of(text)) { block.moves.push(l.clone()) }
                 block.moves.push(.Store { at: g.operand(m, private, body, mut v, to), is, width, bytes: bytes_in(m, args[0]), of: named_in(from_where, to), puts: named_in(from_where, args[0]) })
             } else if exchanges(op) {
                 let args = rules.split_args(op)
@@ -376,7 +471,8 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 let targets = labels(op)
                 let end = std.text.find_byte_in(op, 0, op.len(), ',')
                 let on = g.operand(m, private, body, mut v, op[3..end])
-                block.exit = .Fork { on: g.terms.truth(on), yes: names.lookup(targets[0]) ?? 0, no: names.lookup(targets[1]) ?? 0 }
+                let tests = if on == UNNAMED { g.compared_in(m, private, body, mut v, arg_value(op[3..end])) } else { [] }
+                block.exit = .Fork { on: g.terms.truth(on), yes: names.lookup(targets[0]) ?? 0, no: names.lookup(targets[1]) ?? 0, tests }
             } else if op.starts_with("br ") {
                 block.exit = .Go(names.lookup(labels(op)[0]) ?? 0)
             } else if op.starts_with("switch ") {

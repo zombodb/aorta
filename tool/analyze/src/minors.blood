@@ -121,7 +121,7 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     with_all(mut k.notes, a.notes)
     with_all(mut k.hold_context, a.hold_context)
     // Each server asserts its own, and the caller does not know which one it meets.
-    for x in a.asserts { if !k.asserts.any({ y => y.that == x.that && y.only_if == x.only_if }) { k.asserts.push(x.clone()) } }
+    for x in a.asserts { if k.asserts.find_index({ y => y.that == x.that && y.only_if == x.only_if }) is .Some(i) { if x.index is .Some(true) { k.asserts[i].index = .Some(true) }; if !(x.maybe is .Some(true)) { k.asserts[i].maybe = .None } } else { k.asserts.push(x.clone()) } }
     if a.asserts_open is .Some(true) { k.asserts_open = .Some(true) }
     for i in 0..k.params.len() {
         if i >= a.params.len() { break }

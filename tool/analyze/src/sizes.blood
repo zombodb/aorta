@@ -211,7 +211,7 @@ priv fn Terms.last(mut t: Terms, on: u64, v: u64, step: i64, own: Set<u64>) -> O
 
 /// What must hold for control to go from block `b` to block `to`.
 priv fn Steps.on_the_way(s: Steps, mut t: Terms, b: u64, to: u64) -> u64 {
-    match s.blocks[b].exit { .Fork { on, yes, no } => if yes == no { TRUE } else if yes == to { on } else { t.not(on) }, _ => TRUE }
+    match s.blocks[b].exit { .Fork { on, yes, no, .. } => if yes == no { TRUE } else if yes == to { on } else { t.not(on) }, _ => TRUE }
 }
 
 /// The loops of a function by where they start. None if control gets into one in two ways.
@@ -494,6 +494,7 @@ priv fn Walk.add(mut w: Walk, mut t: Terms, k: Reached, id: u64, mut out: Vec<Sp
 priv fn Walk.touch(mut w: Walk, mut t: Terms, k: Reached, id: u64, m: Move, mut out: Vec<Span>) {
     let none = t.list([])
     match m {
+        .Within { .. } => {},
         .Load { from, bytes, of, .. } => { let size = if bytes == 0 { UNNAMED } else { t.number(bytes.to_i64(), 64) }; w.add(mut t, k, id, mut out, from, size, false, false, false, of) },
         .Store { at, bytes, of, puts, .. } => {
             let size = if bytes == 0 { UNNAMED } else { t.number(bytes.to_i64(), 64) }

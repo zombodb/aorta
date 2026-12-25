@@ -118,6 +118,10 @@ pub struct AssertClaim {
     pub that: str
     @std.Json(omit_empty: true) pub only_if: Vec<str> = []
     pub by: str
+    /// True if otherwise an index leaves its array. That does harm in every build, whether anything asserts it or not.
+    @std.Json(omit_empty: true) pub index: Option<bool> = .None
+    /// Only of an index: something decides too that has no name in C, so it can be asked for more often than it counts.
+    @std.Json(omit_empty: true) pub maybe: Option<bool> = .None
 }
 
 /// More demands of assertions than this do not stand above a function in `pgapi`.
@@ -132,6 +136,8 @@ pub fn Claim.demands_of_arguments(c: Claim) -> Vec<str> {
         if !c.params.any({ p => speaks_of(a.that, p.name) }) { continue }
         if a.only_if.is_empty() && c.params.any({ p => a.that == "${p.name} != NULL" }) { continue }
         if a.by != c.function && steps_inside(a.that) > 1 { continue }
+        // An index inside an object is the matter of whoever made it.
+        if a.index is .Some(true) && steps_inside(a.that) > 0 { continue }
         let rank: u64 = if a.by == c.function { 0 } else { 20 }
         let when = if a.only_if.is_empty() { "" } else { ", if ${std.text.join(["`$g`" for g in a.only_if], " and ")}" }
         ranked.push((rank + a.only_if.len(), "This must hold: `${a.that}`$when."))

@@ -62,6 +62,14 @@ For a callback, `"not seen"` for a lock means that only the nearest callers were
 | Two addresses that start from different parameters count as different, unless they reach the same member | An alias between them is not seen |
 | A write counts only if it surely happens or the function does it itself | A condition can be demanded although some callee may have made it true |
 
+With `index`, the condition keeps an index inside its array: `forknum < 4`. That counts in every build, for nothing stops it. If the function tests the index itself, nothing is asked. With `maybe`, something without a name in C decides too.
+
+| Limit | Effect |
+|---|---|
+| Only an array whose length the code says counts, and not one with a single element at the end of a struct | An index into `List.elements` has no limit here |
+| Only an index that is given counts, or the one next to it, not one that is worked out from it | `values[n * 2]` asks for nothing |
+| `asserts_open` is only about assertions | An index can be missing although it is not set |
+
 ### How far a call goes behind a pointer
 
 `reads` and `writes` of a parameter say how many bytes from the pointer on are touched: `natts * 8`, or up to a zero. A size that the type of the pointer says already is left out. `measured` is true if that is all, in the function and everything below it. Without `measured`, it may go further, however much is listed. A size is never too small, but it can be too large: a condition that has no name in C is left out, and `maybe` says so.

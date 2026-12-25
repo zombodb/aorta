@@ -14,7 +14,7 @@ priv fn Graph.in_words(g: Graph, id: u64, x: u64, inside: bool) -> Option<str> {
         .Global(name) => { let _ = g.types.globals.lookup(t.texts[name])?; return .Some("&${t.texts[name]}") },
         .Code(name) => { let to = (try std.num.parse_u64(t.texts[name])).ok() ?? 0; return .Some(g.functions[to].name.clone()) },
         .Load { .. } => return .Some(g.typed(id, x)?.text),
-        .Offset { of, by } => "${g.in_words(id, of, true)?} + $by",
+        .Offset { of, by } => if by < 0 && by > -1000000 { "${g.in_words(id, of, true)?} - ${0 - by}" } else { "${g.in_words(id, of, true)?} + $by" },
         .Index { of, by } => "${g.in_words(id, of, true)?} + ${g.in_words(id, by, true)?}",
         .Wide { of, .. } => return g.in_words(id, of, inside),
         .Low { of, width } => "${g.in_words(id, of, true)?} & ${(1u64 << width) - 1}",
@@ -138,7 +138,7 @@ pub fn Graph.clause_in_words(g: Graph, id: u64, c: Clause) -> Option<str> {
 pub fn Graph.demands_in_words(g: Graph, id: u64) -> str {
     let d = g.demands
     let out = ""
-    for c in d.clauses[id] { out.push("  asserts: ${g.clause_in_words(id, c) ?? "(something without a name in C)"} [${g.functions[c.why.by].name}:${c.why.line} ${g.terms.texts[c.why.said]}]\n") }
+    for c in d.clauses[id] { out.push("  ${if c.why.only_index() { "an index" } else { "asserts" }}: ${g.clause_in_words(id, c) ?? "(something without a name in C)"} [${g.functions[c.why.by].name}:${c.why.line} ${g.terms.texts[c.why.said]}]\n") }
     for x in g.terms.lists[d.carried[id]] { if !d.clauses[id].any({ c => c.demand == x }) { out.push("  may assert: ${g.said(id, x) ?? "(something without a name in C)"}\n") } }
     if d.lost[id] { out.push("  it can assert more that nobody could follow\n") }
     out
@@ -150,11 +150,15 @@ pub fn Graph.assert_claims(g: Graph, id: u64) -> (Vec<rules.AssertClaim>, bool) 
     let out: Vec<rules.AssertClaim> = []
     let more = d.lost[id]
     for c in d.clauses[id] {
-        let that = if c.weak { "" } else { g.said(id, c.demand) ?? "" }
+        // Whether an index is in its array is worth asking even if nobody can say when it counts.
+        let maybe = c.weak && c.why.index && g.terms.is_near(c.demand)
+        if c.weak && !c.why.only_index() { more = true }
+        let that = if c.weak && !maybe { "" } else { g.said(id, c.demand) ?? "" }
         let guards = [g.said(id, x) ?? "" for x in g.terms.lists[c.guards]]
-        if that == "" || guards.contains("") { more = true; continue }
+        if maybe || c.why.only_index() { let named = guards.len(); guards.retain({ x => x != "" }); if guards.len() < named { if !g.terms.is_near(c.demand) { continue }; maybe = true } }
+        if that == "" || guards.contains("") { if !c.why.only_index() { more = true }; continue }
         guards.sort()
-        if !out.any({ x => x.that == that && x.only_if == guards }) { out.push(rules.AssertClaim { that, only_if: guards, by: g.functions[c.why.by].name.clone() }) }
+        if !out.any({ x => x.that == that && x.only_if == guards }) { out.push(rules.AssertClaim { that, only_if: guards, by: g.functions[c.why.by].name.clone(), index: if c.why.index { .Some(true) } else { .None }, maybe: if maybe { .Some(true) } else { .None } }) }
     }
     for x in g.terms.lists[d.carried[id]] { if !d.clauses[id].any({ c => c.demand == x }) { more = true } }
     out.sort_by { a, b => "${a.that} ${std.text.join(a.only_if, " ")}".cmp("${b.that} ${std.text.join(b.only_if, " ")}") }

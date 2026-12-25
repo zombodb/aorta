@@ -303,3 +303,148 @@ define void @unsure(i32 %n) {
 """
     assert demanded(text, "unsure") == ["may: IsReady()"] || demanded(text, "unsure") == ["may: State == 2"]
 }
+
+/// Index demands of a function in a server with one file more, which defines `@Table`.
+priv fn indexes(text: str, name: str) -> Vec<str> {
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/t.c\"\n%struct.Row = type { i32, ptr }\n@Table = global [42 x %struct.Row] zeroinitializer, align 8\n"), false)
+    g.add(Module.parse("source_filename = \"src/backend/a.c\"\n%struct.Row = type { i32, ptr }\n@Table = external global [0 x %struct.Row], align 8\n@Mine = internal global [7 x i32] zeroinitializer, align 4\n$text"), false)
+    g.find_demands()
+    let (all, _) = g.assert_claims(g.find(name) ?? 0)
+    let out = ["${a.that}${if a.only_if.is_empty() { "" } else { " if ${std.text.join(a.only_if, " and ")}" }}${if a.index is .Some(true) { "" } else { " (asserted only)" }}" for a in all]
+    out.sort()
+    out
+}
+
+test "an index has to stay in the array, also for whoever hands it on" {
+    let text = """
+define i32 @mine(i32 %n) {
+  %i = sext i32 %n to i64
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+}
+define i32 @caller(i32 %flag, i32 %k) {
+  %on = icmp eq i32 %flag, 0
+  br i1 %on, label %yes, label %no
+yes:
+  %x = call i32 @mine(i32 %k)
+  ret i32 %x
+no:
+  ret i32 0
+}
+define ptr @elsewhere(i8 %n) {
+  %i = zext i8 %n to i64
+  %at = getelementptr inbounds [0 x %struct.Row], ptr @Table, i64 0, i64 %i
+  %in = getelementptr inbounds i8, ptr %at, i64 8
+  %x = load ptr, ptr %in, align 8
+  ret ptr %x
+}
+define i32 @small(ptr %p, i8 %n) {
+  %i = zext i8 %n to i64
+  %at = getelementptr inbounds [256 x i32], ptr %p, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+}
+define i32 @member(ptr %p, i32 %n) {
+  %arr = getelementptr inbounds i8, ptr %p, i64 40
+  %i = sext i32 %n to i64
+  %at = getelementptr inbounds [4 x i32], ptr %arr, i64 0, i64 %i
+  store i32 1, ptr %at, align 4
+  ret i32 0
+}
+"""
+    assert indexes(text, "mine") == ["n < 7", "n >= 0"]
+    assert indexes(text, "caller") == ["k < 7 if flag == 0", "k >= 0 if flag == 0"]
+    assert indexes(text, "elsewhere") == ["n < 42"]
+    assert indexes(text, "small").is_empty()
+    assert indexes(text, "member") == ["n < 4", "n >= 0"]
+}
+
+test "an index that is tested before, or an address that is only computed, asks for nothing" {
+    let text = """
+define i32 @tests(i32 %n) {
+  %ok = icmp ult i32 %n, 7
+  br i1 %ok, label %yes, label %no
+yes:
+  %i = sext i32 %n to i64
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+no:
+  ret i32 0
+}
+define ptr @address(i64 %n) {
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %n
+  ret ptr %at
+}
+define i32 @before(i64 %n) {
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %n
+  %less = getelementptr inbounds i8, ptr %at, i64 -4
+  %x = load i32, ptr %less, align 4
+  ret i32 %x
+}
+"""
+    assert indexes(text, "tests").is_empty()
+    assert indexes(text, "address").is_empty()
+    assert indexes(text, "before") == ["(n - 1) < 7", "(n - 1) >= 0"]
+}
+
+test "an index is asked for even if a condition has no name, but only if it is what was given" {
+    let text = """
+declare i32 @unknown()
+define i32 @perhaps(i32 %n) {
+  %u = call i32 @unknown()
+  %on = icmp eq i32 %u, 0
+  br i1 %on, label %yes, label %no
+yes:
+  %i = sext i32 %n to i64
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+no:
+  ret i32 0
+}
+@last = external constant i32, align 4
+define i32 @tested(i32 %n) {
+  %most = load i32, ptr @last, align 4
+  %out = icmp ugt i32 %n, %most
+  br i1 %out, label %no, label %yes
+yes:
+  %i = zext i32 %n to i64
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+no:
+  ret i32 0
+}
+define i32 @hands_on(i32 %k) {
+  %x = call i32 @tested(i32 %k)
+  ret i32 %x
+}
+define i32 @part(i32 %n) {
+  %u = call i32 @unknown()
+  %on = icmp eq i32 %u, 0
+  br i1 %on, label %yes, label %no
+yes:
+  %less = add i32 %n, -500
+  %i = sext i32 %less to i64
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+no:
+  ret i32 0
+}
+define i32 @computed(i32 %n) {
+  %twice = mul i32 %n, 2
+  %i = sext i32 %twice to i64
+  %at = getelementptr inbounds [7 x i32], ptr @Mine, i64 0, i64 %i
+  %x = load i32, ptr %at, align 4
+  ret i32 %x
+}
+"""
+    assert indexes(text, "perhaps") == ["n < 7", "n >= 0"]
+    // The function tests the index, against a number of another file.
+    assert indexes(text, "tested").is_empty() && indexes(text, "hands_on").is_empty()
+    assert indexes(text, "part").is_empty() && indexes(text, "computed").is_empty()
+}

@@ -6,10 +6,15 @@
 namespace analyze
 
 /// Where a demand comes from: the assertion's text, in `Terms.texts`, and the function and the line that it is in.
-@derive(std.Eq, Copy) pub struct Why { pub by: u64, pub line: u64, pub said: u64 }
+/// `index`: an index would leave its array. `said` is what the assertion says, or 0 if there is only the index.
+@derive(std.Eq, Copy) pub struct Why { pub by: u64, pub line: u64, pub said: u64, pub index: bool }
 
 /// If all of `guards` hold, a list in `Terms.lists`, then `demand` must. `weak`: something without a name decides too.
 @derive(Copy) pub struct Clause { pub guards: u64, pub demand: u64, pub weak: bool, pub why: Why }
+
+fn Why.only_index(w: Why) -> bool { w.index && w.said == 0 }
+/// Both an assertion and an index ask for it. The assertion says who and where.
+fn Why.and(w: Why, more: Why) -> Why { let first = if w.said == 0 && more.said != 0 { more } else { w }; Why { index: w.index || more.index, ..first } }
 
 pub struct Demands {
     pub clauses: Vec<Vec<Clause>> = []
@@ -182,6 +187,7 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
             let dead = all[id].blocks[b].exit is .Stop || all[id].blocks[b].exit is .Fail { .. }
             for m in all[id].blocks[b].moves {
                 match m {
+                    .Within { .. } => {},
                     .Load { to, at, width, member, .. } => {
                         let at = t.put(at, known)
                         match t.nodes[t.source(at)] {
@@ -302,8 +308,8 @@ priv fn Terms.only_looks(t: Terms, s: Steps) -> Set<u64> {
     let into: Map<u64, Vec<u64>> = Map.new()
     for b in s.blocks {
         for j in b.joins { for (_, x) in j.from { let vs: Vec<u64> = []; t.values_in(x, mut vs); for v in vs { let l = into.lookup(v) ?? []; l.push(j.to); into.insert(v, l) } } }
-        for m in b.moves { match m { .Load { at, .. } | .Fill { at, .. } => t.used_at(at, 0, mut used), .Store { at, is, .. } => { t.used_at(at, 0, mut used); t.used_at(is, 0, mut used) }, .Call { args, .. } => for a in args { t.used_at(a, 0, mut used) } } }
-        match b.exit { .Return(x) => t.used_at(x, 0, mut used), .Fork { on, yes, no } => t.used_at(on, if line_of[yes] != 0 { line_of[yes] } else { line_of[no] }, mut used), .Switch { on, .. } => t.used_at(on, 0, mut used), _ => {} }
+        for m in b.moves { match m { .Within { .. } => {}, .Load { at, .. } | .Fill { at, .. } => t.used_at(at, 0, mut used), .Store { at, is, .. } => { t.used_at(at, 0, mut used); t.used_at(is, 0, mut used) }, .Call { args, .. } => for a in args { t.used_at(a, 0, mut used) } } }
+        match b.exit { .Return(x) => t.used_at(x, 0, mut used), .Fork { on, yes, no, .. } => t.used_at(on, if line_of[yes] != 0 { line_of[yes] } else { line_of[no] }, mut used), .Switch { on, .. } => t.used_at(on, 0, mut used), _ => {} }
     }
     for b in s.blocks { for m in b.moves {
         let .Call { to, line, .. } = m else { continue }
@@ -405,20 +411,22 @@ priv fn demand_that(mut t: Terms, guards: Vec<u64>, demand: u64, weak: bool, why
     // Nobody reads through NULL: this way is not taken.
     if t.is_nowhere(demand) || guards.any({ g => t.is_nowhere(g) }) { return }
     if demand == TRUE || t.is_alignment(demand) { return }
+    if why.only_index() && !t.is_given_index(demand) { return }
     match t.nodes[demand] {
         .Both(a, b) => { demand_that(mut t, guards, a, weak, why, mut out, mut rest); demand_that(mut t, guards, b, weak, why, mut out, mut rest); return },
         .Either(a, b) => { let more = guards.clone(); more.push(t.not(a)); demand_that(mut t, more, b, weak, why, mut out, mut rest); return },
         _ => {},
     }
-    if demand == UNNAMED || t.depth[demand] > DEEPEST { rest.lost = true; return }
-    let weak = weak
+    // `lost` is about assertions.
+    if demand == UNNAMED || t.depth[demand] > DEEPEST { if !why.only_index() { rest.lost = true }; return }
+    let (weak, why) = (weak, why)
     let kept: Vec<u64> = []
     let flat = guards.clone()
     while (try flat.pop()).ok() is .Some(g) {
         if g == TRUE { continue }
         if g == FALSE { return }
         if t.nodes[g] is .Both(a, b) { flat.push(a); flat.push(b); continue }
-        if g == UNNAMED || t.depth[g] > DEEPEST { weak = true; continue }
+        if g == UNNAMED || t.depth[g] > DEEPEST { if g != UNNAMED && why.index && t.speaks_of(g, t.index_in(demand)) { if why.only_index() { return }; why = Why { index: false, ..why } }; weak = true; continue }
         if t.implies(g, demand) { return }
         if !kept.contains(g) { kept.push(g) }
     }
@@ -444,11 +452,63 @@ priv fn demand_that(mut t: Terms, guards: Vec<u64>, demand: u64, weak: bool, why
     if kept.len() > if weak { MOST_WEAK_GUARDS } else { MOST_GUARDS } {
         weak = true
         kept.sort_by { a, b => (t.depth[a] << 40 | a).cmp(t.depth[b] << 40 | b) }
+        if why.index && kept[MOST_WEAK_GUARDS..kept.len()].any({ g => t.speaks_of(g, t.index_in(demand)) }) { if why.only_index() { return }; why = Why { index: false, ..why } }
         kept.truncate(MOST_WEAK_GUARDS)
     }
     kept.sort()
     let list = t.list(kept)
-    if !out.any({ c => c.guards == list && c.demand == demand && c.weak == weak }) { out.push(Clause { guards: list, demand, weak, why }) }
+    if out.find_index({ c => c.guards == list && c.demand == demand && c.weak == weak }) is .Some(i) { out[i].why = out[i].why.and(why) }
+    else { out.push(Clause { guards: list, demand, weak, why }) }
+}
+
+/// Whether the test of an index is about a number that somebody gave, or one more or less, and not about one that was worked out:
+/// that is for whoever worked it out. A value of the function's own can still turn out to be given. A number of the server's
+/// own is no matter of a caller.
+priv fn Terms.is_given_index(t: Terms, demand: u64) -> bool {
+    if demand <= ZERO { return demand == UNNAMED }
+    let .Test { a, .. } = t.nodes[demand] else { return t.nodes[demand] is .Both(_, _) }
+    let x = a
+    for _ in 0..8 {
+        match t.nodes[x] {
+            .Offset { of, .. } | .Wide { of, .. } => x = of,
+            .Sum { math: .Add, a: of, b, .. } => { if !(t.nodes[b] is .Number(_)) { return false }; x = of },
+            .Param(_) | .Value(_) => return true,
+            .Load { .. } => return t.about[x],
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `part` is somewhere in `x`.
+priv fn Terms.speaks_of(t: Terms, x: u64, part: u64) -> bool { x == part || t.parts(x).any({ p => t.speaks_of(p, part) }) }
+
+/// The number that `demand` keeps in an array, without what is added to it.
+priv fn Terms.index_in(t: Terms, demand: u64) -> u64 {
+    let .Test { a, .. } = t.nodes[demand] else { return demand }
+    let x = a
+    loop { match t.nodes[x] { .Offset { of, .. } | .Wide { of, .. } => x = of, .Sum { math: .Add, a: of, b, .. } => { if !(t.nodes[b] is .Number(_)) { return x }; x = of }, _ => return x } }
+}
+
+/// The clause without what it says of an index, if one of its conditions was about that index and has no name now. The function
+/// tests the index then, and nobody can say how, so the caller is not asked. None if nothing is left.
+priv fn Terms.without_lost_test(t: Terms, c: Clause, now: Vec<u64>) -> Option<Why> {
+    if !c.why.index { return .Some(c.why) }
+    let index = t.index_in(c.demand)
+    let old = t.lists[c.guards].clone()
+    for i in 0..old.len() { if now[i] == UNNAMED && t.speaks_of(old[i], index) { return if c.why.only_index() { .None } else { .Some(Why { index: false, ..c.why }) } } }
+    .Some(c.why)
+}
+
+/// Whether the index is the number itself, or the one next to it. One that is further off belongs to a part of a table, and
+/// says nothing without the condition that picks the part.
+fn Terms.is_near(t: Terms, demand: u64) -> bool {
+    let .Test { a, .. } = t.nodes[demand] else { return false }
+    match t.nodes[a] {
+        .Offset { by, .. } => by >= -1 && by <= 1,
+        .Sum { math: .Add, b, .. } => if t.nodes[b] is .Number(n) { n >= -1 && n <= 1 } else { false },
+        _ => true,
+    }
 }
 
 /// Whether a parameter, a variable or something of the function's own is in it.
@@ -517,9 +577,9 @@ priv fn tidy(mut t: Terms, clauses: Vec<Clause>, mut rest: Rest) -> Vec<Clause> 
     let kept: Vec<Clause> = []
     let count: Map<u64, u64> = Map.new()
     for c in out {
-        if kept.any({ k => k.demand == c.demand && (!k.weak || c.weak) && within(t.lists[k.guards], t.lists[c.guards]) }) { continue }
+        if kept.find_index({ k => k.demand == c.demand && (!k.weak || c.weak) && within(t.lists[k.guards], t.lists[c.guards]) }) is .Some(i) { if kept[i].guards == c.guards { kept[i].why = kept[i].why.and(c.why) }; continue }
         let n = count.lookup(c.demand) ?? 0
-        if n == MOST_OF_ONE || kept.len() == MOST_CLAUSES { rest.lost = true; continue }
+        if n == MOST_OF_ONE || kept.len() == MOST_CLAUSES { if !c.why.only_index() { rest.lost = true }; continue }
         count.insert(c.demand, n + 1)
         kept.push(c)
     }
@@ -544,7 +604,17 @@ priv fn all_before(mut t: Terms, e: Effects, clauses: Vec<Clause>, change: Chang
         let guards = [before(mut t, e, g, change) for g in old]
         // If the call changes it only sometimes, it still says something, but not for sure.
         let weak = c.weak || (if change is .Call { to, .. } { e.may_touch(t, c, to) } else { false })
-        if demand == c.demand && guards == old && weak == c.weak { out.push(c) } else { demand_that(mut t, guards, demand, weak, c.why, mut out, mut rest) }
+        if demand == c.demand && guards == old && weak == c.weak { out.push(c) } else { let .Some(why) = t.without_lost_test(c, guards) else { continue }; demand_that(mut t, guards, demand, weak, why, mut out, mut rest) }
+    }
+    out
+}
+
+/// The clauses without those about an index that a condition without a name tests.
+priv fn Terms.untested(t: Terms, clauses: Vec<Clause>, tests: Vec<u64>) -> Vec<Clause> {
+    let out: Vec<Clause> = []
+    for c in clauses {
+        if !c.why.index || !tests.any({ x => t.speaks_of(x, t.index_in(c.demand)) }) { out.push(c) }
+        else if !c.why.only_index() { out.push(Clause { why: Why { index: false, ..c.why }, ..c }) }
     }
     out
 }
@@ -648,12 +718,16 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
         }
         match s.blocks[b].exit {
             .Stop => { states[b] = .Some(State { clauses: [], result: .None, carried: none }); continue },
-            .Fail { said, line } => { states[b] = .Some(State { clauses: [Clause { guards: none, demand: FALSE, weak: false, why: Why { by: id, line, said } }], result: .None, carried: none }); continue },
+            .Fail { said, line } => { states[b] = .Some(State { clauses: [Clause { guards: none, demand: FALSE, weak: false, why: Why { by: id, line, said, index: false } }], result: .None, carried: none }); continue },
             .Return(x) => result = .Some(x),
             .Go(_) => { clauses = after[0].1.clauses.clone(); result = after[0].1.result },
-            .Fork { on, .. } => {
+            .Fork { on, tests, .. } => {
                 let not = t.not(on)
                 let (yes, no) = (after[0].1.clauses.clone(), after[1].1.clauses.clone())
+                if !tests.is_empty() {
+                    yes = t.untested(yes, tests)
+                    no = t.untested(no, tests)
+                }
                 if yes.find_index({ c => c.demand == FALSE && c.guards == none }) is .Some(i) && no.any({ c => c.demand == FALSE && c.guards == none }) { clauses.push(yes[i]); yes.retain({ c => !(c.demand == FALSE && c.guards == none) }); no.retain({ c => !(c.demand == FALSE && c.guards == none) }) }
                 // What is asserted is demanded already, so what comes after it is not asked under that condition. Nor does it
                 // matter that nobody can name the condition of an error: without the error the rest is demanded.
@@ -689,12 +763,20 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
         let i = s.blocks[b].moves.len()
         while i > 0 {
             i -= 1
+            if s.blocks[b].moves[i] is .Within { index, count, signed, width, line, .. } {
+                if count > 0 && count < 1 << 40 {
+                    let must = t.stays_below(index, count, signed, width)
+                    demand_that(mut t, [], must, false, Why { by: id, line, said: 0, index: true }, mut clauses, mut rest)
+                }
+                continue
+            }
             if !rest.sink.is_empty() { rest.sink.sort(); let more = t.list(rest.sink); carried = merged(mut t, carried, more); rest.sink = [] }
             let change = Change.Fill(UNNAMED)
             match s.blocks[b].moves[i] {
                 .Load { to, at, width, member, .. } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
                 .Store { at, is, width, .. } => { carried = k.over_write(mut t, e, carried, at); change = if width == 0 { .Fill(at) } else { .Store { at, is, width } } },
                 .Fill { at, .. } => { carried = k.over_write(mut t, e, carried, at); change = .Fill(at) },
+                .Within { .. } => {},
                 .Call { to, function, args, .. } => {
                     let looks = to != NO_VALUE && e.looks[id].contains(to)
                     carried = k.over(mut t, e, carried, function)
@@ -729,7 +811,8 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
                     let demand = t.given(c.demand, args)
                     let guards = [t.given(g, args) for g in t.lists[c.guards].clone()]
                     if demand == FALSE && !c.weak && guards.all({ x => x == TRUE }) && !k.broken.any({ x => x.by == id && x.line == line && x.to == function && x.clause.demand == c.demand }) { k.broken.push(BrokenCall { by: id, line, to: function, clause: c }) }
-                    demand_that(mut t, guards, demand, c.weak, c.why, mut clauses, mut rest)
+                    let .Some(why) = t.without_lost_test(c, guards) else { continue }
+                    demand_that(mut t, guards, demand, c.weak, why, mut clauses, mut rest)
                 }
             }
             if clauses.len() > MOST_CLAUSES { clauses = tidy(mut t, clauses, mut rest) }
@@ -742,10 +825,11 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
     let .Some(first) = states[0] else { return }
     let out: Vec<Clause> = []
     for c in first.clauses {
-        if c.demand == FALSE || t.is_private(c.demand) { rest.lost = true; continue }
+        if c.demand == FALSE || t.is_private(c.demand) { if !c.why.only_index() { rest.lost = true }; continue }
         let guards = [g for g in t.lists[c.guards] if !t.is_private(g)]
         let weak = c.weak || guards.len() < t.lists[c.guards].len()
-        demand_that(mut t, guards, c.demand, weak, c.why, mut out, mut rest)
+        let .Some(why) = t.without_lost_test(c, [if t.is_private(g) { UNNAMED } else { g } for g in t.lists[c.guards]]) else { continue }
+        demand_that(mut t, guards, c.demand, weak, why, mut out, mut rest)
     }
     k.clauses[id] = tidy(mut t, out, mut rest)
     let own = rest.sink.clone()
@@ -755,6 +839,16 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
     k.carried[id] = merged(mut t, first.carried, own)
     k.lost[id] = rest.lost
     k.returns[id] = if first.result is .Some(r) && !t.is_private(r) { r } else { UNNAMED }
+}
+
+/// That an index is in an array of `count` elements.
+priv fn Terms.stays_below(mut t: Terms, index: u64, count: u64, signed: bool, width: u64) -> u64 {
+    let end = t.number(count.to_i64(), 64)
+    // A number of 8 bits is below 256 anyway.
+    if !signed { return if width < 40 && count >= 1u64 << width { TRUE } else { t.test(.Ult, index, end, width) } }
+    let least = t.test(.Sge, index, ZERO, width)
+    let most = t.test(.Slt, index, end, width)
+    t.both(least, most)
 }
 
 priv fn one(to: u64, is: u64) -> Map<u64, u64> { let out: Map<u64, u64> = Map.new(); out.insert(to, is); out }
@@ -797,7 +891,7 @@ priv fn asked_by(t: Terms, s: Steps) -> Vec<(u64, bool)> {
     for b in s.blocks { for m in b.moves { if m is .Call { to, function, .. } && to != NO_VALUE { calls.insert(to, function) } } }
     let out: Vec<(u64, bool)> = []
     for b in s.blocks {
-        let .Fork { on, yes, no } = b.exit else { continue }
+        let .Fork { on, yes, no, .. } = b.exit else { continue }
         if !(s.blocks[yes].exit is .Fail { .. }) && !(s.blocks[no].exit is .Fail { .. }) { continue }
         let wanted = s.blocks[no].exit is .Fail { .. }
         let parts: Vec<u64> = [on]
@@ -840,6 +934,11 @@ pub fn Graph.find_demands(mut g: Graph) {
     for id in 0..count {
         let s = std.mem.replace(mut g.functions[id].steps, Steps {})
         for b in 0..s.blocks.len() { for i in 0..s.blocks[b].moves.len() {
+            if s.blocks[b].moves[i] is .Within { index, count: 0, signed, width, array, each, line } {
+                let bytes = g.arrays.lookup(t.texts[array]) ?? 0
+                s.blocks[b].moves[i] = .Within { index, count: bytes / each, signed, width, array, each, line }
+                continue
+            }
             // The arguments as the C function numbers them. What clang left out, and a struct in two parts, has no name.
             let .Call { to, function, args, names, line, site, of } = s.blocks[b].moves[i] else { continue }
             if kinds[function] != .Inside { continue }

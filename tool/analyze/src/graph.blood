@@ -139,6 +139,8 @@ pub struct Graph {
     /// What every function demands, once `find_demands` has run.
     pub demands: Demands = Demands {}
     /// How far every function goes behind its pointers, which `find_demands` works out too.
+    /// How many bytes each variable of the server has, if it is an array or a struct. One that only its file knows has that too.
+    pub arrays: Map<str, u64> = Map.new()
     pub sizes: Sizes = Sizes {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
@@ -173,6 +175,7 @@ pub fn Graph.find(g: Graph, name: str) -> Option<u64> {
 /// A file `outside` the server gives evidence about the server's functions, but defines none of them.
 pub fn Graph.add(mut g: Graph, m: Module, outside: bool) {
     m.pointer_free(mut g.pointer_free)
+    m.defined.for_each { name, c_type => let plain = plain_name(name, 0, name.len()); g.arrays.insert(if m.own.contains(name) { "$plain ${m.source}" } else { plain }, size_of(m, c_type).size) }
     let lines = m.text.lines()
     let private: Map<str, u64> = Map.new()
     let copies: Map<str, Vec<str>> = Map.new()
