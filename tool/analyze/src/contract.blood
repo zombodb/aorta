@@ -24,8 +24,9 @@ pub struct Keep { pub param: u64, pub place: KeptIn }
 @derive(std.Eq, Copy)
 pub enum KeptIn { Param(u64), Result, Elsewhere }
 
-/// Whether a result can be NULL or zero. `Maybe` lists flags that rule it out, as in `NullPoint`.
-pub enum Null { Never, Unknown, Maybe { never_if: Vec<(u64, bool)> } }
+/// Whether a result can be NULL or zero. `Given` is only if one of these parameters is. `Maybe` lists flags that rule it out, as in
+/// `NullPoint`.
+pub enum Null { Never, Given { params: Vec<u64> }, Unknown, Maybe { never_if: Vec<(u64, bool)> } }
 
 /// What callers do with results and arguments.
 pub struct Counts {
@@ -463,7 +464,7 @@ fn Graph.null_results(g: Graph) -> Vec<Null> {
         for id in 0..out.len() {
             if fixed.contains(id) || !g.functions[id].defined { continue }
             let next = g.null_result(g.functions[id], out)
-            if rank(next) > rank(out[id]) || rank(next) == 2 && conditions(next) < conditions(out[id]) { out[id] = move next; changed = true }
+            if rank(next) > rank(out[id]) || rank(next) == rank(out[id]) && (rank(next) == 3 && conditions(next) < conditions(out[id]) || sources(next) > sources(out[id])) { out[id] = move next; changed = true }
         }
     }
     out
@@ -475,11 +476,13 @@ priv fn known_maker(g: Graph, id: u64) -> bool { "$IN_CURRENT $IN_GIVEN".split_w
 /// only raise, and show nothing about a build that has it.
 fn Function.is_left_out(f: Function) -> bool { f.defined && !f.trace.blocks.is_empty() && !f.goes_from(0, 0, { _ => false }).1 }
 
-priv fn rank(n: Null) -> u64 { match n { .Never => 0, .Unknown => 1, .Maybe { .. } => 2 } }
+priv fn rank(n: Null) -> u64 { match n { .Never => 0, .Given { .. } => 1, .Unknown => 2, .Maybe { .. } => 3 } }
+priv fn sources(n: Null) -> u64 { if n is .Given { params } { params.len() } else { 0 } }
 priv fn conditions(n: Null) -> u64 { if n is .Maybe { never_if } { never_if.len() } else { 0 } }
 
 priv fn Graph.null_result(g: Graph, f: Function, known: Vec<Null>) -> Null {
     let unknown = false
+    let given: Vec<u64> = []
     // What rules out every way seen so far; None before the first.
     let ruled_out: Option<Vec<(u64, bool)>> = .None
     for point in f.nulls {
@@ -487,12 +490,30 @@ priv fn Graph.null_result(g: Graph, f: Function, known: Vec<Null>) -> Null {
         match point.why {
             .Constant => {},
             .Memory => { unknown = true; continue },
-            .Param(_) => { unknown = true; continue },
+            .Param(q) => { if !given.contains(q) { given.push(q) }; continue },
             .Call(at) => {
                 let .Some(i) = f.site(at) else { unknown = true; continue }
                 match known[f.sites[i].to] {
                     .Never => continue,
                     .Unknown => { unknown = true; continue },
+                    .Given { params } => {
+                        let constant = false
+                        for p in params {
+                            let .Some(a) = f.sites[i].args.find_index({ x => x.at == p }) else { unknown = true; continue }
+                            let arg = f.sites[i].args[a]
+                            if arg.constant != "" { if arg.constant == "null" || arg.constant == "0" { constant = true }; continue }
+                            let is_pointer = p < g.functions[f.sites[i].to].pointers.len() && g.functions[f.sites[i].to].pointers[p]
+                            // How a number, such as a Datum, can be zero is not known, and which parameter it is, only `made_of` says.
+                            let sources: Vec<NullFrom> = if is_pointer { arg.nulls.clone() } else { [.Param(p)] }
+                            for n in sources { match n {
+                                .Constant => constant = true,
+                                .Param(_) => { if arg.made_of.is_empty() || arg.computed { unknown = true }; for r in arg.made_of { if r.root is .Param(q) && r.reach == .Itself { if !given.contains(q) { given.push(q) } } else { unknown = true } } },
+                                .Call(k) => if !(f.site(k) is .Some(j) && known[f.sites[j].to] is .Never) { unknown = true },
+                                .Memory => unknown = true,
+                            } }
+                        }
+                        if !constant { continue }
+                    },
                     .Maybe { never_if: flags } => {
                         // The flag may be a constant here, or a parameter of ours.
                         let never = false
@@ -509,7 +530,7 @@ priv fn Graph.null_result(g: Graph, f: Function, known: Vec<Null>) -> Null {
         }
         ruled_out = if ruled_out is .Some(before) { .Some([x for x in before if never_if.contains(x)]) } else { .Some(move never_if) }
     }
-    if ruled_out is .Some(never_if) { .Maybe { never_if: never_if.clone() } } else if unknown { .Unknown } else { .Never }
+    if ruled_out is .Some(never_if) { .Maybe { never_if: never_if.clone() } } else if unknown { .Unknown } else if !given.is_empty() { .Given { params: move given } } else { .Never }
 }
 
 priv fn Graph.needed(g: Graph) -> Vec<Vec<bool>> {

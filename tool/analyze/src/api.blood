@@ -88,6 +88,13 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
         types.retain({ t => t != "..." })
         if f.params.len() != types.len() { claim.open.push("its arguments do not line up with the C declaration") }
         else { for p in 0..types.len() { g.claim_param(c, h, t, id, p, types, handles, structs, mut claim) } }
+        // What only hands on an argument that must not be NULL never returns NULL. A Datum says elsewhere that it is NULL, but one that
+        // holds any pointer or a C string, which are no types of SQL, may hold NULL as well.
+        let typed = f.returns_pointer && !"CString Pointer".split_whitespace().contains(rules.base_type(result))
+        if claim.null != "" && !g.functions[id].is_left_out() && c.nulls[id] is .Given { params } && claim.params.len() == types.len() && params.all({ p => p < types.len() && (types[p] == "Datum" && typed || claim.params[p].null == "never") }) {
+            claim.null = "never"
+            claim.null_grade = "proved"
+        }
         let (need, grade) = match c.transaction[id] { .Always => ("transaction", Grade.Proved), .Sometimes => ("transaction", if c.steps[id] is .Some(n) && n <= NEAR { Grade.Shown } else { Grade.Strict }), .Nothing => if c.open_ended[id] { ("transaction", Grade.Strict) } else { ("anytime", Grade.Shown) } }
         // The assertions say what the calls do not, and what is proved needs no other sign.
         if need == "anytime" && id < g.anytime.why.len() { if g.anytime.fails[id] && !own.starts[id] { need = "transaction" } else if g.anytime.why[id] is .None { grade = .Proved } }
@@ -345,7 +352,7 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
             ("maybe", Grade.Proved)
         },
         // Zero is a number like any other unless callers ask about it.
-        .Unknown => if !f.returns_pointer && n.calls >= ENOUGH && n.tested * 4 < n.calls || n.tested * 10 <= n.untested && n.untested >= ENOUGH { ("never", Grade.Shown) } else if n.tested > 0 { ("maybe", Grade.Shown) } else { ("maybe", Grade.Strict) },
+        .Unknown | .Given { .. } => if !f.returns_pointer && n.calls >= ENOUGH && n.tested * 4 < n.calls || n.tested * 10 <= n.untested && n.untested >= ENOUGH { ("never", Grade.Shown) } else if n.tested > 0 { ("maybe", Grade.Shown) } else { ("maybe", Grade.Strict) },
     }
     claim.null = null.clone()
     claim.null_grade = grade.text()
