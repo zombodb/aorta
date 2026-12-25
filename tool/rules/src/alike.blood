@@ -78,6 +78,9 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         // Which minors have it is a matter of its own major.
         out.since = own.since.clone()
         out.until = own.until.clone()
+        // They name members of the structs of its own major.
+        out.asserts = own.asserts.clone()
+        out.asserts_open = own.asserts_open
         if own.locks != "" { out.locks = own.locks.clone() }
         for i in 0..out.params.len() {
             out.params[i].name = own.params[i].name.clone()

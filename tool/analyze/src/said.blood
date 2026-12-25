@@ -20,6 +20,7 @@ priv fn Graph.in_words(g: Graph, id: u64, x: u64, inside: bool) -> Option<str> {
         .Low { of, width } => "${g.in_words(id, of, true)?} & ${(1u64 << width) - 1}",
         .Sum { math, a, b, .. } => {
             if math == .Add && t.nodes[b] is .Number(n) && n < 0 && n > -1000000 { "${g.in_words(id, a, true)?} - ${0 - n}" } else {
+                if math == .Sub && a == ZERO { return .Some("-${g.in_words(id, b, true)?}") }
                 let sign = match math { .Add => "+", .Sub => "-", .Mul => "*", .And => "&", .Or => "|", .Xor => "^", .Shl => "<<", .Lshr | .Ashr => ">>", .Udiv | .Sdiv => "/", .Urem | .Srem => "%" }
                 "${g.in_words(id, a, true)?} $sign ${g.in_words(id, b, true)?}"
             }
@@ -32,7 +33,7 @@ priv fn Graph.in_words(g: Graph, id: u64, x: u64, inside: bool) -> Option<str> {
             }
             if t.nodes[b] is .Number(n) && g.range_in_words(id, is, a, n, width)? is .Some(range) { return .Some(bracketed(range, inside)) }
             let sign = match is { .Eq => "==", .Ne => "!=", .Slt | .Ult => "<", .Sle | .Ule => "<=", .Sgt | .Ugt => ">", .Sge | .Uge => ">=" }
-            let against = if t.nodes[b] is .Number(n) && t.nodes[a] is .Load { width: 8, .. } && n > 32 && n < 127 && n != 39 && n != 92 { "'${letter(n)}'" } else { g.in_words(id, b, true)? }
+            let against = if t.nodes[b] is .Number(n) && t.nodes[a] is .Load { width: 8, .. } && n > 32 && n < 127 && n != 39 && n != 92 { "'${letter(n)}'" } else if t.nodes[b] is .Number(n) { g.number_for(id, a, n) } else { g.in_words(id, b, true)? }
             "${g.in_words(id, a, true)?} $sign $against"
         },
         .Both(a, b) => "${g.in_words(id, a, true)?} && ${g.in_words(id, b, true)?}",
@@ -57,7 +58,13 @@ priv fn Graph.range_in_words(g: Graph, id: u64, is: Is, a: u64, n: i64, width: u
     let last = if is == .Ult { n - 1 } else { n }
     let first = if is == .Ugt { n + 1 } else { n }
     let (from, to) = if is == .Ult || is == .Ule { (fitted(0 - more, width), fitted(last - more, width)) } else { (fitted(first - more, width), fitted(-1 - more, width)) }
-    .Some(.Some(if from <= to { "$x >= $from && $x <= $to" } else { "$x >= $from || $x <= $to" }))
+    .Some(.Some(if from <= to { "$x >= ${g.number_for(id, of, from)} && $x <= ${g.number_for(id, of, to)}" } else { "$x >= ${g.number_for(id, of, from)} || $x <= ${g.number_for(id, of, to)}" }))
+}
+
+/// `n` as C says it next to `x`: the constant, if `x` is of an enum.
+priv fn Graph.number_for(g: Graph, id: u64, x: u64, n: i64) -> str {
+    let c_type = match g.terms.nodes[x] { .Param(_) | .Load { .. } => if g.typed(id, x) is .Some(thing) { thing.c_type } else { "" }, _ => "" }
+    if c_type == "" { "$n" } else { g.types.constant(c_type, n) ?? "$n" }
 }
 
 priv fn bracketed(text: str, inside: bool) -> str { if inside { "($text)" } else { text.clone() } }

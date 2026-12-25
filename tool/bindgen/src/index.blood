@@ -46,6 +46,7 @@ pub fn index(m: headers.Model, f: headers.Facts) -> str {
         s.push("global\t${x.name}\t${without_place(x.typ)}\n")
         if is_function_pointer(m.ctype(x.typ, "")) { s.push("var\t${x.name}\t${without_place(x.typ)}\t${x.header}\n") }
     }
+    for e in m.enums.values_view() { for i in e.items { if f.enumerators.lookup(i) is .Some(n) { s.push("enum\t${e.name}\t$i\t$n\n") } } }
     m.typedefs.for_each { name, c =>
         let t: Option<headers.CType> = if c.contains("(") { .Some(m.ctype(c, "")) } else { .None }
         if t is .Some(x) && (is_function_pointer(x) || x is .Fn { .. }) { s.push("typedef\t$name\t${without_place(c)}\n") }

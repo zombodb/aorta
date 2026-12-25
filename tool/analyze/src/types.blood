@@ -9,6 +9,8 @@ pub struct Types {
     sizes: Map<str, u64> = Map.new()
     aliases: Map<str, str> = Map.new()
     globals: Map<str, str> = Map.new()
+    /// For an enum and a number, the constant. "" if there are two.
+    constants: Map<(str, i64), str> = Map.new()
     /// The types of each function's parameters.
     params: Map<str, Vec<str>> = Map.new()
 }
@@ -31,6 +33,12 @@ pub fn read_types(index: str) -> Types {
             },
             "rec" => t.sizes.insert(c[1].clone(), (try std.num.parse_u64(c[2].split("/")[0])).ok() ?? 0),
             "alias" => t.aliases.insert(c[1].clone(), c[2].clone()),
+            "enum" => {
+                if c.len() != 4 { continue }
+                let key = (c[1].clone(), (try std.text.parse_i64(c[3])).ok() ?? continue)
+                let name = if t.constants.contains(key) { "" } else { c[2].clone() }
+                t.constants.insert(move key, name)
+            },
             "global" => t.globals.insert(c[1].clone(), c[2].clone()),
             "fn" | "sqlfn" => { let (_, params) = rules.split_type(c[2]); t.params.insert(c[1].clone(), params) },
             _ => {},
@@ -65,6 +73,9 @@ fn Types.below(t: Types, c_type: str) -> str {
     let open = std.text.find_byte_in(c, 0, c.len(), '[')
     if open < c.len() { "${c[0..open].trim()}${c[std.text.find_byte_in(c, open, c.len(), ']') + 1..c.len()]}" } else { "" }
 }
+
+/// The constant that is `n` in the enum `c_type`.
+fn Types.constant(t: Types, c_type: str, n: i64) -> Option<str> { let name = t.constants.lookup((t.plain(c_type), n))?; if name == "" { .None } else { .Some(name) } }
 
 /// How many bits a number or a pointer of this type has, or 0.
 fn Types.bits(t: Types, c_type: str) -> u64 {

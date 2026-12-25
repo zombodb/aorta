@@ -120,6 +120,9 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     with_all(mut k.open, a.open)
     with_all(mut k.notes, a.notes)
     with_all(mut k.hold_context, a.hold_context)
+    // Each server asserts its own, and the caller does not know which one it meets.
+    for x in a.asserts { if !k.asserts.any({ y => y.that == x.that && y.only_if == x.only_if }) { k.asserts.push(x.clone()) } }
+    if a.asserts_open is .Some(true) { k.asserts_open = .Some(true) }
     for i in 0..k.params.len() {
         if i >= a.params.len() { break }
         let (x, p) = (a.params[i].clone(), k.params[i].clone())
@@ -209,4 +212,14 @@ test "two systems with the same minors are one entry, and it keeps what only one
     // One of them comes from a file. It is written as if it had not.
     let text = rules.write_contracts(all)
     assert rules.write_contracts(rules.read_contracts(text)?) == text
+}
+
+test "a major has the conditions of both of its minors, each once" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int)", result: "void", state: "anytime", state_grade: "proved", throws: "no", params: [rules.ParamClaim { name: "a" }], asserts: [rules.AssertClaim { that: "a > 0", by: "f" }] }
+    let two = one.clone()
+    two.asserts.push(rules.AssertClaim { that: "a < 9", by: "f" })
+    let three = one.clone()
+    three.asserts_open = .Some(true)
+    let (k, _) = safer(two, three)
+    assert [a.that.clone() for a in k.asserts] == ["a > 0", "a < 9"] && k.asserts_open == .Some(true)
 }

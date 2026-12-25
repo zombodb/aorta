@@ -101,6 +101,51 @@ pub struct AssertClaim {
     pub by: str
 }
 
+/// More demands of assertions than this do not stand above a function in `pgapi`.
+pub const MOST_DEMANDS: u64 = 5
+
+/// What a caller has to see to, of what assertions demand: what its arguments decide. The function's own come first, then what holds
+/// always. That a pointer is not NULL is left out, because a type says it. So is what a function below asserts of something deep
+/// inside an argument: whoever made the object answers for that, and not who hands it over.
+pub fn Claim.demands_of_arguments(c: Claim) -> Vec<str> {
+    let ranked: Vec<(u64, str)> = []
+    for a in c.asserts {
+        if !c.params.any({ p => speaks_of(a.that, p.name) }) { continue }
+        if a.only_if.is_empty() && c.params.any({ p => a.that == "${p.name} != NULL" }) { continue }
+        if a.by != c.function && steps_inside(a.that) > 1 { continue }
+        let rank: u64 = if a.by == c.function { 0 } else { 20 }
+        let when = if a.only_if.is_empty() { "" } else { ", if ${std.text.join(["`$g`" for g in a.only_if], " and ")}" }
+        ranked.push((rank + a.only_if.len(), "This must hold: `${a.that}`$when."))
+    }
+    // Equals stay in order.
+    let out: Vec<str> = []
+    for rank in 0..40u64 { for r in ranked { if std.num.min(r.0, 39) == rank { out.push(r.1.clone()) } } }
+    out
+}
+
+/// Whether `text` has `name` as a variable, and not as a member or a part of a longer name.
+priv fn speaks_of(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while std.text.find_sub_in(text, from, text.len(), name) is .Some(at) {
+        let end = at + name.len()
+        let starts = at == 0 || !is_word(text.byte(at - 1)) && text.byte(at - 1) != '.' && !(at > 1 && text.byte(at - 1) == '>' && text.byte(at - 2) == '-')
+        if starts && (end == text.len() || !is_word(text.byte(end))) { return true }
+        from = end
+    }
+    false
+}
+/// The most arrows in one name of `text`: two for `index->rd_index->indnatts`.
+priv fn steps_inside(text: str) -> u64 {
+    let (most, now): (u64, u64) = (0, 0)
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '-' && i + 1 < text.len() && text.byte(i + 1) == '>' { now += 1; if now > most { most = now } }
+        else if !is_word(b) && b != '.' && b != '>' { now = 0 }
+    }
+    most
+}
+priv fn is_word(b: u8) -> bool { b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
 /// On which minor versions an extension that calls it does not load. An inline function of a header can need a new function too.
 pub fn Claim.where_it_loads(c: Claim) -> Vec<str> {
     let out: Vec<str> = []

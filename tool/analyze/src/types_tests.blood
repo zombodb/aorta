@@ -1,6 +1,6 @@
 namespace analyze
 
-const INDEX: str = "rec\tInner\t8/4\nfield\tInner.a\t0\tint\nfield\tInner.b\t4\tint\nrec\tOuter\t32/8\nfield\tOuter.first\t0\tint\nfield\tOuter.in\t4\tInner\nfield\tOuter.next\t16\tOuterPtr\nfield\tOuter.list\t24\tshort[4]\nfield\tFlags.up\t1\tint\tbits\nrec\tEither\t4/4\nfield\tEither.x\t0\tint\nfield\tEither.y\t0\tint\nalias\tOuterPtr\tstruct Outer *\nalias\tInner\tstruct Inner\nalias\tKind\tenum Kind\nglobal\tTop\tOuterPtr\n"
+const INDEX: str = "rec\tInner\t8/4\nfield\tInner.a\t0\tint\nfield\tInner.b\t4\tint\nrec\tOuter\t32/8\nfield\tOuter.first\t0\tint\nfield\tOuter.in\t4\tInner\nfield\tOuter.next\t16\tOuterPtr\nfield\tOuter.list\t24\tshort[4]\nfield\tFlags.up\t1\tint\tbits\nrec\tEither\t4/4\nfield\tEither.x\t0\tint\nfield\tEither.y\t0\tint\nalias\tOuterPtr\tstruct Outer *\nalias\tInner\tstruct Inner\nalias\tKind\tenum Kind\nenum\tKind\tRED\t1\nenum\tKind\tBLUE\t2\nenum\tKind\tLAST\t2\nglobal\tTop\tOuterPtr\n"
 
 priv fn at(t: Types, c_type: str, off: u64, width: u64) -> str { if t.inside(Thing { text: "x", c_type: c_type.clone() }, off, width) is .Some(found) { "${found.text}: ${found.c_type}" } else { "none" } }
 
@@ -22,4 +22,10 @@ test "what has no name of its own gets none" {
     assert at(t, "Outer", 4, 64) == "none"
     assert at(t, "Flags", 0, 32) == "none"
     assert at(t, "Hidden", 0, 32) == "none"
+}
+
+test "a number of an enum has the constant's name, unless two share it" {
+    let t = read_types(INDEX)
+    assert t.constant("enum Kind", 1) == .Some("RED") && t.constant("const Kind", 1) == .Some("RED")
+    assert t.constant("Kind", 2) == .None && t.constant("Kind", 7) == .None && t.constant("int", 1) == .None
 }
