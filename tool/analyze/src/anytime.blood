@@ -1,0 +1,291 @@
+/// Which functions can be called at any time, also when no transaction is open.
+///
+/// The end of a transaction puts some of the server's variables back: it stores a constant in each, such as NULL in
+/// `CurrentResourceOwner`. Those are found in the code that ends one. A function can be called at any time if nothing in it, or below
+/// it, writes one of them, goes where one points, hands one on, or asserts or raises an error because of what one holds. To read one
+/// and to compare it is allowed. What a call through a pointer does is known if everything that the pointer can hold is.
+namespace analyze
+
+/// These end a transaction. What they and the functions that they call themselves store counts.
+const ENDS_ONE: str = "CommitTransaction CleanupTransaction"
+/// What a variable points at is as good as gone after one of these, though the variable still points there.
+const EMPTIES: str = "MemoryContextReset MemoryContextDelete"
+
+pub struct Anytime {
+    /// The places that the end of a transaction puts back, as formulas, and the number that each holds then, or `UNNAMED`.
+    pub reset: Map<u64, u64> = Map.new()
+    /// For each function why it is not proved: the function and the line that it comes from, and what happens there. None: it is proved.
+    pub why: Vec<Option<(u64, u64, str)>> = []
+    /// Those with an assertion or an error, in them or in what they call themselves, that is sure to come when no transaction is open.
+    pub fails: Vec<bool> = []
+}
+
+/// The values in a function that have a name in terms of memory: what it reads, and what the functions that it calls return.
+priv fn loads_of(mut t: Terms, e: Effects, returns: Vec<u64>, s: Steps, order: Vec<u64>) -> Map<u64, u64> {
+    let known: Map<u64, u64> = Map.new()
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        for m in s.blocks[order[i]].moves {
+            if m is .Load { to, at, width, member, .. } && at != UNNAMED {
+                let place = before(mut t, e, at, .Put(known.clone()))
+                if place != UNNAMED { let is = t.load(place, width, member); known.insert(to, is) }
+            }
+            if m is .Call { to, function, args, .. } && to != NO_VALUE && returns[function] != UNNAMED {
+                let given = [before(mut t, e, a, .Put(known.clone())) for a in args]
+                let is = t.given(returns[function], given)
+                if is != UNNAMED { known.insert(to, is) }
+            }
+        }
+    }
+    known
+}
+
+/// Whether `x` is an address that one of the places holds.
+priv fn Terms.points_from(t: Terms, x: u64, reset: Map<u64, u64>) -> bool {
+    if x == UNNAMED { return false }
+    match t.nodes[x] {
+        .Load { at, .. } => reset.contains(at) || t.points_from(at, reset),
+        .Offset { of, .. } | .Index { of, .. } => t.points_from(of, reset),
+        .Choice { yes, no, .. } => t.points_from(yes, reset) || t.points_from(no, reset),
+        _ => false,
+    }
+}
+
+/// Whether what `x` says depends on one of the places.
+priv fn Terms.reads_one(t: Terms, x: u64, reset: Map<u64, u64>, answers: Map<u64, u64>) -> bool {
+    if x == UNNAMED { return false }
+    if t.nodes[x] is .Load { at, .. } && reset.contains(at) || t.nodes[x] is .Answer { function, .. } && answers.contains(function) { return true }
+    t.parts(x).any({ p => t.reads_one(p, reset, answers) })
+}
+
+/// `x` as it is while no transaction is open, with what the places hold then and what functions answer.
+priv fn Terms.outside(mut t: Terms, x: u64, reset: Map<u64, u64>, answers: Map<u64, u64>) -> u64 {
+    t.change(x, { t, y => match t.nodes[y] {
+        .Load { at, .. } => if reset.lookup(at) is .Some(is) && is != UNNAMED { .New(is) } else { .Same },
+        .Answer { function, .. } => if answers.lookup(function) is .Some(is) && is != UNNAMED { .New(is) } else { .Same },
+        _ => .Same,
+    } })
+}
+
+/// The blocks that every way through a function takes that comes back.
+priv fn always_taken(s: Steps, order: Vec<u64>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for one in order {
+        // Whether some way from here comes back without it.
+        let around = [false for _ in s.blocks]
+        for b in order { around[b] = b != one && (s.blocks[b].exit is .Return(_) || s.blocks[b].exit.next().any({ n => around[n] })) }
+        if !around[0] { out.insert(one) }
+    }
+    out
+}
+
+/// What the end of a transaction puts back: each place with the number that it holds then, or `UNNAMED`.
+priv fn Graph.put_back(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, returns: Vec<u64>) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    let empties = g.named(EMPTIES)
+    let enders = g.named(ENDS_ONE)
+    let sure: Map<u64, u64> = Map.new()
+    for ender in enders {
+        let here: Map<u64, u64> = Map.new()
+        // Each function with the arguments that it gets: `AtEOXact_GUC(true, 1)` stores one less than its second.
+        let waiting: Vec<(u64, Vec<u64>, bool)> = [(ender, [], true)]
+        while (try waiting.pop()).ok() is .Some((id, given, always)) {
+            let known = loads_of(mut t, e, returns, all[id], order[id])
+            let taken = always_taken(all[id], order[id])
+            for b in order[id] { let i = all[id].blocks[b].moves.len(); while i > 0 {
+                i -= 1
+                match all[id].blocks[b].moves[i] {
+                    .Store { at, is, .. } => {
+                        let place = before(mut t, e, at, .Put(known.clone()))
+                        let holds = before(mut t, e, is, .Put(known.clone()))
+                        if place == UNNAMED { continue }
+                        place = t.given(place, given)
+                        if holds != UNNAMED { holds = t.given(holds, given) }
+                        if place == UNNAMED || t.about[place] { continue }
+                        let fixed = holds != UNNAMED && t.nodes[holds] is .Number(_)
+                        if fixed { if !out.contains(place) { out.insert(place, UNNAMED) } }
+                        // From the end back: the first one is the last.
+                        let is = if fixed && always && taken.contains(b) { holds } else { UNNAMED }
+                        if here.lookup(place) is .Some(so_far) { if id != ender && so_far != is { here.insert(place, UNNAMED) } } else { here.insert(place, is) }
+                    },
+                    .Call { function, args, .. } => {
+                        let args = [before(mut t, e, a, .Put(known.clone())) for a in args]
+                        if empties.contains(function) && !args.is_empty() && t.nodes[args[0]] is .Load { at, .. } && !t.about[at] { out.insert(at, UNNAMED); here.insert(at, UNNAMED) }
+                        else if id == ender && e.kinds[function] == .Inside { waiting.push((function, args, taken.contains(b))) }
+                    },
+                    _ => {},
+                }
+            } }
+        }
+        here.for_each { place, is => if ender == enders[0] { sure.insert(place, is) } else if sure.lookup(place) != .Some(is) { sure.insert(place, UNNAMED) } }
+    }
+    let all_places: Vec<u64> = []
+    out.for_each { place, _ => all_places.push(place) }
+    for place in all_places { if out.lookup(place) == .Some(UNNAMED) { out.insert(place, sure.lookup(place) ?? UNNAMED) } }
+    out
+}
+
+fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, returns: Vec<u64>) -> Anytime {
+    let out = Anytime { why: [.None for _ in all] }
+    // Without the code that ends one nobody knows what to look for, and nothing is proved.
+    let missing = [n.clone() for n in ENDS_ONE.split_whitespace() if !(g.find(n) is .Some(id) && g.functions[id].defined)]
+    if !missing.is_empty() { return Anytime { why: [.Some((id, 0, "there is no ${std.text.join(missing, " and no ")}")) for id in 0..all.len()], fails: [false for _ in all] } }
+    let reset = g.put_back(mut t, e, all, order, returns)
+    let none = t.list([])
+    let nobody: Map<u64, u64> = Map.new()
+    let answers: Map<u64, u64> = Map.new()
+    for id in 0..all.len() { if t.reads_one(returns[id], reset, nobody) { let is = t.outside(returns[id], reset, nobody); answers.insert(id, if t.nodes[is] is .Number(_) || is == TRUE || is == FALSE { is } else { UNNAMED }) } }
+    // What happens in each function itself: at a place, on a condition, or somewhere.
+    let events: Vec<Vec<(u64, u64, u64, str)>> = [[] for _ in all]
+    let guarded: Vec<Vec<Escape>> = [[] for _ in all]
+    // The blocks at whose end it is sure to fail.
+    let failing: Vec<Vec<(u64, u64)>> = [[] for _ in all]
+    let callers: Vec<Vec<u64>> = [[] for _ in all]
+    let outer = Externals.new()
+    for id in 0..all.len() {
+        let f = g.functions[id]
+        // What a failing assertion does comes too late to matter: the branch to it is looked at.
+        if e.kinds[id] == .Aside || f.name == "ExceptionalCondition" { continue }
+        if id == INDIRECT { out.why[id] = .Some((id, 0, "calls through a pointer")); continue }
+        if !f.places_called.is_empty() {
+            // A place that holds pointers: it does what any of the functions there does.
+            for place in f.places_called {
+                let holds = g.links_found.holds.lookup(place) ?? []
+                // One that is NULL wherever somebody fills it in is not called.
+                let unused = holds.is_empty() && (g.links_found.into.lookup(place) ?? []).contains(NOTHING)
+                if holds.is_empty() && !unused || g.unsure.contains(place) || holds.contains(INDIRECT) { out.why[id] = .Some((id, 0, "goes through a pointer")) }
+                for to in holds { callers[to].push(id) }
+            }
+            continue
+        }
+        if !f.defined { if outer.throws(f.name) is .Unknown | .Indirect { out.why[id] = .Some((id, 0, "is not in the source")) }; continue }
+        for s in f.sites { if s.to != INDIRECT { callers[s.to].push(id) } else { out.why[id] = .Some((id, s.line, "calls through a pointer")) } }
+        let known = loads_of(mut t, e, returns, all[id], order[id])
+        let asserts = false
+        // Whether some way from a block comes back.
+        let returning = [false for _ in all[id].blocks]
+        for b in order[id] { returning[b] = all[id].blocks[b].exit is .Return(_) || all[id].blocks[b].exit.next().any({ n => returning[n] }) }
+        for b in order[id] {
+            for i in 0..all[id].blocks[b].moves.len() {
+                let (line, what) = (0u64, "")
+                match all[id].blocks[b].moves[i] {
+                    .Load { at, .. } => { let place = before(mut t, e, at, .Put(known.clone())); if t.points_from(place, reset) { what = "goes where it points" } },
+                    .Store { at, .. } | .Fill { at, .. } => {
+                        let place = before(mut t, e, at, .Put(known.clone()))
+                        if reset.contains(place) { what = "changes it" } else if t.points_from(place, reset) { what = "goes where it points" }
+                    },
+                    .Call { args, line: here, .. } => for a in args { let x = before(mut t, e, a, .Put(known.clone())); if t.points_from(x, reset) { what = "hands it on"; line = here } },
+                    _ => {},
+                }
+                if what != "" { events[id].push((b, i, line, what.clone())); out.why[id] = .Some((id, line, what)) }
+            }
+            let .Fork { on, yes, no, .. } = all[id].blocks[b].exit else { continue }
+            let (yes_fails, no_fails) = (all[id].blocks[yes].exit is .Fail { .. }, all[id].blocks[no].exit is .Fail { .. })
+            if returning[yes] == returning[no] { continue }
+            let x = before(mut t, e, on, .Put(known.clone()))
+            if !t.reads_one(x, reset, answers) { continue }
+            if yes_fails || no_fails { asserts = true }
+            let is = t.outside(x, reset, answers)
+            if is == FALSE && returning[no] || is == TRUE && returning[yes] { continue }
+            let line = 1000000 + b
+            if is == FALSE || is == TRUE { failing[id].push((b, line)) }
+            events[id].push((b, all[id].blocks[b].moves.len(), line, if yes_fails || no_fails { "asserts something about it" } else { "raises an error because of it" }))
+            out.why[id] = .Some((id, 0, if yes_fails || no_fails { "asserts something about it" } else { "raises an error because of it" }))
+        }
+        if !asserts && f.asked_by_asserts.any({ a => answers.contains(a.0) }) { guarded[id].push(Escape { guards: none, to: id, line: 0 }); out.why[id] = .Some((id, 0, "asserts something about it")) }
+    }
+    // Everything from where one can get there, whatever the conditions are.
+    let queue: Vec<u64> = [id for id in 0..all.len() if out.why[id] is .Some(_)]
+    let at: u64 = 0
+    while at < queue.len() {
+        let id = queue[at]
+        at += 1
+        for caller in callers[id] { if out.why[caller] is .None && e.kinds[caller] != .Aside { out.why[caller] = out.why[id].clone(); queue.push(caller) } }
+    }
+    // Of those, the ones that a call can take there.
+    let can = [x is .Some(_) for x in out.why]
+    p.before = g.settled_first(t, all, p, p.members, can)
+    let after = [{ let list = calls[id].clone(); for f in p.before[id] { if !list.contains(f) { list.push(f) } }; list } for id in 0..all.len()]
+    let ways: Vec<Vec<Escape>> = [[] for _ in all]
+    let fixed = [!c for c in can]
+    let goals: Vec<Goal> = []
+    for id in 0..all.len() {
+        let calm: Set<u64> = Set.new()
+        if can[id] {
+            if e.kinds[id] != .Inside || order[id].is_empty() { ways[id] = [Escape { guards: none, to: id, line: 0 }]; fixed[id] = true }
+            else {
+                for c in g.functions[id].calls {
+                    if can[c.to] && c.to != INDIRECT && g.functions[c.to].places_called.is_empty() && !all[id].blocks.any({ b => b.moves.any({ m => if m is .Call { function, .. } { function == c.to } else { false } }) }) { ways[id] = [Escape { guards: none, to: c.to, line: c.line }]; fixed[id] = true }
+                }
+                for s in g.functions[id].sites { if s.to != INDIRECT && !g.functions[s.to].places_called.is_empty() && !can[s.to] { calm.insert(s.at) } }
+            }
+        }
+        goals.push(.Meets([(v.0, v.1, v.2) for v in events[id]], move calm))
+    }
+    for group in bottom_up(after) {
+        let circular = group.len() > 1 || after[group[0]].contains(group[0])
+        let waiting = [id for id in group if !fixed[id]]
+        let turns: u64 = 0
+        while !waiting.is_empty() {
+            turns += 1
+            let changed: Set<u64> = Set.new()
+            for id in waiting {
+                if fixed[id] { continue }
+                let found = escapes_of(g, mut t, e, p, ways, can, [], id, all[id], order[id], goals[id])
+                for x in guarded[id] { found.push(x) }
+                let now: Vec<Escape> = []
+                for x in found {
+                    let x = for_callers(mut t, x)
+                    let never = false
+                    for y in t.lists[x.guards].clone() { if t.outside(y, reset, answers) == FALSE { never = true } }
+                    if !never { now.push(x) }
+                }
+                now = few_escapes(mut t, now)
+                if turns > MOST_TURNS && !now.is_empty() { now = [Escape { guards: none, called: UNNAMED, ..now[0] }] }
+                if !same_escapes(now, ways[id]) { changed.insert(id) }
+                if now.any({ x => x.guards == none && x.called == UNNAMED }) { fixed[id] = true }
+                ways[id] = move now
+            }
+            if !circular { break }
+            waiting = [id for id in group if !fixed[id] && after[id].any({ to => changed.contains(to) })]
+        }
+    }
+    for id in 0..all.len() {
+        if !can[id] || e.kinds[id] != .Inside { continue }
+        if ways[id].is_empty() { out.why[id] = .None; continue }
+        // The first of the ways down to where it happens.
+        let (x, seen) = (ways[id][0], Set.new<u64>())
+        while x.to != id && seen.insert(x.to) && !ways[x.to].is_empty() && ways[x.to][0].to != x.to { x = ways[x.to][0] }
+        let what = if !g.functions[x.to].defined || !g.functions[x.to].places_called.is_empty() { "goes through a pointer" } else { "depends on one" }
+        for v in events[x.to] { if ways[x.to].any({ y => y.to == x.to && y.line == v.2 }) { what = v.3.clone(); x.line = v.2; break } }
+        let reason = (x.to, x.line, what)
+        // Through a pointer, it is what one of the functions there does.
+        if x.to == INDIRECT { for s in g.functions[id].sites { if s.line == x.line && s.to != INDIRECT && !g.functions[s.to].places_called.is_empty() && out.why[s.to] is .Some(deeper) { reason = deeper.clone() } } }
+        if reason.1 >= 1000000 { reason.1 = 0 }
+        out.why[id] = .Some(move reason)
+    }
+    // Further up, a condition that nobody could name may rule it out: `XLogInsert` runs without a transaction too.
+    let own = [ways[id].any({ x => x.to == id && failing[id].any({ v => v.1 == x.line }) }) for id in 0..all.len()]
+    out.fails = [own[id] || e.kinds[id] == .Inside && ways[id].any({ x => own[x.to] }) for id in 0..all.len()]
+    out.reset = move reset
+    out
+}
+
+/// Why a function may need a transaction, for `--evidence`.
+pub fn Graph.anytime_in_words(g: Graph, id: u64) -> str {
+    if id >= g.anytime.why.len() { return "" }
+    match g.anytime.why[id] {
+        .None => "  can be called at any time\n",
+        .Some((by, line, what)) => "  ${if g.anytime.fails[id] { "fails without" } else { "may need" }} a transaction: ${g.functions[by].name}:$line $what\n",
+    }
+}
+
+/// The places that the end of a transaction puts back, for `--evidence CommitTransaction`.
+pub fn Graph.reset_in_words(g: Graph, id: u64) -> str {
+    if !ENDS_ONE.split_whitespace().contains(g.functions[id].name) { return "" }
+    let names: Vec<str> = []
+    g.anytime.reset.for_each { x, is => names.push("${g.said(id, x) ?? "?"}${if is == UNNAMED { "" } else { " = ${g.said(id, is) ?? "?"}" }}") }
+    names.sort()
+    "  puts back: ${std.text.join(names, ", ")}\n"
+}

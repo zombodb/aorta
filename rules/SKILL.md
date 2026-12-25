@@ -180,7 +180,7 @@ One line of JSON. This is a real one:
 | `kept` | who still points at an argument afterwards: `{"param": ["result"]}`, `["session"]`, `["(the context)"]` or another parameter |
 | `ends` | `{"param": "yes"}`: the call frees, closes or takes it over |
 | `changes` | the parameters of which an earlier result may dangle or be overwritten after this call |
-| `state` | `anytime`, `transaction` or `snapshot` |
+| `state` | `anytime`, `transaction` or `snapshot`. `anytime` with the grade `proved` needs no answer |
 | `bare` | why no statement about the result is right. The caller gets a bare address |
 | `raw` | why no single statement about the call is right. The caller needs `pgsys.Raw` and answers for it |
 

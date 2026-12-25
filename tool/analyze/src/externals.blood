@@ -44,7 +44,7 @@ sigwait sin sinh sleep snprintf socket socketpair sprintf sqrt srand srand48 sra
 strchr strchrnul strcmp strcoll strcoll_l strcpy strcspn strdup strerror strerror_l strerror_r strftime strftime_l strlcat strlcpy strlen
 strncasecmp strncat strncmp strncpy strndup strnlen strpbrk strptime strrchr strsep strsignal strspn strstr strtod strtod_l strtof strtof_l strtok
 strtok_r strtol strtoll strtoul strtoull strxfrm strxfrm_l symlink sync sync_file_range syncfs syscall sysconf sysctl sysctlbyname sysinfo syslog system tan tanh tcgetattr
-tcsetattr tgamma time timegm times timingsafe_bcmp tolower tolower_l toupper toupper_l towlower towlower_l towupper towupper_l trunc truncate ttyname
+PQclear tcsetattr tgamma time timegm times timingsafe_bcmp tolower tolower_l toupper toupper_l towlower towlower_l towupper towupper_l trunc truncate ttyname
 tzset umask uname ungetc unlink unlinkat unsetenv uselocale usleep utime utimes vasprintf vfprintf vprintf vsnprintf vsprintf vsyslog
 wait wait4 waitid waitpid wcscoll wcscoll_l wcslen wcstombs wcstombs_l wcsxfrm wcsxfrm_l wctomb write writev
 _NSGetArgv __assert_fail __assert_rtn __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __ctype_get_mb_cur_max __darwin_check_fd_set_overflow

@@ -1,0 +1,186 @@
+namespace analyze
+
+/// A server with one transaction, whose end puts an owner, a state, a level and a depth back and empties a context.
+const ENDING_ONE: str = """
+source_filename = "src/backend/a.c"
+@Now = global ptr null, align 8
+@Owner = global ptr null, align 8
+@TopContext = global ptr null, align 8
+@Level = global i32 0, align 4
+@Settings = global i32 0, align 4
+@Unknown = global ptr null, align 8
+declare void @abort()
+declare void @print(ptr)
+define void @MemoryContextReset(ptr %context) {
+  store i32 0, ptr %context, align 4
+  ret void
+}
+define void @put_level(i32 %level) {
+  %less = add nsw i32 %level, -1
+  store i32 %less, ptr @Level, align 4
+  ret void
+}
+define void @CommitTransaction() {
+  %now = load ptr, ptr @Now, align 8
+  store i32 3, ptr %now, align 4
+  store ptr null, ptr @Owner, align 8
+  call void @put_level(i32 1)
+  %context = load ptr, ptr @TopContext, align 8
+  call void @MemoryContextReset(ptr %context)
+  store i32 0, ptr %now, align 4
+  ret void
+}
+define void @CleanupTransaction() {
+  %now = load ptr, ptr @Now, align 8
+  store ptr null, ptr @Owner, align 8
+  call void @put_level(i32 1)
+  store i32 0, ptr %now, align 4
+  ret void
+}
+define i1 @is_open() {
+  %now = load ptr, ptr @Now, align 8
+  %state = load i32, ptr %now, align 4
+  %is = icmp eq i32 %state, 2
+  ret i1 %is
+}
+define i32 @looks() {
+  %level = load i32, ptr @Level, align 4
+  ret i32 %level
+}
+define void @asserts() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %out, label %fail
+fail:
+  call void @ExceptionalCondition(ptr null, ptr null, i32 1)
+  unreachable
+out:
+  ret void
+}
+declare void @ExceptionalCondition(ptr, ptr, i32) noreturn
+define void @asserts_none_open() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %fail, label %out
+fail:
+  call void @ExceptionalCondition(ptr null, ptr null, i32 1)
+  unreachable
+out:
+  ret void
+}
+define void @refuses() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %out, label %fail
+fail:
+  call void @abort()
+  unreachable
+out:
+  ret void
+}
+define void @only_if_open() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %go, label %out
+go:
+  call void @asserts()
+  br label %out
+out:
+  ret void
+}
+define void @if_asked(i32 %how) {
+entry:
+  %is = icmp eq i32 %how, 0
+  br i1 %is, label %out, label %go
+go:
+  call void @asserts()
+  br label %out
+out:
+  ret void
+}
+define void @never_asks() {
+  call void @if_asked(i32 0)
+  ret void
+}
+define void @asks() {
+  call void @if_asked(i32 1)
+  ret void
+}
+define void @deepens() {
+  %level = load i32, ptr @Level, align 4
+  %more = add nsw i32 %level, 1
+  store i32 %more, ptr @Level, align 4
+  ret void
+}
+define void @hands_on() {
+  %context = load ptr, ptr @TopContext, align 8
+  call void @print(ptr %context)
+  ret void
+}
+define void @follows() {
+  %owner = load ptr, ptr @Owner, align 8
+  store i32 1, ptr %owner, align 4
+  ret void
+}
+define void @follows_if_there() {
+entry:
+  %owner = load ptr, ptr @Owner, align 8
+  %is = icmp eq ptr %owner, null
+  br i1 %is, label %out, label %go
+go:
+  store i32 1, ptr %owner, align 4
+  br label %out
+out:
+  ret void
+}
+define void @calls_what_it_gets(ptr %function) {
+  call void %function()
+  ret void
+}
+"""
+
+priv fn anytime_graph() -> Graph {
+    let g = Graph.new()
+    let m = Module.parse(ENDING_ONE.clone())
+    g.add(m, false)
+    g.find_demands()
+    g
+}
+priv fn Graph.is_anytime(g: Graph, name: str) -> bool { let id = g.find(name) ?? 0; id != 0 && g.anytime.why[id] is .None }
+
+test "what only looks, or asks for no transaction, can be called at any time" {
+    let g = anytime_graph()
+    for name in ["is_open", "looks", "asserts_none_open"] { assert g.is_anytime(name) }
+}
+
+test "an assertion, an error and a pointer that is NULL outside a transaction each need one" {
+    let g = anytime_graph()
+    for name in ["asserts", "refuses", "follows"] { assert !g.is_anytime(name) }
+    assert g.anytime.fails[g.find("asserts") ?? 0] && g.anytime.fails[g.find("refuses") ?? 0]
+}
+
+test "who changes what the end of a transaction puts back needs one, also if the end computes it" {
+    assert !anytime_graph().is_anytime("deepens")
+}
+
+test "memory that the end of a transaction empties is not handed on outside of one" {
+    assert !anytime_graph().is_anytime("hands_on")
+}
+
+test "a call that cannot get there outside a transaction does not count" {
+    let g = anytime_graph()
+    for name in ["only_if_open", "never_asks", "follows_if_there"] { assert g.is_anytime(name) }
+    for name in ["if_asked", "asks"] { assert !g.is_anytime(name) }
+}
+
+test "nothing is proved if the code that ends a transaction is not found" {
+    let g = Graph.new()
+    let m = Module.parse(ENDING_ONE.replace("@CleanupTransaction", "@TidyTransaction"))
+    g.add(m, false)
+    g.find_demands()
+    for name in ["is_open", "looks", "never_asks"] { assert !g.is_anytime(name) }
+}
+
+test "nobody knows what a function does that was handed in" {
+    assert !anytime_graph().is_anytime("calls_what_it_gets")
+}

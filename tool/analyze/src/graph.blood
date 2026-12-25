@@ -149,6 +149,8 @@ pub struct Graph {
     pub holding: Holding = Holding {}
     /// When each function can raise an error.
     pub escapes: Escapes = Escapes {}
+    /// Which functions need no transaction.
+    pub anytime: Anytime = Anytime {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }

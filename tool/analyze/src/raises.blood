@@ -26,6 +26,8 @@ struct Pointees {
     of_result: Map<(u64, u64), Vec<Escape>> = Map.new()
     /// The members that `of_result` is about, with the functions that store into them, directly or through calls.
     storing: Map<u64, Set<u64>> = Map.new()
+    /// All members that hold pointers to functions.
+    members: Vec<u64> = []
     /// The functions whose pointers each function can settle: they were walked before it.
     before: Vec<Vec<u64>> = []
 }
@@ -38,6 +40,9 @@ enum Goal {
     Returned(u64)
     /// What this member holds in the object that the move stores in a variable: the member, the block and the move.
     Stored(u64, u64, u64)
+    /// Something that happens at these places of the function: the block, the move before which it is, and the line. The calls
+    /// at these sites go through a pointer, but to nothing where it happens.
+    Meets(Vec<(u64, u64, u64)>, Set<u64>)
 }
 
 /// How far `ereport` goes that raises: anything above it ends the process, and to report less can raise too.
@@ -267,6 +272,8 @@ priv fn always_ends(t: Terms, ending: Vec<bool>, s: Steps, order: Vec<u64>) -> b
 priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<Vec<Escape>>, can: Vec<bool>, ending: Vec<bool>, id: u64, s: Steps, order: Vec<u64>, goal: Goal) -> Vec<Escape> {
     let none = t.list([])
     let raising = goal is .Raise
+    let calm: Set<u64> = if goal is .Meets(_, sites) { sites.clone() } else { Set.new() }
+    let spreads = raising || goal is .Meets(_, _)
     let same_value = steady(mut t, e, s)
     let fails = only_fails(s, order)
     let starts: Vec<Vec<Escape>> = [[] for _ in s.blocks]
@@ -309,6 +316,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     for x in now { let guards = t.lists[x.guards].clone(); guards.push(is); if possible(mut t, guards) is .Some(y) { kept.push(Escape { guards: y, ..x }) } }
                     now = few_escapes(mut t, kept)
                 }
+                if goal is .Meets(events, _) { for v in events { if v.0 == b && v.1 == i { now.push(Escape { guards: none, to: id, line: v.2 }) } } }
                 if i == 0 { break }
                 i -= 1
                 let m = s.blocks[b].moves[i].clone()
@@ -342,7 +350,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     if possible(mut t, guards) is .Some(y) { if p.settle(g, t, known, can, id, Escape { guards: y, called, ..x }) is .Some(x) { changed.push(x) } }
                 }
                 let settled_here = false
-                if raising && m is .Call { function, args, line, site, .. } && can[function] {
+                if spreads && m is .Call { function, args, line, site, .. } && can[function] && !calm.contains(site) {
                     let passed: Vec<u64> = []
                     for a in args { passed.push(if a == UNNAMED { UNNAMED } else { t.put(a, same_value) }) }
                     if e.kinds[function] != .Inside {
@@ -461,7 +469,14 @@ priv fn Graph.pointees(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
         }
         if sure && !holds.is_empty() { p.of_variable.insert((variable, member), move holds) }
     } }
-    // A function is walked after all that it can settle.
+    p.before = g.settled_first(t, all, p, members, can)
+    p.members = move members
+    p
+}
+
+/// For each function those whose pointers it can settle, as far as they matter: they have to be walked before it.
+fn Graph.settled_first(g: Graph, t: Terms, all: Vec<Steps>, p: Pointees, members: Vec<u64>, can: Vec<bool>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[] for _ in all]
     for id in 0..all.len() {
         let these: Vec<u64> = []
         for b in all[id].blocks { for m in b.moves { match m {
@@ -474,13 +489,13 @@ priv fn Graph.pointees(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
             _ => {},
         } }
         for (i, x) in b.pointers { if x != UNNAMED && b.moves[i] is .Call { site, .. } && g.in_table(t, all[id], id, site, x)  is .Some(all) { for f in all { these.push(f) } } } }
-        for f in these { if can[f] && f != id && !p.before[id].contains(f) { p.before[id].push(f) } }
+        for f in these { if can[f] && f != id && !out[id].contains(f) { out[id].push(f) } }
     }
-    p
+    out
 }
 
 /// Works out when each function can raise. `all` are the steps, with the arguments in the order of the C parameters.
-fn Graph.find_escapes(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> Escapes {
+fn Graph.find_escapes(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> (Escapes, Pointees) {
     let verdicts = g.verdicts(Externals.new())
     let can = [v != .No for v in verdicts.throws]
     let none = t.list([])
@@ -523,7 +538,7 @@ fn Graph.find_escapes(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order
         }
     }
     let when = [[x.guards for x in few_escapes(mut t, [Escape { called: UNNAMED, ..x } for x in list])] for list in ways]
-    Escapes { ways, when }
+    (Escapes { ways, when }, p)
 }
 
 /// Without what only the function itself can name.

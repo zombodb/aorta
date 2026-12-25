@@ -90,6 +90,8 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
         else { for p in 0..types.len() { g.claim_param(c, h, t, id, p, types, handles, structs, mut claim) } }
         let (need, grade) = match c.transaction[id] { .Always => ("transaction", Grade.Proved), .Sometimes => ("transaction", if c.steps[id] is .Some(n) && n <= NEAR { Grade.Shown } else { Grade.Strict }), .Nothing => if c.open_ended[id] { ("transaction", Grade.Strict) } else { ("anytime", Grade.Shown) } }
         if grade == .Strict && h.outside[id] { need = "anytime"; grade = .Shown }
+        // The assertions say what the calls do not, and what is proved needs no other sign.
+        if need == "anytime" && id < g.anytime.why.len() { if g.anytime.fails[id] && !own.starts[id] && !h.outside[id] { need = "transaction" } else if g.anytime.why[id] is .None { grade = .Proved } }
         // What ends the transaction cannot ask for the service that says there is one.
         if own.closes[id] && grade != .Proved { need = "anytime"; grade = .Shown }
         claim.state = need.clone()
