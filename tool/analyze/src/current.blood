@@ -18,6 +18,18 @@ pub struct Currents {
     pub sources: Vec<u64> = []
     /// For the others the function that it comes from.
     pub because: Vec<u64> = []
+    /// The contexts that the new memory in the result of each function is in.
+    pub homes: Vec<Vec<u64>> = []
+    /// Where the two ways to find those differ.
+    pub differ: Vec<str> = []
+}
+
+/// What a walk through the functions needs, kept for questions that come up after all functions are read.
+pub struct Walker {
+    all: Vec<Steps>
+    order: Vec<Vec<u64>>
+    e: Effects
+    p: Pointees
 }
 
 priv fn formulas(found: Vec<Escape>) -> Vec<u64> {
@@ -28,7 +40,7 @@ priv fn formulas(found: Vec<Escape>) -> Vec<u64> {
     out
 }
 
-fn Graph.find_currents(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> Currents {
+fn Graph.find_currents(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> (Currents, Pointees) {
     let variable = t.global(CURRENT)
     let unnamed = t.text("")
     let same = t.load(variable, 64, unnamed)
@@ -95,7 +107,7 @@ fn Graph.find_currents(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
                     _ => {},
                 }
                 if members.is_empty() { continue }
-                let found = formulas([for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .Then(variable, is, b, i))])
+                let found = formulas([for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .Then(variable, is, b, i, true))])
                 for member in members {
                     // Another store there would win over it.
                     let so_far = kept.lookup(member) ?? true
@@ -112,7 +124,7 @@ fn Graph.find_currents(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
     let pointed: Set<u64> = Set.new()
     for list in g.links_found.holds.values_view() { for id in list { pointed.insert(id) } }
     for id in 0..all.len() { if pointed.contains(id) && g.functions[id].defined && !(out.after[id].is_empty() || out.after[id] == [same]) { out.strays.push(id) } }
-    out
+    (move out, move p)
 }
 
 /// What the current memory context is after a call, for `--evidence`.
@@ -121,12 +133,13 @@ pub fn Graph.current_in_words(g: Graph, id: u64) -> str {
     if id >= c.after.len() { return "" }
     let list = c.after[id]
     if list.is_empty() { return "  never returns\n" }
-    if list == [c.same] { return "  leaves the current memory context alone\n" }
+    let homes = if id < c.homes.len() && !c.homes[id].is_empty() { "  its new memory is in: ${std.text.join([if x == UNNAMED { "nobody knows which" } else { g.said(id, x) ?? "one without a name in C" } for x in c.homes[id]], ", or ")}\n" } else { "" }
+    if list == [c.same] { return "  leaves the current memory context alone\n$homes" }
     let way = ""
     let x = id
     while c.because[x] != INDIRECT { x = c.because[x]; way.push(" < ${g.functions[x].name}") }
     let words = [if x == UNNAMED { "nobody knows which" } else if x == c.same { "the one before" } else { g.said(id, x) ?? "one without a name in C" } for x in list]
-    "  the current memory context afterwards: ${std.text.join(words, ", or ")}$way\n"
+    "  the current memory context afterwards: ${std.text.join(words, ", or ")}$way\n$homes"
 }
 
 /// How many functions leave it alone, for the summary of a run with `--evidence CurrentMemoryContext`.
@@ -137,5 +150,5 @@ pub fn Graph.currents_in_words(g: Graph) -> str {
         if !g.functions[id].defined { continue }
         if c.after[id].is_empty() { never += 1 } else if c.after[id] == [c.same] { alone += 1 } else if c.after[id].contains(UNNAMED) { open += 1 } else { named += 1 }
     }
-    "The current memory context: $alone functions leave it alone, $named switch to one that has a name, $open to one that nobody knows, $never do not return\n  do not return: ${std.text.join([g.functions[id].name.clone() for id in 0..c.after.len() if c.after[id].is_empty() && g.functions[id].defined], " ")}\n  called through a pointer, and may switch: ${std.text.join([g.functions[id].name.clone() for id in c.strays], " ")}\n  nobody knows because of: ${std.text.join([g.functions[id].name.clone() for id in c.sources], " ")}\n"
+    "The current memory context: $alone functions leave it alone, $named switch to one that has a name, $open to one that nobody knows, $never do not return\n  do not return: ${std.text.join([g.functions[id].name.clone() for id in 0..c.after.len() if c.after[id].is_empty() && g.functions[id].defined], " ")}\n  called through a pointer, and may switch: ${std.text.join([g.functions[id].name.clone() for id in c.strays], " ")}\n  nobody knows because of: ${std.text.join([g.functions[id].name.clone() for id in c.sources], " ")}\n${std.text.join(["  context of the result: $x\n" for x in c.differ], "")}"
 }

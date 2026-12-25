@@ -248,3 +248,88 @@ done:
 test "a write through a pointer that can be one of several variables can change each" {
     for name in ["either", "chosen", "asks"] { assert current_after_in(ONE_OF_TWO, name) == "the current memory context afterwards: context, or the one before" }
 }
+
+/// Memory in the current context, in one that a struct holds, in one made for it, and more room for what was there.
+const MAKES: str = """
+source_filename = "src/backend/d.c"
+%struct.Owner = type { i64, ptr }
+@CurrentMemoryContext = global ptr null, align 8
+define ptr @palloc(i64 %size) {
+  ret ptr null
+}
+define ptr @repalloc(ptr %pointer, i64 %size) {
+  ret ptr null
+}
+define ptr @AllocSetContextCreateInternal(ptr %parent) {
+  ret ptr null
+}
+define ptr @GetMemoryChunkContext(ptr %pointer) {
+  ret ptr null
+}
+define ptr @plain() {
+  %x = call ptr @palloc(i64 8)
+  ret ptr %x
+}
+define ptr @for_owner(ptr %owner) {
+  %old = load ptr, ptr @CurrentMemoryContext, align 8
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %owner, i32 0, i32 1
+  %its = load ptr, ptr %at, align 8, !tbaa !1
+  store ptr %its, ptr @CurrentMemoryContext, align 8
+  %x = call ptr @palloc(i64 8)
+  store ptr %old, ptr @CurrentMemoryContext, align 8
+  ret ptr %x
+}
+define ptr @below(ptr %parent) {
+  %own = call ptr @AllocSetContextCreateInternal(ptr %parent)
+  store ptr %own, ptr @CurrentMemoryContext, align 8
+  %x = call ptr @palloc(i64 8)
+  ret ptr %x
+}
+define ptr @grows(ptr %owner, i32 %n) {
+entry:
+  %first = call ptr @for_owner(ptr %owner)
+  br label %turn
+turn:
+  %x = phi ptr [ %first, %entry ], [ %more, %turn ]
+  %i = phi i32 [ 0, %entry ], [ %next, %turn ]
+  %more = call ptr @repalloc(ptr %x, i64 16)
+  %next = add nsw i32 %i, 1
+  %is = icmp slt i32 %next, %n
+  br i1 %is, label %turn, label %done
+done:
+  ret ptr %more
+}
+define ptr @same_or_new(ptr %a, i1 %keep) {
+entry:
+  br i1 %keep, label %done, label %new
+new:
+  %x = call ptr @palloc(i64 8)
+  br label %done
+done:
+  %y = phi ptr [ %a, %entry ], [ %x, %new ]
+  ret ptr %y
+}
+define ptr @grows_either(ptr %a, i1 %keep) {
+  %x = call ptr @same_or_new(ptr %a, i1 %keep)
+  %y = call ptr @repalloc(ptr %x, i64 16)
+  ret ptr %y
+}
+!1 = !{!2, !4, i64 8}
+!2 = !{!"Owner", !3, i64 0, !4, i64 8}
+!3 = !{!"long", !5, i64 0}
+!4 = !{!"any pointer", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+"""
+
+test "the context of new memory is known at the start of the function that gives it back" {
+    let g = Graph.new()
+    let m = Module.parse(MAKES.clone())
+    g.add(m, false)
+    let c = g.contracts()
+    for (name, home) in [("plain", "current"), ("for_owner", "held0"), ("below", "given0"), ("grows", "held0"), ("same_or_new", "current"), ("grows_either", "held0,current")] {
+        let id = g.find(name) ?? 0
+        let all = in_short(c.homes[id])
+        assert "$name $all" == "$name $home"
+    }
+}

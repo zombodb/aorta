@@ -126,6 +126,7 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
 | `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, or fails because of it. |
 | `current.blood` | Finds which memory context is current after each function: the one before, one with a name, or nobody knows. `CurrentMemoryContext` is a variable like any other here. Code behind a pointer is taken to leave it alone; `--evidence MemoryContextSwitchTo` lists the functions called that way that may not. |
+| `homes.blood` | Says in which memory context the new memory in a result is: it follows the context back from the call that makes the memory to where the function starts. Contexts are known there as `estate->es_query_cxt`, say. |
 | `habits.blood` | Finds functions that switch a lock on and off, what must be locked or filled, and what runs without a transaction. |
 | `terms.blood`, `steps.blood` | Say what each value is, as a formula over parameters and memory, in as many bits as C has there. |
 | `demands.blood` | Walks each function backwards from its assertions to what must be true at the call, and through all callers. |

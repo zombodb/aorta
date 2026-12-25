@@ -153,6 +153,7 @@ pub struct Graph {
     pub anytime: Anytime = Anytime {}
     /// Which memory context is current after each function.
     pub currents: Currents = Currents {}
+    pub walker: Option<Walker> = .None
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }

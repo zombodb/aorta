@@ -115,7 +115,13 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     let disposals = g.disposals()
     g.cancel(mut disposals)
     let (keeps, shared, linked, inside) = g.keeps()
-    let (homes, left) = g.homes()
+    let t = std.mem.replace(mut g.terms, Terms.new())
+    let walker = std.mem.replace(mut g.walker, .None)
+    let found: Vec<Vec<Home>> = []
+    if walker is .Some(w) { let w = move w; let (contexts, all) = g.find_contexts(mut t, mut w); g.currents.homes = move contexts; found = move all }
+    g.terms = move t
+    let (homes, left, differ) = g.homes(found)
+    g.currents.differ = move differ
     let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
     c.uses = g.argument_uses()
     c.counts = g.count(c)

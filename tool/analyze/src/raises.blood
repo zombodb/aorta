@@ -57,7 +57,8 @@ enum Goal {
     /// What the function returns, where that can be what this variable held.
     Result(u64)
     /// What this variable, or this formula if it is not `UNNAMED`, holds just before a move: the block and the move.
-    Then(u64, u64, u64, u64)
+    /// With `false` no condition is looked at.
+    Then(u64, u64, u64, u64, bool)
 }
 
 /// How far `ereport` goes that raises: anything above it ends the process, and to report less can raise too.
@@ -287,7 +288,7 @@ priv fn always_ends(t: Terms, ending: Vec<bool>, s: Steps, order: Vec<u64>) -> b
 priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<Vec<Escape>>, can: Vec<bool>, ending: Vec<bool>, id: u64, s: Steps, order: Vec<u64>, goal: Goal) -> Vec<Escape> {
     let none = t.list([])
     let raising = goal is .Raise
-    let variable = match goal { .After(v, _) => v, .Result(v) => v, .Then(v, _, _, _) => v, _ => UNNAMED }
+    let variable = match goal { .After(v, _) => v, .Result(v) => v, .Then(v, _, _, _, _) => v, _ => UNNAMED }
     let calm: Set<u64> = if goal is .Meets(_, sites) { sites.clone() } else { Set.new() }
     let spreads = raising || goal is .Meets(_, _)
     let same_value = steady(mut t, e, s)
@@ -307,7 +308,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
             let asserted = next.any({ n => fails[n] })
             for n in next {
                 if starts[n].is_empty() { continue }
-                let on = if asserted || goal is .After(_, false) { [] } else { s.asked(mut t, b, n) }
+                let on = if asserted || goal is .After(_, false) || goal is .Then(_, _, _, _, false) { [] } else { s.asked(mut t, b, n) }
                 let values: Map<u64, u64> = Map.new()
                 for j in s.blocks[n].joins { let is = UNNAMED; for f in j.from { if f.0 == b { is = f.1 } }; values.insert(j.to, is) }
                 for x in starts[n].clone() {
@@ -335,7 +336,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     now = few_escapes(mut t, kept)
                 }
                 if goal is .Meets(events, _) { for v in events { if v.0 == b && v.1 == i { now.push(Escape { guards: none, to: id, line: v.2 }) } } }
-                if goal is .Then(_, is, block, before_it) && b == block && i == before_it { let unnamed = t.text(""); now.push(Escape { guards: none, called: if is == UNNAMED { t.load(variable, 64, unnamed) } else { is }, to: id, line: 0 }) }
+                if goal is .Then(_, is, block, before_it, _) && b == block && i == before_it { let unnamed = t.text(""); now.push(Escape { guards: none, called: if is == UNNAMED { t.load(variable, 64, unnamed) } else { is }, to: id, line: 0 }) }
                 if i == 0 { break }
                 i -= 1
                 let m = s.blocks[b].moves[i].clone()
