@@ -126,6 +126,7 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     if a.asserts_open is .Some(true) { k.asserts_open = .Some(true) }
     k.locking = both_lock(k.locking, a.locking)
     if a.locking_open is .Some(true) { k.locking_open = .Some(true) }
+    if !(a.ends_nothing is .Some(true)) { k.ends_nothing = .None }
     for i in 0..k.params.len() {
         if i >= a.params.len() { break }
         let (x, p) = (a.params[i].clone(), k.params[i].clone())

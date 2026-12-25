@@ -86,6 +86,7 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         // If the major itself never raises, but another does, nothing is known of when.
         out.raises_if = own.raises_if.clone()
         out.locking_open = own.locking_open
+        out.ends_nothing = own.ends_nothing
         if own.locks != "" { out.locks = own.locks.clone() }
         for i in 0..out.params.len() {
             out.params[i].name = own.params[i].name.clone()

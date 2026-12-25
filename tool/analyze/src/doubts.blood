@@ -5,7 +5,10 @@ namespace analyze
 
 fn doubt(mut c: rules.Claim) {
     if !c.open.is_empty() { return }
-    if c.c_type == "void (void)" { c.open.push("${rules.DOUBT}what it does to things that others hold: nothing in its signature shows that"); return }
+    if c.c_type == "void (void)" {
+        if !(c.ends_nothing is .Some(true)) { c.open.push("${rules.DOUBT}what it does to things that others hold: nothing in its signature shows that") }
+        return
+    }
     let lasting = c.result != "value" && c.result != "void"
     for i in 0..c.params.len() {
         let p = c.params[i]
@@ -13,9 +16,35 @@ fn doubt(mut c: rules.Claim) {
         if p.c_type.ends_with("**") { c.open.push("${rules.DOUBT}what ${p.name} leads to afterwards, and how long that lasts") }
         else if p.c_type == "Datum" || p.c_type.ends_with("void *") {
             // Somewhere it must have gone: into the result, or into something that the function writes.
-            let elsewhere = lasting
+            // A result that is proved to point into it is no other place: it cannot outlive the argument.
+            let elsewhere = lasting && !(c.result_grade == "proved" && c.from.contains(p.name))
             for j in 0..c.params.len() { if j != i && c.params[j].written.contains("written") { elsewhere = true } }
             if elsewhere && p.kept.is_empty() { c.open.push("${rules.DOUBT}whether something keeps what ${p.name} points at") }
         }
     }
+}
+
+/// These free or close what no caller hands on as such, in addition to `DISPOSERS`.
+const ALSO_END: str = "realloc munmap shmdt freeaddrinfo freelocale"
+
+/// Which functions reach nothing that frees something, closes it, takes it from an owner or changes which locks are held. A call through a pointer that
+/// can hold a function that nobody knows may do all of that.
+fn Graph.ends_nothing(g: Graph, c: Contracts) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for id in 0..g.functions.len() {
+        let f = g.functions[id]
+        let (locks, more) = g.lock_claims(id)
+        let unknown = id == INDIRECT || f.places_called.any({ p => g.unsure.contains(p) || g.links_found.holds.lookup(p) is .None || (g.links_found.holds.lookup(p) ?? []).any({ x => x == INDIRECT }) })
+        out.push(c.disposals[id].is_empty() && !ALSO_END.split_whitespace().contains(f.name) && !unknown && locks.is_empty() && !more)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for id in 0..out.len() {
+            if !out[id] { continue }
+            let f = g.functions[id]
+            if f.sites.any({ s => !out[s.to] }) || f.places_called.any({ p => (g.links_found.holds.lookup(p) ?? []).any({ x => !out[x] }) }) { out[id] = false; changed = true }
+        }
+    }
+    out
 }

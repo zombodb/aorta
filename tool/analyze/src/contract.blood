@@ -450,8 +450,12 @@ priv fn add_keep(mut out: Vec<Keep>, param: u64, place: KeptIn) -> bool {
 fn Graph.null_results(g: Graph) -> Vec<Null> {
     let out: Vec<Null> = [if f.defined { .Never } else { .Unknown } for f in g.functions]
     let fixed: Set<u64> = Set.new()
-    for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() {
-        if g.ids.lookup(name) is .Some(id) && !name.contains("extended") && !name.contains("Extended") { out[id] = .Never; fixed.insert(id) }
+    for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() { if g.ids.lookup(name) is .Some(id) { out[id] = .Never; fixed.insert(id) } }
+    // An allocator raises if there is no memory, except those that can be told to return NULL.
+    for _ in 0..fixed.len() {
+        let may = [id for id in fixed.items_view() if g.functions[id].defined && g.functions[id].nulls.any({ n => match n.why { .Constant => true, .Call(at) => g.functions[id].site(at) is .Some(i) && known_maker(g, g.functions[id].sites[i].to) && !fixed.contains(g.functions[id].sites[i].to), _ => false } })]
+        if may.is_empty() { break }
+        for id in may { let _ = fixed.remove(id) }
     }
     let changed = true
     while changed {
@@ -464,6 +468,12 @@ fn Graph.null_results(g: Graph) -> Vec<Null> {
     }
     out
 }
+
+priv fn known_maker(g: Graph, id: u64) -> bool { "$IN_CURRENT $IN_GIVEN".split_whitespace().contains(g.functions[id].name) }
+
+/// Whether a function has a result but never gets to it. Those are what a build without some feature has in place of the real ones: they
+/// only raise, and show nothing about a build that has it.
+fn Function.is_left_out(f: Function) -> bool { f.defined && !f.trace.blocks.is_empty() && !f.goes_from(0, 0, { _ => false }).1 }
 
 priv fn rank(n: Null) -> u64 { match n { .Never => 0, .Unknown => 1, .Maybe { .. } => 2 } }
 priv fn conditions(n: Null) -> u64 { if n is .Maybe { never_if } { never_if.len() } else { 0 } }

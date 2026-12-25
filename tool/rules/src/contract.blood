@@ -102,6 +102,9 @@ pub struct Claim {
     /// What it does to the server's locks that a caller can name. `locking_open`: there can be more.
     @std.Json(omit_empty: true) pub locking: Vec<LockClaim> = []
     @std.Json(omit_empty: true) pub locking_open: Option<bool> = .None
+    /// True if nothing that the call can reach frees memory, closes something, takes something from an owner or changes which
+    /// lightweight locks are held. Counts, such as the pin of a portal, and spinlocks do not show here.
+    @std.Json(omit_empty: true) pub ends_nothing: Option<bool> = .None
     /// What is not known but does not keep the function from being used.
     @std.Json(omit_empty: true) pub notes: Vec<str> = []
     /// From an answer in rules/reviewed.jsonl, never in this file: what an author must know, and why it is not in `pgapi`.
