@@ -79,3 +79,16 @@ test "a condition about a parameter is one about the argument of a call" {
     assert t.given(null, [global]) == TRUE
     assert t.source(there) == global
 }
+
+test "what a part becomes is not changed once more" {
+    let t = Terms.new()
+    let v = t.value(0)
+    let less = t.offset(v, -1)
+    let values: Map<u64, u64> = Map.new()
+    values.insert(0, less)
+    assert t.put(t.offset(v, 1), values) == v
+    // A caller that passes its own second parameter on as the first, and one more than that.
+    let (first, second) = (t.param(0), t.param(1))
+    let more = t.offset(second, 1)
+    assert t.given(t.offset(first, -1), [more, ZERO]) == second
+}

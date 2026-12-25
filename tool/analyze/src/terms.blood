@@ -311,30 +311,32 @@ pub fn Terms.test(mut t: Terms, is: Is, a: u64, b: u64, width: u64) -> u64 {
 /// `x` with its innermost parts first put through `change`, which may say of any part that it is something else now.
 pub fn Terms.change(mut t: Terms, x: u64, change: (Terms, u64) -> Becomes) -> u64 {
     let known: Map<u64, u64> = Map.new()
-    t.changed(x, change, mut known)
+    t.changed(x, false, change, mut known)
 }
-priv fn Terms.changed(mut t: Terms, x: u64, change: (Terms, u64) -> Becomes, mut known: Map<u64, u64>) -> u64 {
+/// `once`: only what has no parts is put through `change`. What it becomes can look like something that is still to be
+/// changed: with `i - 1` for `i`, `i + 1` is `i`, and stays that.
+priv fn Terms.changed(mut t: Terms, x: u64, once: bool, change: (Terms, u64) -> Becomes, mut known: Map<u64, u64>) -> u64 {
     if x < 4 { return x }
     if known.lookup(x) is .Some(y) { return y }
     let y = match t.nodes[x] {
-        .Load { at, width, member } => { let at = t.changed(at, change, mut known); t.load(at, width, member) },
-        .Offset { of, by } => { let of = t.changed(of, change, mut known); t.offset(of, by) },
-        .Index { of, by } => { let of = t.changed(of, change, mut known); let by = t.changed(by, change, mut known); t.index(of, by) },
-        .Sum { math, a, b, width } => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.sum(math, a, b, width) },
-        .Wide { of, from } => { let of = t.changed(of, change, mut known); t.wide(of, from) },
-        .Low { of, width } => { let of = t.changed(of, change, mut known); t.low(of, width) },
-        .Test { is, a, b, width } => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.test(is, a, b, width) },
-        .Both(a, b) => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.both(a, b) },
-        .Either(a, b) => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.either(a, b) },
-        .Choice { on, yes, no } => { let on = t.changed(on, change, mut known); let yes = t.changed(yes, change, mut known); let no = t.changed(no, change, mut known); t.choice(on, yes, no) },
+        .Load { at, width, member } => { let at = t.changed(at, once, change, mut known); t.load(at, width, member) },
+        .Offset { of, by } => { let of = t.changed(of, once, change, mut known); t.offset(of, by) },
+        .Index { of, by } => { let of = t.changed(of, once, change, mut known); let by = t.changed(by, once, change, mut known); t.index(of, by) },
+        .Sum { math, a, b, width } => { let a = t.changed(a, once, change, mut known); let b = t.changed(b, once, change, mut known); t.sum(math, a, b, width) },
+        .Wide { of, from } => { let of = t.changed(of, once, change, mut known); t.wide(of, from) },
+        .Low { of, width } => { let of = t.changed(of, once, change, mut known); t.low(of, width) },
+        .Test { is, a, b, width } => { let a = t.changed(a, once, change, mut known); let b = t.changed(b, once, change, mut known); t.test(is, a, b, width) },
+        .Both(a, b) => { let a = t.changed(a, once, change, mut known); let b = t.changed(b, once, change, mut known); t.both(a, b) },
+        .Either(a, b) => { let a = t.changed(a, once, change, mut known); let b = t.changed(b, once, change, mut known); t.either(a, b) },
+        .Choice { on, yes, no } => { let on = t.changed(on, once, change, mut known); let yes = t.changed(yes, once, change, mut known); let no = t.changed(no, once, change, mut known); t.choice(on, yes, no) },
         .Answer { function, args } => {
             let given: Vec<u64> = []
-            for a in t.lists[args].clone() { given.push(t.changed(a, change, mut known)) }
+            for a in t.lists[args].clone() { given.push(t.changed(a, once, change, mut known)) }
             t.answer(function, given)
         },
         _ => x,
     }
-    let y = match change(t, y) { .Same => y, .Lost => UNNAMED, .New(z) => z }
+    let y = if once && !t.parts(x).is_empty() { y } else { match change(t, y) { .Same => y, .Lost => UNNAMED, .New(z) => z } }
     known.insert(x, y)
     y
 }
@@ -349,13 +351,15 @@ pub fn Terms.has(t: Terms, x: u64, v: u64) -> bool {
 /// `x` with other formulas for the values of the function.
 pub fn Terms.put(mut t: Terms, x: u64, values: Map<u64, u64>) -> u64 {
     if !t.open[x] { return x }
-    t.change(x, { t, y => if t.nodes[y] is .Value(v) && values.lookup(v) is .Some(to) { .New(to) } else { .Same } })
+    let known: Map<u64, u64> = Map.new()
+    t.changed(x, true, { t, y => if t.nodes[y] is .Value(v) && values.lookup(v) is .Some(to) { .New(to) } else { .Same } }, mut known)
 }
 
 /// `x`, said of a function's parameters, for one call with these arguments.
 pub fn Terms.given(mut t: Terms, x: u64, args: Vec<u64>) -> u64 {
     if !t.about[x] { return x }
-    t.change(x, { t, y => if t.nodes[y] is .Param(p) { if p < args.len() { .New(args[p]) } else { .Lost } } else { .Same } })
+    let known: Map<u64, u64> = Map.new()
+    t.changed(x, true, { t, y => if t.nodes[y] is .Param(p) { if p < args.len() { .New(args[p]) } else { .Lost } } else { .Same } }, mut known)
 }
 
 /// Where the object begins that an address points into.
