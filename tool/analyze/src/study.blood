@@ -31,6 +31,9 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
     let structs = read_structs(r.index)
     r.graph.link(read_members(r.index))
     r.graph.types = read_types(r.index)
+    let headers: Vec<str> = []
+    walk(r.tree, "src/include", mut headers)?
+    for file in headers { if file.ends_with(".h") { r.graph.types.read_names(std.sys.Fs.read_text("${r.tree}/$file")?) } }
     let contracts = r.graph.contracts()
     let unclear: Set<u64> = Set.new()
     let pairs = r.graph.pairs(mut unclear)
@@ -53,6 +56,9 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
         for k in 0..claims[i].params.len() { if claims[i].params[k].null != "" && asserts.any({ a => a.only_if.is_empty() && a.that == "${claims[i].params[k].name} != NULL" }) { claims[i].params[k].null = "never"; claims[i].params[k].null_grade = "proved" } }
         claims[i].asserts = asserts
         if more { claims[i].asserts_open = .Some(true) }
+        let (locking, more) = r.graph.lock_claims(id)
+        claims[i].locking = locking
+        if more { claims[i].locking_open = .Some(true) }
         for k in 0..claims[i].params.len() { r.graph.claim_sizes(id, mut claims[i].params[k]) }
     }
     let changes = r.graph.claim_changes(contracts, mut claims, ids)

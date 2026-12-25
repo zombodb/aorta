@@ -14,7 +14,8 @@ priv fn Graph.in_words(g: Graph, id: u64, x: u64, inside: bool) -> Option<str> {
         .Global(name) => { let _ = g.types.globals.lookup(t.texts[name])?; return .Some("&${t.texts[name]}") },
         .Code(name) => { let to = (try std.num.parse_u64(t.texts[name])).ok() ?? 0; return .Some(g.functions[to].name.clone()) },
         .Load { .. } => return .Some(g.typed(id, x)?.text),
-        .Offset { of, by } => if by < 0 && by > -1000000 { "${g.in_words(id, of, true)?} - ${0 - by}" } else { "${g.in_words(id, of, true)?} + $by" },
+        // In a sum it stays a number of bytes: C would count elements.
+        .Offset { of, by } => if !inside && g.address_in_words(id, x, "") is .Some(name) { return .Some(name) } else if by < 0 && by > -1000000 { "${g.in_words(id, of, true)?} - ${0 - by}" } else { "${g.in_words(id, of, true)?} + $by" },
         .Index { of, by } => "${g.in_words(id, of, true)?} + ${g.in_words(id, by, true)?}",
         .Wide { of, .. } => return g.in_words(id, of, inside),
         .Low { of, width } => "${g.in_words(id, of, true)?} & ${(1u64 << width) - 1}",
@@ -78,7 +79,11 @@ priv fn Graph.read_in_words(g: Graph, id: u64, at: u64, width: u64, member: u64)
     let (object, off) = if t.nodes[at] is .Offset { of, by } { (of, by) } else { (at, 0i64) }
     if off < 0 { return .None }
     let whole = g.pointed_at(id, object)?
-    if whole.c_type != "" { return g.types.inside(whole, off.to_u64(), width) }
+    if whole.c_type != "" {
+        let there = g.types.inside(whole, off.to_u64(), width)
+        // Behind a `char *` can be anything.
+        if there is .Some(_) || g.types.plain(whole.c_type) != "char" { return there }
+    }
     if off == 0 && t.nodes[object] is .Global(_) { return .Some(whole) }
     // A struct that no header has. clang says which one it is, and calls the address of each member but the first by its name.
     let words = t.texts[member].split_whitespace()
@@ -103,9 +108,24 @@ priv fn Graph.pointed_at(g: Graph, id: u64, object: u64) -> Option<Thing> {
         _ => {
             let pointer = g.typed(id, object)?
             let one = g.types.below(pointer.c_type)
+            // A pointer to anything says no more than one without a type.
+            if g.types.plain(one) == "void" { one = "" }
             .Some(Thing { text: "${pointer.text}->", c_type: one })
         },
     }
+}
+
+/// The address of something that has a name, of the type `want` if that is not "".
+fn Graph.address_in_words(g: Graph, id: u64, x: u64, want: str) -> Option<str> {
+    let t = g.terms
+    let (of, by) = if t.nodes[x] is .Offset { of, by } { (of, by) } else { (x, 0i64) }
+    let variable = match t.nodes[of] { .Global(name) => t.texts[name].clone(), .Load { at, .. } => if t.nodes[at] is .Global(name) { t.texts[name].clone() } else { "" }, _ => "" }
+    if variable != "" && by != 0 && g.types.element(variable, by) is .Some(name) { return .Some(name) }
+    if by < 0 || by == 0 && want == "" { return .None }
+    let whole = g.pointed_at(id, of)?
+    if whole.c_type == "" || by == 0 && g.types.plain(whole.c_type) == want { return .None }
+    let member = g.types.member_at(whole, by.to_u64(), want)?
+    .Some("&${arrows(member.text)}")
 }
 
 /// A value with its type.
@@ -114,6 +134,7 @@ priv fn Graph.typed(g: Graph, id: u64, x: u64) -> Option<Thing> {
     match g.terms.nodes[x] {
         .Param(p) => { if p >= f.params.len() { return .None }; let types = g.types.params.lookup(f.name) ?? []; .Some(Thing { text: f.params[p].clone(), c_type: if p < types.len() { types[p].clone() } else { "" } }) },
         .Load { at, width, member } => { let there = g.read_in_words(id, at, width, member)?; .Some(Thing { text: arrows(there.text), c_type: there.c_type }) },
+        .Answer { function, .. } => .Some(Thing { text: g.in_words(id, x, true)?, c_type: g.types.returns.lookup(g.functions[function].name) ?? "" }),
         _ => .Some(Thing { text: g.in_words(id, x, true)?, c_type: "" }),
     }
 }

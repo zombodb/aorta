@@ -82,6 +82,24 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `bsearch` calls its comparison with one element at a time | What the comparison reads beyond that is not seen |
 | A `Datum` can be a pointer | It has no size here |
 
+### What a call does to locks
+
+`locking` lists the server's lightweight locks that a call takes, gives back or leaves held, as far as C has a name for them: `ProcArrayLock`, `&entry_ref->shared_stats->lock`. Nothing about these locks is built in. A function that stores an address in a global list, with the mode beside it, and raises the counter of the list takes a lock, and one that lowers the counter gives one back. The rest follows from the calls.
+
+| `does` | Means |
+|---|---|
+| `takes` | The caller must not hold it, or it waits for itself forever |
+| `gives back` | The caller must hold it, and does not afterwards |
+| `holds after` | The caller holds it afterwards. `answer` says after which answer, if not after all |
+
+`only_if` are conditions that all hold then. With `maybe`, something without a name in C decides too. `locking_open` is true if there can be more, for example what only may happen further down.
+
+| Limit | Effect |
+|---|---|
+| Spinlocks and heavyweight locks have no such list | They are not here |
+| A lock that a loop picks from many has no name | It is not listed, and `locking_open` is true |
+| Two locks without a common object may be one | Giving one back makes what is said of the other `maybe` |
+
 ## How it works
 
 | File | Does |
@@ -97,6 +115,7 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `terms.blood`, `steps.blood` | Say what each value is, as a formula over parameters and memory, in as many bits as C has there. |
 | `demands.blood` | Walks each function backwards from its assertions to what must be true at the call, and through all callers. |
 | `sizes.blood` | Walks each function backwards from what it touches in memory to how far that is behind a parameter. |
+| `locks.blood` | Finds the list of held locks, and walks each function backwards from its end to what it does to them first and last. |
 | `types.blood`, `said.blood` | Say such a condition in C, with the names of the headers. |
 | `pairs.blood` | Finds functions that begin something and those that end it, from what each does to global memory and from what callers do between. |
 | `check.blood` | Holds claims against every call in core, and withdraws guesses that it contradicts. |

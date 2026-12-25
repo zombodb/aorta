@@ -123,6 +123,8 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     // Each server asserts its own, and the caller does not know which one it meets.
     for x in a.asserts { if k.asserts.find_index({ y => y.that == x.that && y.only_if == x.only_if }) is .Some(i) { if x.index is .Some(true) { k.asserts[i].index = .Some(true) }; if !(x.maybe is .Some(true)) { k.asserts[i].maybe = .None } } else { k.asserts.push(x.clone()) } }
     if a.asserts_open is .Some(true) { k.asserts_open = .Some(true) }
+    k.locking = both_lock(k.locking, a.locking)
+    if a.locking_open is .Some(true) { k.locking_open = .Some(true) }
     for i in 0..k.params.len() {
         if i >= a.params.len() { break }
         let (x, p) = (a.params[i].clone(), k.params[i].clone())
@@ -153,6 +155,23 @@ priv fn with_sizes(mut into: Vec<rules.SizeClaim>, more: Vec<rules.SizeClaim>) {
 priv fn same_list(a: Vec<str>, b: Vec<str>) -> bool { a.all({ x => b.contains(x) }) && b.all({ x => a.contains(x) }) }
 
 priv fn only(version: str, c: rules.Claim) -> rules.Contracts { rules.Contracts { version: version.clone(), claims: [c.clone()], callbacks: [], modes: Map.new() } }
+
+/// What two servers do to the locks. What either asks of the caller counts. What it holds afterwards is only sure if both say so.
+priv fn both_lock(a: Vec<rules.LockClaim>, b: Vec<rules.LockClaim>) -> Vec<rules.LockClaim> {
+    let out: Vec<rules.LockClaim> = []
+    for (these, those) in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+        for x in these {
+            let same = those.find_index({ y => y.does == x.does && y.lock == x.lock && y.mode == x.mode && y.answer == x.answer && y.only_if == x.only_if })
+            let one = x.clone()
+            if x.does == "holds after" {
+                if same is .Some(i) { if those[i].maybe is .Some(true) { one.maybe = .Some(true) } } else { one.maybe = .Some(true) }
+            } else if same is .Some(i) && those[i].maybe is .None { one.maybe = .None }
+            if !out.any({ y => y.does == one.does && y.lock == one.lock && y.mode == one.mode && y.answer == one.answer && y.only_if == one.only_if }) { out.push(one) }
+        }
+    }
+    out.sort_by { x, y => "${x.lock} ${x.does} ${x.answer} ${x.mode} ${std.text.join(x.only_if, " ")}".cmp("${y.lock} ${y.does} ${y.answer} ${y.mode} ${std.text.join(y.only_if, " ")}") }
+    out
+}
 
 test "what holds for a major is safe on both of its minors" {
     let p = rules.ParamClaim { name: "a", c_type: "char *", null: "maybe", null_grade: "shown" }
@@ -240,4 +259,16 @@ test "a parameter is measured if it is in both minors, and has the sizes of both
     assert k.params[0].reads.len() == 1
     two.params[0].measured = .None
     for (x, y) in [(one.clone(), two.clone()), (two.clone(), one.clone())] { let (k, _) = safer(x, y); assert k.params[0].measured is .None }
+}
+
+test "of locks, what either minor asks for counts, and only what both leave held is sure" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int)", result: "void", state: "anytime", state_grade: "proved", throws: "no", locking: [rules.LockClaim { lock: "A", does: "takes", mode: "LW_SHARED", maybe: .Some(true), by: "f" }, rules.LockClaim { lock: "B", does: "holds after", by: "f" }, rules.LockClaim { lock: "C", does: "holds after", by: "f" }] }
+    let two = one.clone()
+    two.locking = [rules.LockClaim { lock: "A", does: "takes", mode: "LW_SHARED", by: "f" }, rules.LockClaim { lock: "C", does: "holds after", by: "f" }, rules.LockClaim { lock: "D", does: "gives back", by: "f" }]
+    two.locking_open = .Some(true)
+    for (x, y) in [(one.clone(), two.clone()), (two.clone(), one.clone())] {
+        let (k, _) = safer(x, y)
+        assert [l.lock.clone() for l in k.locking] == ["A", "B", "C", "D"] && k.locking_open == .Some(true)
+        assert [l.maybe is .Some(true) for l in k.locking] == [false, true, false, false]
+    }
 }

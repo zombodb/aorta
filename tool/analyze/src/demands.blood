@@ -481,7 +481,7 @@ priv fn Terms.is_given_index(t: Terms, demand: u64) -> bool {
 }
 
 /// Whether `part` is somewhere in `x`.
-priv fn Terms.speaks_of(t: Terms, x: u64, part: u64) -> bool { x == part || t.parts(x).any({ p => t.speaks_of(p, part) }) }
+fn Terms.speaks_of(t: Terms, x: u64, part: u64) -> bool { x == part || t.parts(x).any({ p => t.speaks_of(p, part) }) }
 
 /// The number that `demand` keeps in an array, without what is added to it.
 priv fn Terms.index_in(t: Terms, demand: u64) -> u64 {
@@ -984,6 +984,8 @@ pub fn Graph.find_demands(mut g: Graph) {
     }
     let sizes = g.find_sizes(mut t, e, all, order, groups, calls)
     g.sizes = move sizes
+    let holding = g.find_locks(mut t, e, all, order, groups, calls)
+    g.holding = move holding
     g.terms = move t
     g.demands = Demands { clauses: k.clauses, returns: k.returns, carried: k.carried, lost, broken: k.broken }
 }

@@ -186,7 +186,7 @@ priv fn Terms.above(t: Terms, x: u64, v: u64) -> Option<i64> {
 }
 
 /// The conditions that a condition consists of.
-priv fn Terms.each(t: Terms, x: u64) -> Vec<u64> {
+fn Terms.each(t: Terms, x: u64) -> Vec<u64> {
     let (out, next): (Vec<u64>, Vec<u64>) = ([], [x])
     while (try next.pop()).ok() is .Some(y) { if t.nodes[y] is .Both(a, b) { next.push(a); next.push(b) } else { out.push(y) } }
     out
@@ -210,7 +210,7 @@ priv fn Terms.last(mut t: Terms, on: u64, v: u64, step: i64, own: Set<u64>) -> O
 }
 
 /// What must hold for control to go from block `b` to block `to`.
-priv fn Steps.on_the_way(s: Steps, mut t: Terms, b: u64, to: u64) -> u64 {
+fn Steps.on_the_way(s: Steps, mut t: Terms, b: u64, to: u64) -> u64 {
     match s.blocks[b].exit { .Fork { on, yes, no, .. } => if yes == no { TRUE } else if yes == to { on } else { t.not(on) }, _ => TRUE }
 }
 
@@ -242,7 +242,7 @@ priv fn find_loops(mut t: Terms, e: Effects, k: Reached, s: Steps, order: Vec<u6
                 match m { .Load { to, .. } | .Call { to, .. } => { l.own.insert(to) }, _ => {} }
                 if m is .Load { to, at, width, member, .. } { loads.insert(to, t.load(at, width, member)) }
                 if m is .Call { function, .. } && e.wild[function] { l.wild = true }
-                if k.changed_by(t, e, m) is .Some(c) { l.changes.push(c) }
+                if changed_by(t, e, m) is .Some(c) { l.changes.push(c) }
             }
         }
         for j in s.blocks[h].joins {
@@ -275,7 +275,8 @@ priv fn find_loops(mut t: Terms, e: Effects, k: Reached, s: Steps, order: Vec<u6
 }
 
 /// What a step does to memory.
-priv fn Reached.changed_by(k: Reached, t: Terms, e: Effects, m: Move) -> Option<Change> {
+/// What a step does to memory. None if it does nothing.
+priv fn changed_by(t: Terms, e: Effects, m: Move) -> Option<Change> {
     match m {
         .Store { at, is, width, .. } => .Some(if width == 0 { Change.Fill(at) } else { .Store { at, is, width } }),
         .Fill { at, .. } => .Some(.Fill(at)),
@@ -583,7 +584,7 @@ priv fn measure(mut t: Terms, e: Effects, k: Reached, id: u64, s: Steps, order: 
                 }
                 now = move rest
             }
-            if k.changed_by(t, e, m) is .Some(c) {
+            if changed_by(t, e, m) is .Some(c) {
                 let wild = if m is .Call { function, .. } { e.wild[function] } else { false }
                 let rest: Vec<Span> = []
                 for r in now { if changed(mut t, e, r, c, wild) is .Some(x) { rest.push(x) } }

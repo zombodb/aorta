@@ -138,10 +138,11 @@ pub struct Graph {
     pub terms: Terms = Terms.new()
     /// What every function demands, once `find_demands` has run.
     pub demands: Demands = Demands {}
-    /// How far every function goes behind its pointers, which `find_demands` works out too.
     /// How many bytes each variable of the server has, if it is an array or a struct. One that only its file knows has that too.
     pub arrays: Map<str, u64> = Map.new()
+    /// How far every function goes behind its pointers, and what it does to locks, which `find_demands` works out too.
     pub sizes: Sizes = Sizes {}
+    pub holding: Holding = Holding {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }

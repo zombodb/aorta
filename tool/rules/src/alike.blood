@@ -81,6 +81,9 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         // They name members of the structs of its own major.
         out.asserts = own.asserts.clone()
         out.asserts_open = own.asserts_open
+        // So do locks: they come and go with the code.
+        out.locking = own.locking.clone()
+        out.locking_open = own.locking_open
         if own.locks != "" { out.locks = own.locks.clone() }
         for i in 0..out.params.len() {
             out.params[i].name = own.params[i].name.clone()

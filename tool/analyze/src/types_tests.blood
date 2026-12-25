@@ -29,3 +29,20 @@ test "a number of an enum has the constant's name, unless two share it" {
     assert t.constant("enum Kind", 1) == .Some("RED") && t.constant("const Kind", 1) == .Some("RED")
     assert t.constant("Kind", 2) == .None && t.constant("Kind", 7) == .None && t.constant("int", 1) == .None
 }
+
+test "an address has the name of the member that begins there" {
+    let t = read_types(INDEX)
+    let name = if t.member_at(Thing { text: "x", c_type: "struct Outer" }, 4, "") is .Some(m) { m.text } else { "none" }
+    assert name == "x.in"
+    assert t.member_at(Thing { text: "x", c_type: "Outer" }, 6, "") is .None && t.member_at(Thing { text: "x", c_type: "Hidden" }, 0, "") is .None
+    // Two begin at the same place, and only one is an int.
+    let inner = if t.member_at(Thing { text: "x", c_type: "Outer" }, 4, "int") is .Some(m) { m.text } else { "none" }
+    assert inner == "x.in.a"
+}
+
+test "an element of an array has the name that a header gives it" {
+    let t = read_types("$INDEX\nglobal\tAll\tOuter *")
+    t.read_names("#define SecondOne   (&All[2].in)\n#define Some(i) (&All[i].in)\n#define N 3\n")
+    assert t.element("All", 64) == .Some("SecondOne")
+    assert t.element("All", 32) == .Some("&All[1]") && t.element("All", 65) == .None && t.element("Other", 64) == .None
+}

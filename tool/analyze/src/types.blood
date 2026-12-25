@@ -13,6 +13,9 @@ pub struct Types {
     constants: Map<(str, i64), str> = Map.new()
     /// The types of each function's parameters.
     params: Map<str, Vec<str>> = Map.new()
+    returns: Map<str, str> = Map.new()
+    /// Elements of a variable that have a name of their own, by the variable and the index.
+    named: Map<(str, u64), str> = Map.new()
 }
 
 /// Something in memory: how C calls it, and its type, or "" if that is not known.
@@ -40,11 +43,65 @@ pub fn read_types(index: str) -> Types {
                 t.constants.insert(move key, name)
             },
             "global" => t.globals.insert(c[1].clone(), c[2].clone()),
-            "fn" | "sqlfn" => { let (_, params) = rules.split_type(c[2]); t.params.insert(c[1].clone(), params) },
+            "fn" | "sqlfn" => { let (result, params) = rules.split_type(c[2]); t.params.insert(c[1].clone(), params); t.returns.insert(c[1].clone(), result.clone()) },
             _ => {},
         }
     }
     t
+}
+
+/// Reads the names that a header gives to elements of a variable: `#define FirstLock (&AllLocks[1].lock)`.
+pub fn Types.read_names(mut t: Types, header: str) {
+    for line in header.lines() {
+        if !line.starts_with("#define ") { continue }
+        let words = line.split_whitespace()
+        if words.len() != 3 || !words[2].starts_with("(&") || !words[2].ends_with(")") { continue }
+        let place = words[2][2..words[2].len() - 1].clone()
+        let open = std.text.find_byte_in(place, 0, place.len(), '[')
+        let close = std.text.find_byte_in(place, 0, place.len(), ']')
+        if close >= place.len() || open > close { continue }
+        let .Some(n) = (try std.num.parse_u64(place[open + 1..close])).ok() else { continue }
+        t.named.insert((place[0..open].clone(), n), words[1].clone())
+    }
+}
+
+/// The element `at` bytes into the array that the variable is or points at, by its own name if it has one.
+fn Types.element(t: Types, variable: str, at: i64) -> Option<str> {
+    let size = t.size(t.below(t.globals.lookup(variable)?)).to_i64()
+    if size == 0 || at < 0 || at % size != 0 { return .None }
+    .Some(t.named.lookup((variable.clone(), (at / size).to_u64())) ?? "&$variable[${at / size}]")
+}
+
+/// The outermost member of `thing` that begins `at` bytes into it, or if `want` is not "" the one of that type.
+fn Types.member_at(t: Types, thing: Thing, at: u64, want: str) -> Option<Thing> {
+    let (text, c_type, at) = (thing.text.clone(), thing.c_type.clone(), at)
+    for _ in 0..12 {
+        let c = t.plain(c_type)
+        if c.ends_with("]") {
+            let one = t.below(c)
+            let size = t.size(one)
+            if size == 0 { return .None }
+            text = "$text[${at / size}]"
+            at = at % size
+            c_type = one
+        } else {
+            let .Some(fields) = t.fields.get_view(c) else { return .None }
+            let (best, count): (Option<u64>, u64) = (.None, 0)
+            for i in 0..fields.len() {
+                if fields[i].at > at { continue }
+                if best is .Some(b) && fields[b].at > fields[i].at { continue }
+                if best is .Some(b) && fields[b].at == fields[i].at { count += 1 } else { count = 1 }
+                best = .Some(i)
+            }
+            let Some(b) = best else { return .None }
+            if count != 1 { return .None }
+            text = "$text.${fields[b].name}"
+            c_type = fields[b].c_type.clone()
+            at -= fields[b].at
+        }
+        if at == 0 && (want == "" || t.plain(c_type) == want) { return .Some(Thing { text, c_type }) }
+    }
+    .None
 }
 
 /// A type without its other names, `const` and `struct`: `const Relation` is `RelationData *`.
