@@ -138,6 +138,8 @@ pub struct Graph {
     pub terms: Terms = Terms.new()
     /// What every function demands, once `find_demands` has run.
     pub demands: Demands = Demands {}
+    /// How far every function goes behind its pointers, which `find_demands` works out too.
+    pub sizes: Sizes = Sizes {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }

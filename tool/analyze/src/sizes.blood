@@ -1,0 +1,702 @@
+/// How far each function goes in the memory behind its pointer parameters, itself and through what it calls.
+///
+/// Each function is walked backwards, as in `demands.blood`: an access is taken from where it happens to where the function
+/// begins, and gathers conditions on the way. What counts is that no access is missing, for whoever gives a function too
+/// little memory. So a condition without a name is dropped, which only says more than needed, but a parameter with an access
+/// that nobody can measure is `open`: the function may go further than what is known.
+namespace analyze
+
+/// `size` is how many bytes from the parameter on are touched if all of `guards` hold, a list in `Terms.lists`. With `zero`
+/// it is where a string begins, which is touched up to its end. `stops`: a zero before that ends it too, as in `strncpy`. `weak`: something without a name decides too. `shaky`: the
+/// size is read from memory that may have changed since the call. `by` is the function that has the access.
+@derive(std.Eq, Copy) pub struct Extent { pub param: u64, pub write: bool, pub size: u64, pub zero: bool, pub stops: bool, pub guards: u64, pub weak: bool, pub shaky: bool, pub by: u64 }
+
+pub struct Sizes {
+    pub extents: Vec<Vec<Extent>> = []
+    /// The parameters of each function behind which it may go further.
+    pub open: Vec<Vec<u64>> = []
+}
+
+/// An access on its way back. `of` is a list of the pointers that `at` may come from, as in `Move`.
+@derive(std.Eq, Copy) priv struct Span { at: u64, size: u64, zero: bool, stops: bool, write: bool, guards: u64, weak: bool, shaky: bool, of: u64, by: u64 }
+
+const MOST_REACHES: u64 = 60
+const MOST_CONDITIONS: u64 = 4
+const MOST_ROUNDS: u64 = 8
+
+/// What functions of the C library touch, which has no source here: the argument, whether it is read or written, and how
+/// much: `z` up to a zero, a number for the argument that has the count, the product of two, or `?` if nothing says it. A `z` after the number: it stops at a zero before that. `>` stands before the
+/// argument that the result points into.
+const LIBRARY: str = """
+strlen 0rz;strcmp 0rz 1rz;strcasecmp 0rz 1rz;strcoll 0rz 1rz;strchr 0rz >0;strrchr 0rz >0;strstr 0rz 1rz >0;strpbrk 0rz 1rz >0;strspn 0rz 1rz;strcspn 0rz 1rz
+strdup 0rz;strlcpy 0w2 1rz;strlcat 0w2 1rz;strncpy 0w2 1r2z >0;strcpy 0w? 1rz >0;strcat 0w? 1rz >0;bsearch 0r? 1r2*3 >1;strnlen 0r1z;strncmp 0r2z 1r2z;strncasecmp 0r2z 1r2z;memcmp 0r2 1r2;bcmp 0r2 1r2;memchr 0r2 >0;atoi 0rz;atol 0rz;atof 0rz
+open 0rz;fopen 0rz 1rz;unlink 0rz;rename 0rz 1rz;access 0rz;rmdir 0rz;mkdir 0rz;getenv 0rz;read 1w2;write 1r2;pread 1w2;pwrite 1r2;recv 1w2;send 1r2
+fread 0w1*2;fwrite 0r1*2;fgets 0w1;fputs 0rz;getcwd 0w1;readlink 0rz 1w2;free
+"""
+
+@derive(Copy) priv struct Access { arg: u64, write: bool, zero: bool, stops: bool, count: Option<u64>, times: Option<u64> }
+priv struct Outer { touches: Vec<Access>, gives: Vec<u64> }
+
+priv fn digit(b: u8) -> u64 { (b - '0').to_u64() }
+
+/// What the library functions do, by their number in the graph.
+priv fn Graph.library(g: Graph) -> Map<u64, Outer> {
+    let out: Map<u64, Outer> = Map.new()
+    for line in LIBRARY.split("\n") { for entry in line.split(";") {
+        let words = entry.split_whitespace()
+        if words.is_empty() { continue }
+        let one = Outer { touches: [], gives: [] }
+        for w in words[1..words.len()] {
+            let b = std.bytes.of_str(w)
+            if b[0] == '>' { one.gives.push(digit(b[1])); continue }
+            let zero = b[2] == 'z'
+            one.touches.push(Access { arg: digit(b[0]), write: b[1] == 'w', zero, stops: b.len() == 4 && b[3] == 'z', count: if zero || b[2] == '?' { .None } else { .Some(digit(b[2])) }, times: if b.len() > 4 { .Some(digit(b[4])) } else { .None } })
+        }
+        if g.find(words[0]) is .Some(id) && !g.functions[id].defined { out.insert(id, move one) }
+    } }
+    out
+}
+
+/// What the walk knows about all functions.
+priv struct Reached {
+    extents: Vec<Vec<Extent>>
+    open: Vec<Vec<u64>>
+    /// The parameters that each result may point into.
+    gives: Vec<Vec<u64>>
+    kinds: Vec<Kind>
+    library: Map<u64, Outer>
+    length: u64
+    /// The calls in each function by their `site`: the function, and what each argument may come from.
+    sites: Vec<Map<u64, (u64, Vec<Vec<u64>>)>>
+}
+
+/// The parameters of function `id` that these pointers may come from.
+priv fn Reached.params_of(k: Reached, id: u64, of: Vec<u64>) -> Vec<u64> {
+    let (out, seen, next): (Vec<u64>, Set<u64>, Vec<u64>) = ([], Set.new(), of.clone())
+    while (try next.pop()).ok() is .Some(x) {
+        if !seen.insert(x) { continue }
+        if x < FROM_CALL { if !out.contains(x) { out.push(x) }; continue }
+        let Some((to, given)) = k.sites[id].lookup(x - FROM_CALL) else { continue }
+        for a in 0..given.len() {
+            let into = if k.kinds[to] == .Inside { k.gives[to].contains(a) } else if k.library.get_view(to) is .Some(l) { l.gives.contains(a) } else { true }
+            if into { for y in given[a] { next.push(y) } }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// A loop: where it starts, its blocks, those that go back, and what is known when they do.
+priv struct Loop {
+    head: u64
+    body: Vec<bool>
+    latches: Vec<u64>
+    /// How much is added to each value of the start on every turn.
+    steps: Map<u64, i64>
+    /// For each way back, conditions that hold at the start of the next turn.
+    holds: Vec<Vec<u64>>
+    changes: Vec<Change>
+    /// The values that it works out anew on every turn.
+    own: Set<u64>
+    /// It has a function that may change any memory.
+    wild: bool
+}
+
+/// The blocks from which control comes to each block.
+priv fn Steps.before(s: Steps, order: Vec<u64>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[] for _ in s.blocks]
+    for b in order { for n in s.blocks[b].exit.next() { if !out[n].contains(b) { out[n].push(b) } } }
+    out
+}
+
+/// `x` as a formula and a number that is added to it.
+priv fn Terms.spread(mut t: Terms, x: u64) -> (u64, i64) {
+    match t.nodes[x] {
+        .Number(n) => (ZERO, n),
+        .Offset { of, by } => { let (rest, more) = t.spread(of); (rest, added(more, by)) },
+        .Sum { math: .Add, a, b, width: 64 } | .Sum { math: .Sub, a, b, width: 64 } => {
+            let less = if t.nodes[x] is .Sum { math: .Sub, .. } { true } else { false }
+            let (p, n) = t.spread(a)
+            let (q, m) = t.spread(b)
+            (if less { if q == ZERO { p } else { t.sum(.Sub, p, q, 64) } } else if p == ZERO { q } else { t.sum(.Add, p, q, 64) }, added(n, if less { negated(m) } else { m }))
+        },
+        .Sum { math: .Mul, a, b, width: 64 } => {
+            let .Number(k) = t.nodes[b] else { return (x, 0) }
+            let (p, n) = t.spread(a)
+            if n == 0 { return (x, 0) }
+            (t.sum(.Mul, p, b, 64), scaled(n, k))
+        },
+        .Sum { math: .Shl, a, b, width: 64 } => {
+            let .Number(k) = t.nodes[b] else { return (x, 0) }
+            if k < 0 || k > 32 { return (x, 0) }
+            let by = t.number(1i64 << k, 64)
+            let product = t.sum(.Mul, a, by, 64)
+            t.spread(product)
+        },
+        _ => (x, 0),
+    }
+}
+@overflow(wrap) priv fn scaled(a: i64, b: i64) -> i64 { a * b }
+
+priv fn Terms.joined(mut t: Terms, parts: (u64, i64)) -> u64 { if parts.0 == ZERO { t.number(parts.1, 64) } else { t.offset(parts.0, parts.1) } }
+
+/// The parameter that an access is behind, and how many bytes from there on it ends.
+priv fn Terms.end_of(mut t: Terms, at: u64, size: u64) -> Option<(u64, u64)> {
+    let (x, end) = (at, size)
+    loop {
+        match t.nodes[x] {
+            .Param(p) => { let parts = t.spread(end); return .Some((p, t.joined(parts))) },
+            .Offset { of, by } => { let by = t.number(by, 64); end = t.sum(.Add, end, by, 64); x = of },
+            .Index { of, by } => { end = t.sum(.Add, end, by, 64); x = of },
+            _ => return .None,
+        }
+    }
+}
+
+/// Whether `x` gets larger with the value `v` (1), smaller (-1), or does not depend on it (0). None if nobody can say.
+priv fn Terms.rises(t: Terms, x: u64, v: u64) -> Option<i64> {
+    if !t.has(x, v) { return .Some(0) }
+    match t.nodes[x] {
+        .Value(_) => .Some(1),
+        .Offset { of, .. } | .Wide { of, .. } => t.rises(of, v),
+        .Index { of, by } => both_rise(t.rises(of, v), t.rises(by, v), false),
+        .Sum { math: .Add, a, b, .. } => both_rise(t.rises(a, v), t.rises(b, v), false),
+        .Sum { math: .Sub, a, b, .. } => both_rise(t.rises(a, v), t.rises(b, v), true),
+        .Sum { math, a, b, .. } => if t.nodes[b] is .Number(n) && n > 0 && (math == .Mul || math == .Shl || math == .Lshr || math == .Ashr || math == .Udiv || math == .Sdiv) { t.rises(a, v) } else { .None },
+        _ => .None,
+    }
+}
+
+/// How the sum of two rises, or their difference.
+priv fn both_rise(a: Option<i64>, b: Option<i64>, less: bool) -> Option<i64> {
+    let (.Some(p), .Some(q)) = (a, b) else { return .None }
+    let q = if less { 0 - q } else { q }
+    if p == 0 { .Some(q) } else if q == 0 || p == q { .Some(p) } else { .None }
+}
+
+/// The number that `x` adds to the value `v`, if it is nothing more than that.
+priv fn Terms.above(t: Terms, x: u64, v: u64) -> Option<i64> {
+    match t.nodes[x] {
+        .Value(w) => if v == w { .Some(0) } else { .None },
+        .Offset { of, by } => if t.above(of, v) is .Some(n) { .Some(added(n, by)) } else { .None },
+        .Sum { math: .Add, a, b, .. } => if t.nodes[b] is .Number(by) && t.above(a, v) is .Some(n) { .Some(added(n, by)) } else { .None },
+        .Wide { of, .. } => t.above(of, v),
+        _ => .None,
+    }
+}
+
+/// The conditions that a condition consists of.
+priv fn Terms.each(t: Terms, x: u64) -> Vec<u64> {
+    let (out, next): (Vec<u64>, Vec<u64>) = ([], [x])
+    while (try next.pop()).ok() is .Some(y) { if t.nodes[y] is .Both(a, b) { next.push(a); next.push(b) } else { out.push(y) } }
+    out
+}
+
+/// The last value that `v` can have if `on` holds, when `step` is added on every turn.
+priv fn Terms.last(mut t: Terms, on: u64, v: u64, step: i64, own: Set<u64>) -> Option<u64> {
+    for c in t.each(on) {
+        let .Test { is, a, b, .. } = t.nodes[c] else { continue }
+        for (is, x, against) in [(is, a, b), (is.turned(), b, a)] {
+            let .Some(more) = t.above(x, v) else { continue }
+            let values: Vec<u64> = []
+            t.values_in(against, mut values)
+            if values.any({ x => own.contains(x) }) { continue }
+            let off: Option<i64> = if step > 0 { match is { .Slt | .Ult => .Some(-1), .Sle | .Ule => .Some(0), .Ne => .Some(0 - step), _ => .None } }
+                else { match is { .Sgt | .Ugt => .Some(1), .Sge | .Uge => .Some(0), .Ne => .Some(0 - step), _ => .None } }
+            if off is .Some(o) { return .Some(t.offset(against, added(o, negated(more)))) }
+        }
+    }
+    .None
+}
+
+/// What must hold for control to go from block `b` to block `to`.
+priv fn Steps.on_the_way(s: Steps, mut t: Terms, b: u64, to: u64) -> u64 {
+    match s.blocks[b].exit { .Fork { on, yes, no } => if yes == no { TRUE } else if yes == to { on } else { t.not(on) }, _ => TRUE }
+}
+
+/// The loops of a function by where they start. None if control gets into one in two ways.
+priv fn find_loops(mut t: Terms, e: Effects, k: Reached, s: Steps, order: Vec<u64>) -> Option<Map<u64, Loop>> {
+    let out: Map<u64, Loop> = Map.new()
+    let from = s.before(order)
+    let place = [order.len() for _ in s.blocks]
+    for i in 0..order.len() { place[order[i]] = i }
+    for h in order {
+        // Blocks come after those that follow them, except on a way back.
+        let latches = [b for b in from[h] if place[b] <= place[h]]
+        if latches.is_empty() { continue }
+        let body = [false for _ in s.blocks]
+        body[h] = true
+        let next = latches.clone()
+        while (try next.pop()).ok() is .Some(b) {
+            if body[b] { continue }
+            if b == 0 { return .None }
+            body[b] = true
+            for p in from[b] { next.push(p) }
+        }
+        let l = Loop { head: h, body: move body, latches, steps: Map.new(), holds: [], changes: [], own: Set.new(), wild: false }
+        let loads: Map<u64, u64> = Map.new()
+        for b in 0..s.blocks.len() {
+            if !l.body[b] { continue }
+            for j in s.blocks[b].joins { l.own.insert(j.to) }
+            for m in s.blocks[b].moves {
+                match m { .Load { to, .. } | .Call { to, .. } => { l.own.insert(to) }, _ => {} }
+                if m is .Load { to, at, width, member, .. } { loads.insert(to, t.load(at, width, member)) }
+                if m is .Call { function, .. } && e.wild[function] { l.wild = true }
+                if k.changed_by(t, e, m) is .Some(c) { l.changes.push(c) }
+            }
+        }
+        for j in s.blocks[h].joins {
+            let step: Option<i64> = .None
+            let fine = true
+            for (b, x) in j.from { if l.latches.contains(b) { let by = t.above(x, j.to); if by is .None || step is .Some(_) && step != by { fine = false }; step = by } }
+            if fine && step is .Some(n) { l.steps.insert(j.to, n) }
+        }
+        // What held at the end of a turn, said of the values that the next one starts with.
+        let earlier: Map<u64, u64> = Map.new()
+        l.steps.for_each { v, n => { let x = t.value(v); earlier.insert(v, t.offset(x, negated(n))) } }
+        for latch in l.latches.clone() {
+            let holds: Vec<u64> = []
+            let (b, to) = (latch, h)
+            loop {
+                let on = s.on_the_way(mut t, b, to)
+                for _ in 0..3 { on = t.put(on, loads) }
+                on = t.put(on, earlier)
+                if t.looks[on] { for c in l.changes { on = before(mut t, e, on, c) } }
+                if on > FALSE { for x in t.each(on) { holds.push(x) } }
+                if b == h || from[b].len() != 1 { break }
+                to = b
+                b = from[b][0]
+            }
+            l.holds.push(move holds)
+        }
+        out.insert(h, move l)
+    }
+    .Some(move out)
+}
+
+/// What a step does to memory.
+priv fn Reached.changed_by(k: Reached, t: Terms, e: Effects, m: Move) -> Option<Change> {
+    match m {
+        .Store { at, is, width, .. } => .Some(if width == 0 { Change.Fill(at) } else { .Store { at, is, width } }),
+        .Fill { at, .. } => .Some(.Fill(at)),
+        .Call { function, args, .. } => {
+            if e.pure[function] || e.kinds[function] == .Aside { return .None }
+            if e.kinds[function] == .Outside { return .Some(.Outside([t.object(a) for a in args if a != UNNAMED])) }
+            let hits: Vec<(u64, i64)> = []
+            for (p, off) in e.through[function] {
+                if p < args.len() && args[p] != UNNAMED { hits.push((t.object(args[p]), if off == ANYWHERE { ANYWHERE } else { off + t.off(args[p]) })) }
+            }
+            .Some(.Call { to: function, hits })
+        },
+        _ => .None,
+    }
+}
+
+/// `r` under all of `guards`. None if they cannot all hold.
+priv fn under(mut t: Terms, r: Span, guards: Vec<u64>) -> Option<Span> {
+    let r = r
+    let kept: Vec<u64> = []
+    for whole in guards { for g in t.each(whole) {
+        if g == TRUE { continue }
+        if g == FALSE { return .None }
+        if g == UNNAMED || t.depth[g] > DEEPEST { r.weak = true; continue }
+        let not = t.not(g)
+        if kept.any({ h => t.implies(h, not) }) { return .None }
+        if !kept.any({ h => t.implies(h, g) }) { kept.push(g) }
+    } }
+    if kept.len() > MOST_CONDITIONS { r.weak = true; kept.truncate(MOST_CONDITIONS) }
+    kept.sort()
+    r.guards = t.list(kept)
+    .Some(r)
+}
+
+/// A pointer that is one of two becomes two accesses.
+priv fn Terms.ways(mut t: Terms, at: u64) -> Vec<(u64, u64)> {
+    match t.nodes[at] {
+        .Choice { on, yes, no } => {
+            let out: Vec<(u64, u64)> = []
+            let not = t.not(on)
+            for (g, x) in t.ways(yes) { out.push((t.both(on, g), x)) }
+            for (g, x) in t.ways(no) { out.push((t.both(not, g), x)) }
+            out
+        },
+        .Offset { of, by } => { let all = t.ways(of); if all.len() == 1 { [(TRUE, at)] } else { [(w.0, t.offset(w.1, by)) for w in all] } },
+        .Index { of, by } => { let all = t.ways(of); if all.len() == 1 { [(TRUE, at)] } else { [(w.0, t.index(w.1, by)) for w in all] } },
+        _ => [(TRUE, at)],
+    }
+}
+
+/// Walks one function. `lost` gets the pointers behind which it may go further.
+/// `length` is the number of `strlen`.
+priv struct Walk { lost: Vec<u64>, length: u64 }
+
+priv fn Walk.give_up(mut w: Walk, t: Terms, of: u64) { w.lose(t.lists[of]) }
+priv fn Walk.lose(mut w: Walk, of: Vec<u64>) { let _ = take_in(mut w.lost, of) }
+
+/// `r` with other formulas for values.
+priv fn Walk.put(mut w: Walk, mut t: Terms, r: Span, values: Map<u64, u64>, mut out: Vec<Span>) {
+    let (at, size) = (t.put(r.at, values), t.put(r.size, values))
+    if at == UNNAMED || size == UNNAMED || t.depth[size] > DEEPEST { w.give_up(t, r.of); return }
+    let guards = [t.put(g, values) for g in t.lists[r.guards].clone()]
+    for (g, x) in t.ways(at) {
+        // Another object, or nowhere: this way has nothing to do with a parameter.
+        match t.nodes[t.object(x)] { .Global(_) | .Code(_) | .Local(_) | .Number(_) | .Load { .. } => continue, _ => {} }
+        let all = guards.clone()
+        all.push(g)
+        // As many bytes as a string has from here on, and perhaps its zero too.
+        let (length, more) = t.spread(size)
+        let whole = !r.zero && more <= 1 && w.length != INDIRECT && t.nodes[length] is .Answer { function, args } && function == w.length && t.lists[args] == [x]
+        if under(mut t, Span { at: x, size: if whole { ZERO } else { size }, zero: r.zero || whole, ..r }, all) is .Some(one) && !out.contains(one) { out.push(one) }
+    }
+}
+
+/// `r` as it was before memory changed.
+priv fn changed(mut t: Terms, e: Effects, r: Span, change: Change, wild: bool) -> Option<Span> {
+    let r = r
+    let looks = t.looks[r.at] || t.looks[r.size]
+    if looks && (wild || before(mut t, e, r.at, change) != r.at || before(mut t, e, r.size, change) != r.size) { r.shaky = true }
+    let old = t.lists[r.guards].clone()
+    if !old.any({ g => t.looks[g] }) { return .Some(r) }
+    under(mut t, r, [if wild && t.looks[g] { UNNAMED } else { before(mut t, e, g, change) } for g in old])
+}
+
+/// Whether one of these conditions is that there is no zero at `at`, or just before it.
+priv fn Terms.stops_at_zero(mut t: Terms, at: u64, conditions: Vec<u64>) -> bool {
+    for c in conditions {
+        let .Test { is: .Ne, a, b: ZERO, .. } = t.nodes[c] else { continue }
+        let .Load { at: tested, width: 8, .. } = t.nodes[a] else { continue }
+        if tested == at || t.offset(tested, 1) == at { return true }
+    }
+    false
+}
+
+/// The last value of `v` in a loop, and whether the first turn is within it too: then a condition of the access itself says
+/// so, and not only what holds on every way back.
+priv fn Loop.bound(l: Loop, mut t: Terms, guards: Vec<u64>, v: u64, step: i64) -> Option<(u64, bool)> {
+    for g in guards { if t.last(g, v, step, l.own) is .Some(x) { return .Some((x, true)) } }
+    let found: Option<u64> = .None
+    for h in l.holds {
+        let here: Option<u64> = .None
+        for c in h { if here is .None { here = t.last(c, v, step, l.own) } }
+        if here is .None || found is .Some(_) && found != here { return .None }
+        found = here
+    }
+    if found is .Some(x) { .Some((x, false)) } else { .None }
+}
+
+/// An access in a loop, for all turns together.
+priv fn Walk.all_turns(mut w: Walk, mut t: Terms, e: Effects, l: Loop, r: Span, joins: Vec<Join>, mut out: Vec<Span>) {
+    // Later turns find memory as the ones before left it.
+    let later = r
+    if later.weak || t.looks[r.at] || t.looks[r.size] || t.lists[r.guards].any({ g => t.looks[g] }) {
+        for c in l.changes { if changed(mut t, e, later, c, false) is .Some(x) { later = x } else { break } }
+        if l.wild && changed(mut t, e, later, .Put(Map.new()), true) is .Some(x) { later = x }
+    }
+    let guards = t.lists[r.guards].clone()
+    let moving = [j.to for j in joins if t.has(r.at, j.to) || t.has(r.size, j.to)]
+    // A test for a zero in the same place, or just before: it is a string.
+    let one = t.nodes[r.size] is .Number(1)
+    if one && !moving.is_empty() && !r.zero {
+        if t.stops_at_zero(r.at, [before_all(mut t, e, g, l) for g in guards]) || !l.holds.is_empty() && l.holds.all({ h => t.stops_at_zero(r.at, h) }) {
+            out.push(Span { size: ZERO, zero: true, ..r })
+            return
+        }
+    }
+    let last: Map<u64, u64> = Map.new()
+    let sure = true
+    let fine = !(r.zero && !moving.is_empty())
+    let turns: Option<(u64, bool)> = .None
+    for j in joins { if turns is .None && l.steps.lookup(j.to) is .Some(s) && (s == 1 || s == -1) && l.bound(mut t, guards, j.to, s) is .Some((x, always)) {
+        let first = t.value(j.to)
+        turns = .Some((if s == 1 { t.sum(.Sub, x, first, 64) } else { t.sum(.Sub, first, x, 64) }, always))
+    } }
+    for v in moving {
+        let .Some(step) = l.steps.lookup(v) else { fine = false; break }
+        if step == 0 { continue }
+        let (.Some(a), .Some(b)) = (t.rises(r.at, v), t.rises(r.size, v)) else { fine = false; break }
+        if a * b < 0 { fine = false; break }
+        let up = (a + b > 0) == (step > 0)
+        if l.bound(mut t, guards, v, step) is .Some((x, always)) { if up { last.insert(v, x); sure = sure && always } }
+        else if turns is .Some((n, always)) {
+            if up {
+                let by = t.number(step, 64)
+                let way = t.sum(.Mul, n, by, 64)
+                let first = t.value(v)
+                last.insert(v, t.index(first, way))
+                sure = sure && always
+            }
+        } else { fine = false; break }
+    }
+    if !fine { w.give_up(t, r.of); out.push(r); return }
+    if !sure || last.is_empty() { out.push(r) }
+    let kept: Vec<u64> = []
+    for g in t.lists[later.guards].clone() {
+        if !joins.any({ j => t.has(g, j.to) }) { kept.push(g); continue }
+        // The test that ends the loop is in the last value already.
+        let counted = false
+        for v in moving { if l.steps.lookup(v) is .Some(s) && s != 0 && t.last(g, v, s, l.own) is .Some(_) { counted = true } }
+        if !counted { later.weak = true }
+    }
+    let (at, size) = (t.put(later.at, last), t.put(later.size, last))
+    if at == UNNAMED || size == UNNAMED || t.depth[size] > DEEPEST { w.give_up(t, r.of); return }
+    if under(mut t, Span { at, size, ..later }, kept) is .Some(x) && !out.contains(x) { out.push(x) }
+}
+
+priv fn before_all(mut t: Terms, e: Effects, g: u64, l: Loop) -> u64 {
+    let g = g
+    if t.looks[g] { if l.wild { return UNNAMED }; for c in l.changes { g = before(mut t, e, g, c) } }
+    g
+}
+
+/// The same accesses with fewer entries.
+priv fn Walk.fewer(mut w: Walk, mut t: Terms, all: Vec<Span>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for r in all {
+        let r = r
+        let again = true
+        while again {
+            again = false
+            for i in 0..out.len() {
+                let o = out[i]
+                if o.at != r.at || o.size != r.size || o.zero != r.zero || o.stops != r.stops || o.write != r.write { continue }
+                let (mine, others) = (t.lists[r.guards].clone(), t.lists[o.guards].clone())
+                let merged: Option<Vec<u64>> = .None
+                if within(others, mine) { merged = .Some(others) } else if within(mine, others) { merged = .Some(mine) }
+                else {
+                    // Under a condition and under its opposite is always.
+                    for g in mine { let not = t.not(g); let rest = [x for x in mine if x != g]; if not != UNNAMED && others.contains(not) && others.len() == mine.len() && within(rest, others) { merged = .Some(rest) } }
+                }
+                let .Some(guards) = merged else { continue }
+                let of = t.lists[r.of].clone()
+                let _ = take_in(mut of, t.lists[o.of])
+                of.sort()
+                r = Span { guards: t.list(guards), weak: r.weak && o.weak, shaky: r.shaky || o.shaky, of: t.list(of), ..r }
+                let _ = try out.remove(i)
+                again = true
+                break
+            }
+        }
+        out.push(r)
+    }
+    if out.len() > MOST_REACHES { for r in out[MOST_REACHES..out.len()] { w.give_up(t, r.of) }; out.truncate(MOST_REACHES) }
+    out
+}
+
+/// An access of function `id` itself.
+priv fn Walk.add(mut w: Walk, mut t: Terms, k: Reached, id: u64, mut out: Vec<Span>, at: u64, size: u64, zero: bool, stops: bool, write: bool, of: Vec<u64>) {
+    if k.params_of(id, of).is_empty() { return }
+    if at == UNNAMED || size == UNNAMED { w.lose(of); return }
+    let r = Span { at, size, zero, stops, write, guards: t.list([]), weak: false, shaky: false, of: t.list(of), by: id }
+    w.put(mut t, r, Map.new(), mut out)
+}
+
+/// The accesses that a step makes itself, or that a function makes which it calls.
+priv fn Walk.touch(mut w: Walk, mut t: Terms, k: Reached, id: u64, m: Move, mut out: Vec<Span>) {
+    let none = t.list([])
+    match m {
+        .Load { from, bytes, of, .. } => { let size = if bytes == 0 { UNNAMED } else { t.number(bytes.to_i64(), 64) }; w.add(mut t, k, id, mut out, from, size, false, false, false, of) },
+        .Store { at, bytes, of, puts, .. } => {
+            let size = if bytes == 0 { UNNAMED } else { t.number(bytes.to_i64(), 64) }
+            w.add(mut t, k, id, mut out, at, size, false, false, true, of)
+            // Whoever reads it there goes on from it.
+            w.lose(puts)
+        },
+        .Fill { at, from, size, of, from_of } => { w.add(mut t, k, id, mut out, at, size, false, false, true, of); w.add(mut t, k, id, mut out, from, size, false, false, false, from_of) },
+        .Call { function, args, of, .. } => {
+            if k.library.get_view(function) is .Some(l) {
+                for a in 0..args.len() {
+                    for x in l.touches {
+                        if x.arg != a { continue }
+                        let size = if x.zero { ZERO } else if x.count is .Some(c) && c < args.len() { args[c] } else { UNNAMED }
+                        if x.times is .Some(b) { size = if b < args.len() { t.sum(.Mul, size, args[b], 64) } else { UNNAMED } }
+                        w.add(mut t, k, id, mut out, args[a], size, x.zero, x.stops, x.write, of[a])
+                    }
+                }
+                return
+            }
+            for a in 0..of.len() {
+                if of[a].is_empty() { continue }
+                if k.kinds[function] != .Inside || k.open[function].contains(a) { w.lose(of[a]) }
+                if k.kinds[function] != .Inside || k.params_of(id, of[a]).is_empty() { continue }
+                for x in k.extents[function].clone() {
+                    if x.param != a { continue }
+                    if args[a] == UNNAMED { w.lose(of[a]); break }
+                    let size = t.given(x.size, args)
+                    if size == UNNAMED || t.depth[size] > DEEPEST { w.lose(of[a]); continue }
+                    // For a string, `size` is where it begins.
+                    let at = if x.zero { t.index(args[a], size) } else { args[a] }
+                    let r = Span { at, size: if x.zero { ZERO } else { size }, zero: x.zero, stops: x.stops, write: x.write, guards: none, weak: x.weak, shaky: x.shaky, of: t.list(of[a]), by: x.by }
+                    if under(mut t, r, [t.given(g, args) for g in t.lists[x.guards].clone()]) is .Some(r) { w.put(mut t, r, Map.new(), mut out) }
+                }
+            }
+        },
+    }
+}
+
+/// How far function `id` goes. The answer is the extents, and the parameters that are open.
+priv fn measure(mut t: Terms, e: Effects, k: Reached, id: u64, s: Steps, order: Vec<u64>, pointers: Vec<bool>) -> (Vec<Extent>, Vec<u64>) {
+    let everything = [p for p in 0..pointers.len() if pointers[p]]
+    let .Some(loops) = find_loops(mut t, e, k, s, order) else { return ([], everything) }
+    let w = Walk { lost: [], length: k.length }
+    w.lose(s.hidden)
+    let starts: Vec<Vec<Span>> = [[] for _ in s.blocks]
+    for b in order {
+        let now: Vec<Span> = []
+        for n in s.blocks[b].exit.next() {
+            if loops.get_view(n) is .Some(l) && l.latches.contains(b) { continue }
+            let values: Map<u64, u64> = Map.new()
+            for j in s.blocks[n].joins { let is = UNNAMED; for f in j.from { if f.0 == b { is = f.1 } }; values.insert(j.to, is) }
+            let on = s.on_the_way(mut t, b, n)
+            if s.blocks[b].exit is .Switch { on: x, width, cases, other } {
+                on = if n == other { TRUE } else { FALSE }
+                if n != other { for (value, to) in cases { if to == n { let v = t.number(value, width); let is = t.test(.Eq, x, v, width); on = t.either(on, is) } } }
+            }
+            let there: Vec<Span> = []
+            for r in starts[n].clone() { if values.is_empty() { there.push(r) } else { w.put(mut t, r, values, mut there) } }
+            for r in there {
+                let guards = t.lists[r.guards].clone()
+                guards.push(on)
+                if under(mut t, r, guards) is .Some(x) { now.push(x) }
+            }
+        }
+        now = w.fewer(mut t, now)
+        let i = s.blocks[b].moves.len()
+        while i > 0 {
+            i -= 1
+            let m = s.blocks[b].moves[i].clone()
+            // The value that it gives. A pointer read from memory, or given by a function, is another object, unless the
+            // function hands on what it got.
+            let gives: Option<(u64, u64)> = match m {
+                .Load { to, at, width, member, .. } => .Some((to, t.load(at, width, member))),
+                .Call { to, function, args, .. } => if to == NO_VALUE { .None } else { .Some((to, if function == k.length || e.pure[function] && k.kinds[function] == .Inside { t.answer(function, args) } else { UNNAMED })) },
+                _ => .None,
+            }
+            if gives is .Some((to, is)) {
+                let rest: Vec<Span> = []
+                for r in now {
+                    if t.nodes[t.object(r.at)] is .Value(v) && v == to {
+                        if m is .Call { site, .. } { w.lose([FROM_CALL + site]) }
+                        continue
+                    }
+                    w.put(mut t, r, one(to, is), mut rest)
+                }
+                now = move rest
+            }
+            if k.changed_by(t, e, m) is .Some(c) {
+                let wild = if m is .Call { function, .. } { e.wild[function] } else { false }
+                let rest: Vec<Span> = []
+                for r in now { if changed(mut t, e, r, c, wild) is .Some(x) { rest.push(x) } }
+                now = move rest
+            }
+            w.touch(mut t, k, id, m, mut now)
+            if now.len() > MOST_REACHES { now = w.fewer(mut t, now) }
+        }
+        if loops.get_view(b) is .Some(l) {
+            let rest: Vec<Span> = []
+            for r in now { w.all_turns(mut t, e, l, r, s.blocks[b].joins, mut rest) }
+            now = move rest
+        }
+        starts[b] = w.fewer(mut t, now)
+    }
+    let open = [p for p in k.params_of(id, w.lost) if p < pointers.len() && pointers[p]]
+    let out: Vec<Extent> = []
+    if s.blocks.is_empty() { return (out, open) }
+    for r in starts[0] {
+        let .Some((param, size)) = t.end_of(r.at, r.size) else { let _ = take_in(mut open, k.params_of(id, t.lists[r.of])); continue }
+        // It goes to what comes before the address, or it is said in what only the function has.
+        let backwards = if t.nodes[size] is .Number(n) { n < 0 || n == 0 && !r.zero && r.size != ZERO } else { false }
+        if t.is_private(size) || backwards { let _ = take_in(mut open, [param]); continue }
+        if r.size == ZERO && !r.zero { continue }
+        let guards = [g for g in t.lists[r.guards] if !t.is_private(g)]
+        let weak = r.weak || guards.len() < t.lists[r.guards].len()
+        out.push(Extent { param, write: r.write, size, zero: r.zero, stops: r.stops, guards: t.list(guards), weak, shaky: r.shaky, by: r.by })
+    }
+    open.sort()
+    (shortest(mut t, out), open)
+}
+
+/// What is counted in `size`, and how many bytes each has: `n` and 4 for `n * 4`.
+priv fn Terms.counted_in(t: Terms, size: u64) -> (u64, i64) {
+    let (count, each) = if t.nodes[size] is .Sum { math: .Mul, a, b, .. } && t.nodes[b] is .Number(k) { (a, k) } else { (size, 1i64) }
+    (if t.nodes[count] is .Wide { of, .. } { of } else { count }, each)
+}
+/// Whether `g` says no more than that there is something to count.
+priv fn Terms.is_some(t: Terms, g: u64, count: u64) -> bool {
+    let .Test { is, a, b: ZERO, .. } = t.nodes[g] else { return false }
+    (is == .Ne || is == .Sgt || is == .Ugt) && t.counted_in(a).0 == count
+}
+
+/// Without extents that another one covers.
+priv fn shortest(mut t: Terms, all: Vec<Extent>) -> Vec<Extent> {
+    let out: Vec<Extent> = []
+    for i in 0..all.len() {
+        let x = all[i]
+        let covered = false
+        for j in 0..all.len() {
+            let y = all[j]
+            if i == j || covered || x.param != y.param || x.write != y.write || x.zero || y.zero || y.stops { continue }
+            let .Number(n) = t.nodes[x.size] else { continue }
+            let guards = t.lists[y.guards].clone()
+            if t.nodes[y.size] is .Number(m) { covered = (m > n || m == n && j < i) && within(guards, t.lists[x.guards]); continue }
+            let (count, each) = t.counted_in(y.size)
+            covered = each >= n && t.lists[x.guards].any({ g => t.is_some(g, count) }) && guards.all({ g => t.is_some(g, count) || t.lists[x.guards].contains(g) })
+        }
+        if covered { continue }
+        let (count, _) = t.counted_in(x.size)
+        let guards = [g for g in t.lists[x.guards] if x.zero || !t.is_some(g, count)]
+        let x = Extent { guards: t.list(guards), ..x }
+        if !out.contains(x) { out.push(x) }
+    }
+    out
+}
+
+/// Works out how far every function goes. `all` are the steps, with the arguments in the order of the C parameters.
+fn Graph.find_sizes(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> Sizes {
+    let count = all.len()
+    let kinds: Vec<Kind> = [if !g.functions[id].defined || !g.functions[id].places_called.is_empty() || id == INDIRECT || e.kinds[id] != .Inside { .Outside } else { .Inside } for id in 0..count]
+    let k = Reached { extents: [[] for _ in 0..count], open: [[] for _ in 0..count], gives: [[] for _ in 0..count], kinds, library: g.library(), length: g.find("strlen") ?? INDIRECT, sites: [] }
+    for s in all {
+        let sites: Map<u64, (u64, Vec<Vec<u64>>)> = Map.new()
+        for b in s.blocks { for m in b.moves { if m is .Call { function, site, of, .. } { sites.insert(site, (function, of.clone())) } } }
+        k.sites.push(move sites)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for group in groups { for id in group { let more = k.params_of(id, all[id].returned); if take_in(mut k.gives[id], more) { changed = true } } }
+    }
+    for group in groups {
+        let circular = group.len() > 1 || calls[group[0]].contains(group[0])
+        let rounds: u64 = 0
+        let again = true
+        while again {
+            again = false
+            rounds += 1
+            for id in group {
+                if order[id].is_empty() || k.kinds[id] != .Inside { k.open[id] = [p for p in 0..g.functions[id].pointers.len() if g.functions[id].pointers[p]]; continue }
+                let (extents, open) = measure(mut t, e, k, id, all[id], order[id], g.functions[id].pointers)
+                if circular && (extents != k.extents[id] || open != k.open[id]) { again = true }
+                k.extents[id] = move extents
+                k.open[id] = move open
+            }
+            // Each of them goes further than the last: nobody knows how far.
+            if again && rounds == MOST_ROUNDS { for id in group { k.open[id] = [p for p in 0..g.functions[id].pointers.len() if g.functions[id].pointers[p]] }; break }
+        }
+    }
+    Sizes { extents: k.extents, open: k.open }
+}
+
+/// How far a function goes, for `--evidence`.
+pub fn Graph.sizes_in_words(g: Graph, id: u64) -> str {
+    let out = ""
+    if id >= g.sizes.extents.len() { return out }
+    let f = g.functions[id]
+    for x in g.sizes.extents[id] {
+        let size = g.said(id, x.size) ?? "(something without a name in C)"
+        let much = if x.zero { if x.size == ZERO { "up to a zero" } else { "from $size on, up to a zero" } } else { if x.stops { "$size bytes, or up to a zero" } else { "$size bytes" } }
+        let guards = [g.said(id, y) ?? "(something without a name in C)" for y in g.terms.lists[x.guards]]
+        out.push("  ${if x.write { "writes" } else { "reads" }} ${f.params[x.param]}: $much${if guards.is_empty() { "" } else { ", if ${std.text.join(guards, " and ")}" }}${if x.weak { ", perhaps" } else { "" }}${if x.shaky { ", if that is still so" } else { "" }} [${g.functions[x.by].name}]\n")
+    }
+    for p in g.sizes.open[id] { if p < f.params.len() && f.pointers[p] { out.push("  may go further behind ${f.params[p]}\n") } }
+    out
+}

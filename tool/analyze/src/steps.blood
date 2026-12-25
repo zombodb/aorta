@@ -3,14 +3,19 @@
 /// `demands.blood` walks over it.
 namespace analyze
 
+/// `of` says from which pointers the address may come, however it was worked out: a parameter by its number, and the result
+/// of a call as `FROM_CALL` and `site`, which tells the calls of a function apart. In a call there is a list for each argument.
 pub enum Move {
-    /// The value `to` is what memory holds at `at`.
-    Load { to: u64, at: u64, width: u64, member: u64 }
-    Store { at: u64, is: u64, width: u64 }
-    /// Something else is written to the object at `at`.
-    Fill { at: u64 }
+    /// The value `to` is what memory holds at `at`. If that has no name, `from` still says where it is read. `bytes` is how
+    /// many are touched, 0 if that is not known.
+    Load { to: u64, at: u64, width: u64, member: u64, from: u64, bytes: u64, of: Vec<u64> }
+    /// `puts`: the same for what is stored.
+    Store { at: u64, is: u64, width: u64, bytes: u64, of: Vec<u64>, puts: Vec<u64> }
+    /// Something else is written to the object at `at`: as many bytes as the formula `size` says, copied from `from` if that
+    /// has a name.
+    Fill { at: u64, from: u64, size: u64, of: Vec<u64>, from_of: Vec<u64> }
     /// `names` are the C names of the arguments, if the file has its own copy of the function.
-    Call { to: u64, function: u64, args: Vec<u64>, names: Vec<str>, line: u64 }
+    Call { to: u64, function: u64, args: Vec<u64>, names: Vec<str>, line: u64, site: u64, of: Vec<Vec<u64>> }
 }
 
 pub enum Exit {
@@ -29,7 +34,11 @@ pub struct Join { pub to: u64, pub from: Vec<(u64, u64)> }
 
 pub struct Stretch { pub joins: Vec<Join> = [], pub moves: Vec<Move> = [], pub exit: Exit = .Stop }
 
-pub struct Steps { pub blocks: Vec<Stretch> = [] }
+/// `returned` is where the result may come from. `hidden` are pointers that go where no step shows it.
+pub struct Steps { pub blocks: Vec<Stretch> = [], pub returned: Vec<u64> = [], pub hidden: Vec<u64> = [] }
+
+/// Added to the `site` of a call, to tell its result from a parameter.
+pub const FROM_CALL: u64 = 4294967296
 
 /// The value of a call that has none.
 pub const NO_VALUE: u64 = 18446744073709551615
@@ -43,6 +52,25 @@ priv fn width_of(c_type: str) -> u64 {
     if !c_type.starts_with("i") { return 0 }
     let n = (try std.num.parse_u64(c_type[1..c_type.len()])).ok() ?? 0
     if n > 64 { 0 } else { n }
+}
+
+/// How many bytes a load or a store of the operand `store i32 %x` touches, or 0. The type is what follows the words.
+priv fn bytes_in(m: Module, operand: str) -> u64 {
+    let text = operand.trim()
+    for word in ["load ", "store ", "atomic ", "volatile "] { if text.starts_with(word) { text = text[word.len()..text.len()].trim() } }
+    if text.is_empty() { return 0 }
+    let end = if text.starts_with("<{") { (std.text.find_sub_in(text, 0, text.len(), "}>") ?? return 0) + 2 }
+        else if text.starts_with("<") { (std.text.find_sub_in(text, 0, text.len(), ">") ?? return 0) + 1 }
+        else if text.starts_with("[") || text.starts_with("{") { rules.bracket_end(text, 0) } else { std.text.find_byte_in(text, 0, text.len(), ' ') }
+    let c_type: view str = text[0..end]
+    if c_type.starts_with("<") && !c_type.starts_with("<{") {
+        // A vector: so many of one type.
+        let of = std.text.find_sub_in(c_type, 0, c_type.len(), " x ") ?? return 0
+        let one = bytes_in(m, c_type[of + 3..c_type.len() - 1])
+        return one * ((try std.num.parse_u64(c_type[1..of])).ok() ?? 0)
+    }
+    let known = c_type == "ptr" || c_type == "double" || c_type == "float" || c_type.starts_with("[") || c_type.starts_with("{") || c_type.starts_with("<{") || c_type.starts_with("%") || width_of(c_type) != 0 || c_type == "i128"
+    if known { size_of(m, c_type).size } else { 0 }
 }
 
 /// The type in an operand such as `ptr noundef nonnull %x` or `icmp eq i32 %x`: the last word that is one.
@@ -139,6 +167,19 @@ priv fn Graph.value(mut g: Graph, m: Module, private: Map<str, u64>, body: Body,
 /// The formula of an operation, or none if its result comes from memory, a call or another block.
 priv fn Graph.computed_from(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, op: str) -> Option<u64> {
     let word = op[0..std.text.find_byte_in(op, 0, op.len(), ' ')].clone()
+    // The larger or the smaller of two, for which clang has functions of its own.
+    for (name, is) in [("@llvm.smax.", Is.Sgt), ("@llvm.smin.", .Slt), ("@llvm.umax.", .Ugt), ("@llvm.umin.", .Ult)] {
+        let Some(at) = std.text.find_sub_in(op, 0, op.len(), name) else { continue }
+        let open = std.text.find_byte_in(op, at, op.len(), '(')
+        if open >= op.len() { continue }
+        let args = rules.split_args(op[open + 1..rules.bracket_end(op, open) - 1])
+        let width = if args.len() == 2 { width_in(args[0]) } else { 0 }
+        if width == 0 { return .Some(UNNAMED) }
+        let a = g.operand(m, private, body, mut v, args[0])
+        let b = g.operand(m, private, body, mut v, args[1])
+        let on = g.terms.test(is, a, b, width)
+        return .Some(g.terms.choice(on, a, b))
+    }
     if word == "load" || word == "phi" || word == "call" || word == "tail" || word == "musttail" || word == "notail" { return .None }
     if word == "alloca" { return .Some(g.terms.local(0)) }
     if word == "getelementptr" { return .Some(g.address(m, private, body, mut v, plain_gep(op))) }
@@ -204,6 +245,58 @@ priv fn Graph.computed_from(mut g: Graph, m: Module, private: Map<str, u64>, bod
     .Some(UNNAMED)
 }
 
+priv fn take_in(mut out: Vec<u64>, more: Vec<u64>) -> bool {
+    let changed = false
+    for x in more { if !out.contains(x) { out.push(x); changed = true } }
+    changed
+}
+
+/// From which pointers any of the values named in `text` may come.
+priv fn named_in(from: Map<str, Vec<u64>>, text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = std.text.find_byte_in(text, 0, text.len(), '%')
+    while at < text.len() {
+        let end = name_end(text, at)
+        if from.lookup_str(text[at..end]) is .Some(more) { let _ = take_in(mut out, more) }
+        at = std.text.find_byte_in(text, if end > at { end } else { at + 1 }, text.len(), '%')
+    }
+    out
+}
+
+/// For each value, the pointers that it may come from. Whatever is computed from a pointer counts as that pointer, but what
+/// is read through it does not, nor does a comparison or the distance between two.
+priv fn Body.pointers(b: Body) -> Map<str, Vec<u64>> {
+    let from: Map<str, Vec<u64>> = Map.new()
+    b.parts.for_each { name, p => from.insert(name.clone(), [p]) }
+    let changed = true
+    while changed {
+        changed = false
+        for i in b.instructions {
+            let .Some(name) = defined_value(i.text) else { continue }
+            let op = op_of(i.text)
+            let word = op[0..std.text.find_byte_in(op, 0, op.len(), ' ')].clone()
+            if word == "load" || word == "icmp" || word == "fcmp" || word == "alloca" || exchanges(op) { continue }
+            let more: Vec<u64> = []
+            if parse_call(i.text) is .Some(call) {
+                let whole = call.callee is .Named(n) && !n.starts_with("llvm.")
+                if whole && op[0..std.text.find_byte_in(op, 0, op.len(), '(')].contains("ptr ") {
+                    more.push(FROM_CALL + (b.definitions.lookup(name) ?? 0))
+                } else if !whole { for a in call.args { let _ = take_in(mut more, named_in(from, a)) } }
+            } else if word == "getelementptr" {
+                let args = rules.split_args(plain_gep(op))
+                more = if args.len() > 1 && arg_value(args[1]) != "null" { named_in(from, args[1]) } else { named_in(from, op) }
+            } else if word == "sub" {
+                let args = rules.split_args(op)
+                let taken = named_in(from, args[1])
+                if taken.is_empty() { more = named_in(from, args[0]) }
+            } else { more = named_in(from, op) }
+            let now = from.lookup(name) ?? []
+            if take_in(mut now, more) { from.insert(name, move now); changed = true }
+        }
+    }
+    from
+}
+
 /// The number of the value that an instruction defines.
 priv fn Graph.numbered(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, text: str) -> u64 {
     let .Some(name) = defined_value(text) else { return NO_VALUE }
@@ -216,6 +309,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
     let v = Values { given: Map.new(), known: Map.new(), numbers: Map.new() }
     body.parts.for_each { name, p => v.given.insert(name.clone(), if name.contains(".") { UNNAMED } else { g.terms.param(p) }) }
     if body.result != "" { v.given.insert(body.result.clone(), g.terms.local(NO_VALUE)) }
+    let from_where = body.pointers()
     let names: Map<str, u64> = Map.new()
     let count: u64 = 0
     for i in 0..body.instructions.len() { if i == 0 || body.instructions[i].block != body.instructions[i - 1].block { names.insert(body.instructions[i].block.clone(), count); count += 1 } }
@@ -247,23 +341,37 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 let at = if width == 0 || constant { UNNAMED } else { g.operand(m, private, body, mut v, args[1]) }
                 let member = if m.accessed_member(text) is .Some((of, offset)) && of != "" { "m $of $offset" } else { "" }
                 let member = g.terms.text(member)
-                block.moves.push(.Load { to, at, width, member })
+                let from = if at != UNNAMED || constant { at } else { g.operand(m, private, body, mut v, args[1]) }
+                block.moves.push(.Load { to, at, width, member, from, bytes: bytes_in(m, args[0]), of: if constant { [] } else { named_in(from_where, args[1]) } })
             } else if op.starts_with("store ") {
                 let args = rules.split_args(op)
+                // The commas in a constant vector split it too, so the address is the last pointer.
+                let to = args[1].clone()
+                for a in args[1..args.len()] { if a.starts_with("ptr ") { to = a.clone() } }
                 let width = width_in(args[0])
                 let is = if width == 0 { UNNAMED } else { g.operand(m, private, body, mut v, args[0]) }
-                block.moves.push(.Store { at: g.operand(m, private, body, mut v, args[1]), is, width })
+                block.moves.push(.Store { at: g.operand(m, private, body, mut v, to), is, width, bytes: bytes_in(m, args[0]), of: named_in(from_where, to), puts: named_in(from_where, args[0]) })
             } else if exchanges(op) {
-                block.moves.push(.Fill { at: g.operand(m, private, body, mut v, rules.split_args(op)[0]) })
+                let args = rules.split_args(op)
+                let at = g.operand(m, private, body, mut v, args[0])
+                let bytes = if args.len() > 1 { bytes_in(m, args[1]) } else { 0 }
+                block.moves.push(.Fill { at, from: UNNAMED, size: if bytes == 0 { UNNAMED } else { g.terms.number(bytes.to_i64(), 64) }, of: named_in(from_where, args[0]), from_of: [] })
+                for a in args[1..args.len()] { let _ = take_in(mut out.hidden, named_in(from_where, a)) }
             } else if parse_call(text) is .Some(call) {
                 let to = g.numbered(m, private, body, mut v, text)
                 let line = m.line_of(text)
                 let name = if call.callee is .Named(n) { n.clone() } else { "" }
                 if name == "ExceptionalCondition" { failed = .Some((g.terms.text(m.strings.lookup(arg_value(call.args[0])) ?? "?"), line)); continue }
-                if name.starts_with("llvm.mem") { block.moves.push(.Fill { at: g.operand(m, private, body, mut v, call.args[0]) }); continue }
-                if name.starts_with("llvm.") || call.callee is .Assembly || reports.contains(name) { if to != NO_VALUE { block.moves.push(.Load { to, at: UNNAMED, width: 64, member: 0 }) }; continue }
+                if name.starts_with("llvm.mem") {
+                    let at = g.operand(m, private, body, mut v, call.args[0])
+                    let from = if name.starts_with("llvm.memset") { UNNAMED } else { g.operand(m, private, body, mut v, call.args[1]) }
+                    block.moves.push(.Fill { at, from, size: g.operand(m, private, body, mut v, call.args[2]), of: named_in(from_where, call.args[0]), from_of: if name.starts_with("llvm.memset") { [] } else { named_in(from_where, call.args[1]) } })
+                    continue
+                }
+                if !name.starts_with("llvm.") && (call.callee is .Assembly || reports.contains(name)) { for a in call.args { let _ = take_in(mut out.hidden, named_in(from_where, a)) } }
+                if name.starts_with("llvm.") || call.callee is .Assembly || reports.contains(name) { if to != NO_VALUE { block.moves.push(.Load { to, at: UNNAMED, width: 64, member: 0, from: UNNAMED, bytes: 0, of: [] }) }; continue }
                 let args = [g.operand(m, private, body, mut v, a) for a in call.args]
-                block.moves.push(.Call { to, function: if name == "" { INDIRECT } else { g.resolve(private, name) }, args, names: copies.lookup(name) ?? [], line })
+                block.moves.push(.Call { to, function: if name == "" { INDIRECT } else { g.resolve(private, name) }, args, names: copies.lookup(name) ?? [], line, site: i - 1, of: [named_in(from_where, a) for a in call.args] })
             } else if op.starts_with("br i1 ") {
                 let targets = labels(op)
                 let end = std.text.find_byte_in(op, 0, op.len(), ',')
@@ -284,6 +392,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 block.exit = .Switch { on, width, cases: move cases, other: names.lookup(labels(op)[0]) ?? 0 }
             } else if op.starts_with("ret ") {
                 let given = rules.split_args(op)[0].clone()
+                let _ = take_in(mut out.returned, named_in(from_where, given))
                 block.exit = .Return(if width_in(given) == 0 { UNNAMED } else { g.operand(m, private, body, mut v, given) })
             }
         }

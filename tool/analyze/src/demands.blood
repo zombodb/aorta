@@ -69,11 +69,15 @@ pub struct Effects {
     /// Global variables, by the number of each in `numbers`: those it reads, and those that it changes for sure or itself.
     priv reads: Vec<Bits>
     priv changes: Vec<Bits>
+    /// Those that it may change, itself or through what it calls.
+    priv may_change: Vec<Bits>
     /// Where it writes and where it reads through its parameters.
     priv through: Vec<Vec<(u64, i64)>>
     priv peeks: Vec<Vec<(u64, i64)>>
     /// It changes nothing at all.
     priv pure: Vec<bool>
+    /// It writes to places that nobody can name.
+    priv wild: Vec<bool>
     /// In each function, the calls that are only there for an assertion.
     priv looks: Vec<Set<u64>>
     priv numbers: Map<u64, u64>
@@ -178,7 +182,7 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
             let dead = all[id].blocks[b].exit is .Stop || all[id].blocks[b].exit is .Fail { .. }
             for m in all[id].blocks[b].moves {
                 match m {
-                    .Load { to, at, width, member } => {
+                    .Load { to, at, width, member, .. } => {
                         let at = t.put(at, known)
                         match t.nodes[t.source(at)] {
                             .Global(name) => { let _ = reads[id].put(numbers.lookup(name) ?? 0) },
@@ -189,7 +193,7 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
                         if t.depth[at] > DEEPEST { at = t.source(at) }
                         known.insert(to, t.load(at, width, member))
                     },
-                    .Store { at, .. } | .Fill { at } => {
+                    .Store { at, .. } | .Fill { at, .. } => {
                         if dead { continue }
                         let at = t.put(at, known)
                         let source = t.source(at)
@@ -214,10 +218,8 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
         }
     }
     let changed = true
-    let rounds: u64 = 0
-    while changed && rounds < 30 {
+    while changed {
         changed = false
-        rounds += 1
         for group in groups { for id in group { for (to, args) in sites[id] {
             let (more_reads, more_writes) = (reads[to].clone(), writes[to].clone())
             if reads[id].join(more_reads) { changed = true }
@@ -271,14 +273,14 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
     for id in 0..count { let _ = sure[id].join(direct[id]) }
     let pure = [kinds[id] == .Inside && writes[id].is_empty() && through[id].is_empty() && !dirty[id] for id in 0..count]
     let looks = [t.only_looks(all[id]) for id in 0..count]
-    Effects { kinds: kinds.clone(), reads, changes: sure, through, peeks, pure, looks, numbers }
+    Effects { kinds: kinds.clone(), reads, changes: sure, may_change: writes, through, peeks, pure, wild: dirty, looks, numbers }
 }
 
 /// How far into the object of a parameter an address is, or `ANYWHERE`.
 priv fn Terms.reached(t: Terms, at: u64) -> i64 { match t.nodes[at] { .Param(_) => 0, .Offset { of, by } => if t.nodes[of] is .Param(_) { by } else { ANYWHERE }, _ => ANYWHERE } }
 
 /// Every `Value` in `x`.
-priv fn Terms.values_in(t: Terms, x: u64, mut out: Vec<u64>) {
+fn Terms.values_in(t: Terms, x: u64, mut out: Vec<u64>) {
     if !t.open[x] { return }
     if t.nodes[x] is .Value(v) { if !out.contains(v) { out.push(v) }; return }
     for p in t.parts(x) { t.values_in(p, mut out) }
@@ -300,7 +302,7 @@ priv fn Terms.only_looks(t: Terms, s: Steps) -> Set<u64> {
     let into: Map<u64, Vec<u64>> = Map.new()
     for b in s.blocks {
         for j in b.joins { for (_, x) in j.from { let vs: Vec<u64> = []; t.values_in(x, mut vs); for v in vs { let l = into.lookup(v) ?? []; l.push(j.to); into.insert(v, l) } } }
-        for m in b.moves { match m { .Load { at, .. } | .Fill { at } => t.used_at(at, 0, mut used), .Store { at, is, .. } => { t.used_at(at, 0, mut used); t.used_at(is, 0, mut used) }, .Call { args, .. } => for a in args { t.used_at(a, 0, mut used) } } }
+        for m in b.moves { match m { .Load { at, .. } | .Fill { at, .. } => t.used_at(at, 0, mut used), .Store { at, is, .. } => { t.used_at(at, 0, mut used); t.used_at(is, 0, mut used) }, .Call { args, .. } => for a in args { t.used_at(a, 0, mut used) } } }
         match b.exit { .Return(x) => t.used_at(x, 0, mut used), .Fork { on, yes, no } => t.used_at(on, if line_of[yes] != 0 { line_of[yes] } else { line_of[no] }, mut used), .Switch { on, .. } => t.used_at(on, 0, mut used), _ => {} }
     }
     for b in s.blocks { for m in b.moves {
@@ -372,7 +374,7 @@ priv fn Effects.lost_over(e: Effects, t: Terms, x: u64, to: u64, hits: Vec<(u64,
 priv fn Effects.reads_from(e: Effects, t: Terms, function: u64, at: u64) -> bool { t.nodes[t.source(at)] is .Global(name) && e.reads[function].has(e.numbers.lookup(name) ?? 0) }
 
 priv fn Terms.is_variable(t: Terms, x: u64) -> bool { t.nodes[x] is .Local(_) || t.nodes[x] is .Global(_) }
-priv fn Terms.off(t: Terms, x: u64) -> i64 { if t.nodes[x] is .Offset { by, .. } { by } else { 0 } }
+fn Terms.off(t: Terms, x: u64) -> i64 { if t.nodes[x] is .Offset { by, .. } { by } else { 0 } }
 
 /// Whether what `function` answers for these arguments, a list in `Terms.lists`, depends on what is `off` bytes into `object`.
 priv fn Effects.peeks_at(e: Effects, t: Terms, function: u64, args: u64, object: u64, off: i64) -> bool {
@@ -524,6 +526,15 @@ priv fn tidy(mut t: Terms, clauses: Vec<Clause>, mut rest: Rest) -> Vec<Clause> 
     kept
 }
 
+/// Whether a call to `to` may change a variable that the clause reads.
+priv fn Effects.may_touch(e: Effects, t: Terms, c: Clause, to: u64) -> bool {
+    if e.may_change[to].is_empty() || !t.looks[c.demand] && !t.lists[c.guards].any({ g => t.looks[g] }) { return false }
+    let bits = Bits {}
+    read_in(t, e, c.demand, mut bits)
+    for g in t.lists[c.guards] { read_in(t, e, g, mut bits) }
+    bits.meets(e.may_change[to])
+}
+
 /// The clauses as they were before `change`.
 priv fn all_before(mut t: Terms, e: Effects, clauses: Vec<Clause>, change: Change, mut rest: Rest) -> Vec<Clause> {
     let out: Vec<Clause> = []
@@ -531,7 +542,9 @@ priv fn all_before(mut t: Terms, e: Effects, clauses: Vec<Clause>, change: Chang
         let demand = if c.demand == FALSE { FALSE } else { before(mut t, e, c.demand, change) }
         let old = t.lists[c.guards].clone()
         let guards = [before(mut t, e, g, change) for g in old]
-        if demand == c.demand && guards == old { out.push(c) } else { demand_that(mut t, guards, demand, c.weak, c.why, mut out, mut rest) }
+        // If the call changes it only sometimes, it still says something, but not for sure.
+        let weak = c.weak || (if change is .Call { to, .. } { e.may_touch(t, c, to) } else { false })
+        if demand == c.demand && guards == old && weak == c.weak { out.push(c) } else { demand_that(mut t, guards, demand, weak, c.why, mut out, mut rest) }
     }
     out
 }
@@ -679,9 +692,9 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
             if !rest.sink.is_empty() { rest.sink.sort(); let more = t.list(rest.sink); carried = merged(mut t, carried, more); rest.sink = [] }
             let change = Change.Fill(UNNAMED)
             match s.blocks[b].moves[i] {
-                .Load { to, at, width, member } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
-                .Store { at, is, width } => { carried = k.over_write(mut t, e, carried, at); change = if width == 0 { .Fill(at) } else { .Store { at, is, width } } },
-                .Fill { at } => { carried = k.over_write(mut t, e, carried, at); change = .Fill(at) },
+                .Load { to, at, width, member, .. } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
+                .Store { at, is, width, .. } => { carried = k.over_write(mut t, e, carried, at); change = if width == 0 { .Fill(at) } else { .Store { at, is, width } } },
+                .Fill { at, .. } => { carried = k.over_write(mut t, e, carried, at); change = .Fill(at) },
                 .Call { to, function, args, .. } => {
                     let looks = to != NO_VALUE && e.looks[id].contains(to)
                     carried = k.over(mut t, e, carried, function)
@@ -747,7 +760,7 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
 priv fn one(to: u64, is: u64) -> Map<u64, u64> { let out: Map<u64, u64> = Map.new(); out.insert(to, is); out }
 
 /// Whether it speaks of something that only the function itself has.
-priv fn Terms.is_private(t: Terms, x: u64) -> bool { t.open[x] || t.about[x] && (t.nodes[x] is .Local(_) || t.parts(x).any({ p => t.is_private(p) })) }
+fn Terms.is_private(t: Terms, x: u64) -> bool { t.open[x] || t.about[x] && (t.nodes[x] is .Local(_) || t.parts(x).any({ p => t.is_private(p) })) }
 
 /// Takes conditions on the server's state from each function to all that call it, until nothing changes.
 priv fn carry(mut t: Terms, e: Effects, mut k: Known, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>) {
@@ -768,7 +781,7 @@ priv fn carry(mut t: Terms, e: Effects, mut k: Known, all: Vec<Steps>, order: Ve
                 let i = all[id].blocks[b].moves.len()
                 while i > 0 {
                     i -= 1
-                    match all[id].blocks[b].moves[i] { .Store { at, .. } | .Fill { at } => now = k.over_write(mut t, e, now, at), .Call { function, .. } => now = k.over(mut t, e, now, function), _ => {} }
+                    match all[id].blocks[b].moves[i] { .Store { at, .. } | .Fill { at, .. } => now = k.over_write(mut t, e, now, at), .Call { function, .. } => now = k.over(mut t, e, now, function), _ => {} }
                 }
                 at_start[b] = now
             }
@@ -828,14 +841,18 @@ pub fn Graph.find_demands(mut g: Graph) {
         let s = std.mem.replace(mut g.functions[id].steps, Steps {})
         for b in 0..s.blocks.len() { for i in 0..s.blocks[b].moves.len() {
             // The arguments as the C function numbers them. What clang left out, and a struct in two parts, has no name.
-            let .Call { to, function, args, names, line } = s.blocks[b].moves[i] else { continue }
+            let .Call { to, function, args, names, line, site, of } = s.blocks[b].moves[i] else { continue }
             if kinds[function] != .Inside { continue }
             let places = g.places(function, names)
             let params = g.functions[function].params.len()
             let given = [UNNAMED for _ in 0..params]
             let seen = [false for _ in 0..params]
-            for a in 0..args.len() { if place_of(places, a, params) is .Some(p) && p < params { given[p] = if seen[p] { UNNAMED } else { args[a] }; seen[p] = true } }
-            s.blocks[b].moves[i] = .Call { to, function, args: given, names: [], line }
+            let given_of: Vec<Vec<u64>> = [[] for _ in 0..params]
+            for a in 0..args.len() {
+                if place_of(places, a, params) is .Some(p) && p < params { given[p] = if seen[p] { UNNAMED } else { args[a] }; seen[p] = true; let _ = take_in(mut given_of[p], of[a]) }
+                else { let _ = take_in(mut s.hidden, of[a]) }
+            }
+            s.blocks[b].moves[i] = .Call { to, function, args: given, names: [], line, site, of: given_of }
         } }
         all.push(move s)
     }
@@ -866,6 +883,8 @@ pub fn Graph.find_demands(mut g: Graph) {
         changed = false
         for group in groups { for id in group { if !lost[id] && calls[id].any({ to => lost[to] }) { lost[id] = true; changed = true } } }
     }
+    let sizes = g.find_sizes(mut t, e, all, order, groups, calls)
+    g.sizes = move sizes
     g.terms = move t
     g.demands = Demands { clauses: k.clauses, returns: k.returns, carried: k.carried, lost, broken: k.broken }
 }

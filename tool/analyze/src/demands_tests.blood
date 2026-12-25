@@ -281,3 +281,25 @@ declare void @ExceptionalCondition(ptr, ptr, i32)
     let always = [f.clone() for f in ["reads_it", "wants_none", "calls_it"] if g.find(f) is .Some(id) && g.always_demands(id, asked, yes)]
     assert always == ["reads_it", "calls_it"]
 }
+
+test "what a function changes only sometimes is not demanded for sure" {
+    let text = """
+$STATE
+define void @sometimes(i32 %n) {
+entry:
+  %on = icmp eq i32 %n, 0
+  br i1 %on, label %yes, label %done
+yes:
+  tail call void @start()
+  br label %done
+done:
+  ret void
+}
+define void @unsure(i32 %n) {
+  tail call void @sometimes(i32 %n)
+  tail call void @needs()
+  ret void
+}
+"""
+    assert demanded(text, "unsure") == ["may: IsReady()"] || demanded(text, "unsure") == ["may: State == 2"]
+}

@@ -1,0 +1,244 @@
+namespace analyze
+
+/// How far a function of a server with one file goes, a line for each access and each parameter that is open.
+priv fn measured(text: str, name: str) -> Vec<str> {
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/a.c\"\n@State = global ptr null, align 8\n$text\ndeclare i64 @strlen(ptr)\ndeclare ptr @strchr(ptr, i32)\ndeclare i32 @memcmp(ptr, ptr, i64)\ndeclare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\ndeclare void @unknown(ptr)\n"), false)
+    g.find_demands()
+    let out = [l.trim() for l in g.sizes_in_words(g.find(name) ?? 0).split("\n") if !l.trim().is_empty()]
+    out.sort()
+    out
+}
+
+const SUM: str = """
+define i32 @sum(ptr %a, i32 %n) {
+entry:
+  %some = icmp sgt i32 %n, 0
+  br i1 %some, label %ready, label %done
+ready:
+  %count = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %ready ], [ %next, %loop ]
+  %total = phi i32 [ 0, %ready ], [ %more, %loop ]
+  %at = getelementptr inbounds i32, ptr %a, i64 %i
+  %x = load i32, ptr %at, align 4
+  %more = add nsw i32 %x, %total
+  %next = add nuw nsw i64 %i, 1
+  %end = icmp eq i64 %next, %count
+  br i1 %end, label %done, label %loop
+done:
+  %r = phi i32 [ 0, %entry ], [ %more, %loop ]
+  ret i32 %r
+}
+"""
+
+test "a loop goes as far as its count" { assert measured(SUM, "sum") == ["reads a: n * 4 bytes [sum]"] }
+
+test "a caller goes as far as what it calls, in its own words" {
+    let text = """
+$SUM
+define i32 @caller(ptr %b, i32 %m) {
+  %from = getelementptr inbounds i8, ptr %b, i64 8
+  %r = tail call i32 @sum(ptr %from, i32 %m)
+  ret i32 %r
+}
+define i32 @three(ptr %b) {
+  %r = tail call i32 @sum(ptr %b, i32 3)
+  ret i32 %r
+}
+"""
+    // Without any it says 8 too many, because `sum` no longer says that it reads nothing then.
+    assert measured(text, "caller") == ["reads b: (m * 4) + 8 bytes [sum]"]
+    assert measured(text, "three") == ["reads b: 12 bytes [sum]"]
+}
+
+test "a loop with its test at the start goes as far as its count" {
+    let text = """
+define void @clear(ptr %a, i64 %n) {
+entry:
+  br label %head
+head:
+  %i = phi i64 [ 0, %entry ], [ %next, %body ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %at = getelementptr inbounds i16, ptr %a, i64 %i
+  store i16 0, ptr %at, align 2
+  %next = add nsw i64 %i, 1
+  br label %head
+done:
+  ret void
+}
+"""
+    assert measured(text, "clear") == ["writes a: n * 2 bytes [clear]"]
+}
+
+test "a loop that looks for a zero reads a string" {
+    let text = """
+define i64 @length(ptr %s) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %s, %entry ], [ %next, %loop ]
+  %c = load i8, ptr %p, align 1
+  %next = getelementptr inbounds i8, ptr %p, i64 1
+  %end = icmp eq i8 %c, 0
+  br i1 %end, label %done, label %loop
+done:
+  ret i64 0
+}
+"""
+    assert measured(text, "length") == ["reads s: up to a zero [length]"]
+}
+
+test "a loop whose end nobody can name leaves the parameter open" {
+    let text = """
+define void @walk(ptr %s) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %s, %entry ], [ %next, %loop ]
+  %c = load i8, ptr %p, align 1
+  %next = getelementptr inbounds i8, ptr %p, i64 1
+  %end = icmp eq i8 %c, 7
+  br i1 %end, label %done, label %loop
+done:
+  ret void
+}
+"""
+    assert measured(text, "walk").contains("may go further behind s")
+}
+
+test "the library, copies, and what a result points into" {
+    let text = """
+define void @copy(ptr %to, ptr %from, i64 %n) {
+  tail call void @llvm.memcpy.p0.p0.i64(ptr align 1 %to, ptr align 1 %from, i64 %n, i1 false)
+  ret void
+}
+define i64 @size(ptr %s) {
+  %n = tail call i64 @strlen(ptr %s)
+  ret i64 %n
+}
+define i8 @after(ptr %s) {
+  %p = tail call ptr @strchr(ptr %s, i32 47)
+  %q = getelementptr inbounds i8, ptr %p, i64 1
+  %c = load i8, ptr %q, align 1
+  ret i8 %c
+}
+define i8 @other(ptr %s) {
+  %n = tail call i64 @strlen(ptr %s)
+  %p = load ptr, ptr @State, align 8
+  %c = load i8, ptr %p, align 1
+  ret i8 %c
+}
+"""
+    assert measured(text, "copy") == ["reads from: n bytes [copy]", "writes to: n bytes [copy]"]
+    assert measured(text, "size") == ["reads s: up to a zero [size]"]
+    assert measured(text, "after") == ["may go further behind s", "reads s: up to a zero [after]"]
+    assert measured(text, "other") == ["reads s: up to a zero [other]"]
+}
+
+test "a pointer that is handed to nobody knows whom, or kept, is open" {
+    let text = """
+define void @hands(ptr %p) {
+  tail call void @unknown(ptr %p)
+  ret void
+}
+define void @keeps(ptr %p) {
+  store ptr %p, ptr @State, align 8
+  ret void
+}
+"""
+    assert measured(text, "hands") == ["may go further behind p"]
+    assert measured(text, "keeps") == ["may go further behind p"]
+}
+
+test "vectors have all their bytes, and conditions stay" {
+    let text = """
+define void @pair(ptr %p) {
+  store <2 x i64> <i64 1, i64 2>, ptr %p, align 8
+  ret void
+}
+define void @wide(ptr %p, i1 %on) {
+entry:
+  br i1 %on, label %yes, label %done
+yes:
+  %at = getelementptr inbounds i8, ptr %p, i64 16
+  store <2 x i64> zeroinitializer, ptr %at, align 8
+  br label %done
+done:
+  ret void
+}
+"""
+    assert measured(text, "pair") == ["writes p: 16 bytes [pair]"]
+    assert measured(text, "wide") == ["writes p: 32 bytes, if on [wide]"] || measured(text, "wide") == ["writes p: 32 bytes, if on != 0 [wide]"]
+}
+
+test "functions that call each other and go further each time are open" {
+    let text = """
+define void @even(ptr %p, i32 %n) {
+entry:
+  store i32 0, ptr %p, align 4
+  %end = icmp eq i32 %n, 0
+  br i1 %end, label %done, label %again
+again:
+  %next = getelementptr inbounds i32, ptr %p, i64 1
+  %less = add i32 %n, -1
+  tail call void @even(ptr %next, i32 %less)
+  br label %done
+done:
+  ret void
+}
+"""
+    assert measured(text, "even").contains("may go further behind p")
+}
+
+test "a loop that runs at least once, whose count is worked out before it" {
+    let text = """
+declare i32 @llvm.smax.i32(i32, i32)
+define void @once(ptr %a, i32 %n) {
+entry:
+  %most = tail call i32 @llvm.smax.i32(i32 %n, i32 1)
+  %count = zext nneg i32 %most to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %at = getelementptr inbounds i32, ptr %a, i64 %i
+  store i32 0, ptr %at, align 4
+  %next = add nuw nsw i64 %i, 1
+  %end = icmp eq i64 %next, %count
+  br i1 %end, label %done, label %loop
+done:
+  ret void
+}
+"""
+    assert measured(text, "once").contains("writes a: ((n > 1) ? n : 1) * 4 bytes [once]")
+}
+
+test "strncpy stops at a zero, and a string of the length that strlen gave is a string" {
+    let text = """
+declare ptr @strncpy(ptr, ptr, i64)
+define void @some(ptr %to, ptr %from, i64 %n) {
+  %r = tail call ptr @strncpy(ptr %to, ptr %from, i64 %n)
+  ret void
+}
+define void @all(ptr %to, ptr %from) {
+  %n = tail call i64 @strlen(ptr %from)
+  %more = add i64 %n, 1
+  tail call void @llvm.memcpy.p0.p0.i64(ptr align 1 %to, ptr align 1 %from, i64 %more, i1 false)
+  ret void
+}
+"""
+    assert measured(text, "some") == ["reads from: n bytes, or up to a zero [some]", "writes to: n bytes [some]"]
+    assert measured(text, "all").contains("reads from: up to a zero [all]") && !measured(text, "all").contains("may go further behind from")
+}
+
+test "a function that is not looked into is open" {
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/utils/error/elog.c\"\n!1 = !DIFile(filename: \"src/backend/utils/error/elog.c\")\ndefine void @report(ptr %text) {\n  %c = load i8, ptr %text, align 1\n  ret void\n}\n"), false)
+    let id = g.find("report") ?? 0
+    g.functions[id].file = "src/backend/utils/error/elog.c"
+    g.find_demands()
+    assert g.sizes.open[id] == [0]
+}
