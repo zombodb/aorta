@@ -42,6 +42,9 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
     r.graph.name_constants(mut habits, r.tree, declarations)
     let found = r.graph.callbacks(r.index, declarations)
     let callbacks = r.graph.callback_claims(contracts, habits, r.verdicts, found, structs)
+    let outside = r.graph.may_be_outside(found, callbacks)
+    r.graph.prove_anytime(outside)
+    r.graph.settle_outside(found, mut callbacks)
     let started = started_with(r.tree, r.sources, [x.name.clone() for x in found if x.kind == "hook"])?
     for i in 0..callbacks.len() { if callbacks[i].kind == "hook" && started.contains(callbacks[i].callback) { callbacks[i].without = "never" } }
     let ties = r.graph.ties(contracts, habits)

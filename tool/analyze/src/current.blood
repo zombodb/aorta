@@ -30,6 +30,9 @@ pub struct Walker {
     order: Vec<Vec<u64>>
     e: Effects
     p: Pointees
+    calls: Vec<Vec<u64>>
+    /// Those that the walk for errors found.
+    pointees: Pointees
 }
 
 priv fn formulas(found: Vec<Escape>) -> Vec<u64> {

@@ -118,7 +118,7 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     let t = std.mem.replace(mut g.terms, Terms.new())
     let walker = std.mem.replace(mut g.walker, .None)
     let found: Vec<Vec<Home>> = []
-    if walker is .Some(w) { let w = move w; let (contexts, all) = g.find_contexts(mut t, mut w); g.currents.homes = move contexts; found = move all }
+    if walker is .Some(w) { let w = move w; let (contexts, all) = g.find_contexts(mut t, mut w); g.currents.homes = move contexts; found = move all; g.walker = .Some(move w) }
     g.terms = move t
     let (homes, left, differ) = g.homes(found)
     g.currents.differ = move differ

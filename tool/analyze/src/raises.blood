@@ -39,6 +39,8 @@ struct Pointees {
     /// leaves the variable alone: then it also took back whatever it put into such a member.
     saves: Map<u64, Set<u64>> = Map.new()
     even: Vec<bool> = []
+    /// For `Goal.Meets`: by function and the site of a call through a pointer, all functions that the pointer can hold.
+    through: Vec<Map<u64, Vec<u64>>> = []
 }
 
 /// What a walk looks for.
@@ -418,7 +420,14 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     for a in args { passed.push(if a == UNNAMED { UNNAMED } else { t.put(a, same_value) }) }
                     if e.kinds[function] != .Inside {
                         let called = UNNAMED
-                        if function == INDIRECT { for x in s.blocks[b].pointers { if x.0 == i && x.1 != UNNAMED {
+                        // It does what one of the functions there does, on the conditions of that one.
+                        if function == INDIRECT && goal is .Meets(_, _) && id < p.through.len() && p.through[id].lookup(site) is .Some(all) {
+                            settled_here = true
+                            for f in all { if can[f] { for x in known[f] {
+                                let guards = if g.functions[f].params.len() == passed.len() { [t.given(y, passed) for y in t.lists[x.guards].clone()] } else { [] }
+                                if possible(mut t, guards) is .Some(y) { changed.push(Escape { guards: y, called: UNNAMED, to: f, line }) }
+                            } } }
+                        } else if function == INDIRECT { for x in s.blocks[b].pointers { if x.0 == i && x.1 != UNNAMED {
                             called = t.put(x.1, same_value)
                             if g.in_table(t, s, id, site, x.1) is .Some(all) && all.all({ f => !can[f] || known[f].is_empty() && p.before[id].contains(f) }) { settled_here = true }
                         } } }

@@ -92,6 +92,10 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
         if grade == .Strict && h.outside[id] { need = "anytime"; grade = .Shown }
         // The assertions say what the calls do not, and what is proved needs no other sign.
         if need == "anytime" && id < g.anytime.why.len() { if g.anytime.fails[id] && !own.starts[id] && !h.outside[id] { need = "transaction" } else if g.anytime.why[id] is .None { grade = .Proved } }
+        // What is only reached sometimes was not looked at closely there.
+        if c.transaction[id] is .Sometimes && c.snapshot[id] != .Always && id < g.anytime.why.len() && g.anytime.why[id] is .None { need = "anytime"; grade = .Proved }
+        // That nobody saw what it needs does not say that it needs nothing.
+        if need == "anytime" && grade != .Proved && !h.outside[id] && id < g.anytime.why.len() { need = "transaction"; grade = .Strict }
         // What ends the transaction cannot ask for the service that says there is one.
         if own.closes[id] && grade != .Proved { need = "anytime"; grade = .Shown }
         claim.state = need.clone()

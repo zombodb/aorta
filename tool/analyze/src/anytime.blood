@@ -3,13 +3,17 @@
 /// The end of a transaction puts some of the server's variables back: it stores a constant in each, such as NULL in
 /// `CurrentResourceOwner`. Those are found in the code that ends one. A function can be called at any time if nothing in it, or below
 /// it, writes one of them, goes where one points, hands one on, or asserts or raises an error because of what one holds. To read one
-/// and to compare it is allowed. What a call through a pointer does is known if everything that the pointer can hold is.
+/// and to compare it is allowed. A call through a pointer does what any
+/// of the functions does that the pointer can hold. Of those that nobody knows, the contract of the callback says whether they need a
+/// transaction. What only happens on the way out of the process does not count, and neither does a variable that is put back.
 namespace analyze
 
 /// These end a transaction. What they and the functions that they call themselves store counts.
 const ENDS_ONE: str = "CommitTransaction CleanupTransaction"
 /// What a variable points at is as good as gone after one of these, though the variable still points there.
 const EMPTIES: str = "MemoryContextReset MemoryContextDelete"
+
+const MOST_LOOKS: u64 = 6
 
 pub struct Anytime {
     /// The places that the end of a transaction puts back, as formulas, and the number that each holds then, or `UNNAMED`.
@@ -126,87 +130,60 @@ priv fn Graph.put_back(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
     out
 }
 
-fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, returns: Vec<u64>) -> Anytime {
-    let out = Anytime { why: [.None for _ in all] }
-    // Without the code that ends one nobody knows what to look for, and nothing is proved.
-    let missing = [n.clone() for n in ENDS_ONE.split_whitespace() if !(g.find(n) is .Some(id) && g.functions[id].defined)]
-    if !missing.is_empty() { return Anytime { why: [.Some((id, 0, "there is no ${std.text.join(missing, " and no ")}")) for id in 0..all.len()], fails: [false for _ in all] } }
-    let reset = g.put_back(mut t, e, all, order, returns)
+/// The functions that store in a variable that the end of a transaction puts back, but always leave there what they found, as
+/// `get_segment_by_index` does with `CurrentResourceOwner`. What one puts there for the time in between is taken to be good. As with
+/// the memory context, a function that is called through a pointer is taken to leave it alone.
+priv fn Graph.restorers(g: Graph, mut t: Terms, e: Effects, reset: Map<u64, u64>, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> Set<(u64, u64)> {
+    let out: Set<(u64, u64)> = Set.new()
+    let unnamed = t.text("")
     let none = t.list([])
-    let nobody: Map<u64, u64> = Map.new()
-    let answers: Map<u64, u64> = Map.new()
-    for id in 0..all.len() { if t.reads_one(returns[id], reset, nobody) { let is = t.outside(returns[id], reset, nobody); answers.insert(id, if t.nodes[is] is .Number(_) || is == TRUE || is == FALSE { is } else { UNNAMED }) } }
-    // What happens in each function itself: at a place, on a condition, or somewhere.
-    let events: Vec<Vec<(u64, u64, u64, str)>> = [[] for _ in all]
-    let guarded: Vec<Vec<Escape>> = [[] for _ in all]
-    // The blocks at whose end it is sure to fail.
-    let failing: Vec<Vec<(u64, u64)>> = [[] for _ in all]
     let callers: Vec<Vec<u64>> = [[] for _ in all]
-    let outer = Externals.new()
-    for id in 0..all.len() {
-        let f = g.functions[id]
-        // What a failing assertion does comes too late to matter: the branch to it is looked at.
-        if e.kinds[id] == .Aside || f.name == "ExceptionalCondition" { continue }
-        if id == INDIRECT { out.why[id] = .Some((id, 0, "calls through a pointer")); continue }
-        if !f.places_called.is_empty() {
-            // A place that holds pointers: it does what any of the functions there does.
-            for place in f.places_called {
-                let holds = g.links_found.holds.lookup(place) ?? []
-                // One that is NULL wherever somebody fills it in is not called.
-                let unused = holds.is_empty() && (g.links_found.into.lookup(place) ?? []).contains(NOTHING)
-                if holds.is_empty() && !unused || g.unsure.contains(place) || holds.contains(INDIRECT) { out.why[id] = .Some((id, 0, "goes through a pointer")) }
-                for to in holds { callers[to].push(id) }
+    for id in 0..all.len() { for c in calls[id] { callers[c].push(id) } }
+    let variables: Vec<u64> = []
+    reset.for_each { place, _ => if t.nodes[place] is .Global(_) { variables.push(place) } }
+    variables.sort()
+    let nothing: Vec<Vec<Escape>> = [[] for _ in all]
+    for variable in variables {
+        let same = t.load(variable, 64, unnamed)
+        // All are taken to do so, until one is found that does not. Then those that call it have to be asked again.
+        let good = [id for id in 0..all.len() if e.kinds[id] == .Inside && !order[id].is_empty() && all[id].blocks.any({ b => b.moves.any({ m => if m is .Store { at, .. } { at == variable } else { false } }) })]
+        let p = Pointees { before: [[] for _ in all], even: [true for _ in all] }
+        let queue: Vec<u64> = []
+        let at: u64 = 0
+        loop {
+            while at < queue.len() {
+                let id = queue[at]
+                at += 1
+                for c in callers[id] { if !p.after.contains(c) { p.after.insert(c, [Escape { guards: none, called: UNNAMED, to: c, line: 0 }]); queue.push(c) } }
             }
-            continue
+            let bad = [id for id in good if formulas([for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .After(variable, true))]).any({ x => x != same })]
+            if bad.is_empty() { break }
+            for id in bad { if !p.after.contains(id) { p.after.insert(id, [Escape { guards: none, called: UNNAMED, to: id, line: 0 }]); queue.push(id) } }
+            good.retain({ id => !bad.contains(id) })
         }
-        if !f.defined { if outer.throws(f.name) is .Unknown | .Indirect { out.why[id] = .Some((id, 0, "is not in the source")) }; continue }
-        for s in f.sites { if s.to != INDIRECT { callers[s.to].push(id) } else { out.why[id] = .Some((id, s.line, "calls through a pointer")) } }
-        let known = loads_of(mut t, e, returns, all[id], order[id])
-        let asserts = false
-        // Whether some way from a block comes back.
-        let returning = [false for _ in all[id].blocks]
-        for b in order[id] { returning[b] = all[id].blocks[b].exit is .Return(_) || all[id].blocks[b].exit.next().any({ n => returning[n] }) }
-        for b in order[id] {
-            for i in 0..all[id].blocks[b].moves.len() {
-                let (line, what) = (0u64, "")
-                match all[id].blocks[b].moves[i] {
-                    .Load { at, .. } => { let place = before(mut t, e, at, .Put(known.clone())); if t.points_from(place, reset) { what = "goes where it points" } },
-                    .Store { at, .. } | .Fill { at, .. } => {
-                        let place = before(mut t, e, at, .Put(known.clone()))
-                        if reset.contains(place) { what = "changes it" } else if t.points_from(place, reset) { what = "goes where it points" }
-                    },
-                    .Call { args, line: here, .. } => for a in args { let x = before(mut t, e, a, .Put(known.clone())); if t.points_from(x, reset) { what = "hands it on"; line = here } },
-                    _ => {},
-                }
-                if what != "" { events[id].push((b, i, line, what.clone())); out.why[id] = .Some((id, line, what)) }
-            }
-            let .Fork { on, yes, no, .. } = all[id].blocks[b].exit else { continue }
-            let (yes_fails, no_fails) = (all[id].blocks[yes].exit is .Fail { .. }, all[id].blocks[no].exit is .Fail { .. })
-            if returning[yes] == returning[no] { continue }
-            let x = before(mut t, e, on, .Put(known.clone()))
-            if !t.reads_one(x, reset, answers) { continue }
-            if yes_fails || no_fails { asserts = true }
-            let is = t.outside(x, reset, answers)
-            if is == FALSE && returning[no] || is == TRUE && returning[yes] { continue }
-            let line = 1000000 + b
-            if is == FALSE || is == TRUE { failing[id].push((b, line)) }
-            events[id].push((b, all[id].blocks[b].moves.len(), line, if yes_fails || no_fails { "asserts something about it" } else { "raises an error because of it" }))
-            out.why[id] = .Some((id, 0, if yes_fails || no_fails { "asserts something about it" } else { "raises an error because of it" }))
-        }
-        if !asserts && f.asked_by_asserts.any({ a => answers.contains(a.0) }) { guarded[id].push(Escape { guards: none, to: id, line: 0 }); out.why[id] = .Some((id, 0, "asserts something about it")) }
+        for id in good { out.insert((id, variable)) }
     }
-    // Everything from where one can get there, whatever the conditions are.
-    let queue: Vec<u64> = [id for id in 0..all.len() if out.why[id] is .Some(_)]
-    let at: u64 = 0
-    while at < queue.len() {
-        let id = queue[at]
-        at += 1
-        for caller in callers[id] { if out.why[caller] is .None && e.kinds[caller] != .Aside { out.why[caller] = out.why[id].clone(); queue.push(caller) } }
-    }
-    // Of those, the ones that a call can take there.
-    let can = [x is .Some(_) for x in out.why]
-    p.before = g.settled_first(t, all, p, p.members, can)
-    let after = [{ let list = calls[id].clone(); for f in p.before[id] { if !list.contains(f) { list.push(f) } }; list } for id in 0..all.len()]
+    out
+}
+
+/// Walks all functions that `can` get to one of the events, and gives the ways there. With `any`, a call through a pointer does what
+/// any of the functions does that the place holds. Without it, a caller that knows which one it is says so.
+priv fn Graph.meet(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, can: Vec<bool>, open: Vec<bool>, events: Vec<Vec<(u64, u64, u64, str)>>, guarded: Vec<Vec<Escape>>, reset: Map<u64, u64>, answers: Map<u64, u64>, any: bool) -> Vec<Vec<Escape>> {
+    let none = t.list([])
+    p.before = if any { [[] for _ in all] } else { g.settled_first(t, all, p, p.members, can) }
+    p.through = [Map.new() for _ in all]
+    if any { for id in 0..all.len() { if can[id] { for s in g.functions[id].sites {
+        if s.to == INDIRECT || g.functions[s.to].places_called.is_empty() || !can[s.to] || open[s.to] { continue }
+        let holders: Vec<u64> = []
+        for place in g.functions[s.to].places_called { for f in g.links_found.holds.lookup(place) ?? [] { if f != INDIRECT && can[f] && !holders.contains(f) { holders.push(f) } } }
+        p.through[id].insert(s.at, move holders)
+    } } } }
+    let after = [{
+        let list = [c for c in calls[id] if can[c] && can[id]]
+        for f in p.before[id] { if !list.contains(f) { list.push(f) } }
+        p.through[id].for_each { _, those => for f in those { if !list.contains(f) { list.push(f) } } }
+        list
+    } for id in 0..all.len()]
     let ways: Vec<Vec<Escape>> = [[] for _ in all]
     let fixed = [!c for c in can]
     let goals: Vec<Goal> = []
@@ -251,17 +228,126 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: 
             waiting = [id for id in group if !fixed[id] && after[id].any({ to => changed.contains(to) })]
         }
     }
+    ways
+}
+
+fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escapes: Escapes, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, returns: Vec<u64>, outside: Map<str, bool>) -> Anytime {
+    let out = Anytime { why: [.None for _ in all] }
+    // Without the code that ends one nobody knows what to look for, and nothing is proved.
+    let missing = [n.clone() for n in ENDS_ONE.split_whitespace() if !(g.find(n) is .Some(id) && g.functions[id].defined)]
+    if !missing.is_empty() { return Anytime { why: [.Some((id, 0, "there is no ${std.text.join(missing, " and no ")}")) for id in 0..all.len()], fails: [false for _ in all] } }
+    let reset = g.put_back(mut t, e, all, order, returns)
+    let none = t.list([])
+    let nobody: Map<u64, u64> = Map.new()
+    let answers: Map<u64, u64> = Map.new()
+    for id in 0..all.len() { if t.reads_one(returns[id], reset, nobody) { let is = t.outside(returns[id], reset, nobody); answers.insert(id, if t.nodes[is] is .Number(_) || is == TRUE || is == FALSE { is } else { UNNAMED }) } }
+    let restorers = g.restorers(mut t, e, reset, all, order, calls)
+    // What happens in each function itself: at a place, on a condition, or somewhere.
+    let events: Vec<Vec<(u64, u64, u64, str)>> = [[] for _ in all]
+    let guarded: Vec<Vec<Escape>> = [[] for _ in all]
+    // The blocks at whose end it is sure to fail.
+    let failing: Vec<Vec<(u64, u64)>> = [[] for _ in all]
+    let callers: Vec<Vec<u64>> = [[] for _ in all]
+    let outer = Externals.new()
     for id in 0..all.len() {
-        if !can[id] || e.kinds[id] != .Inside { continue }
-        if ways[id].is_empty() { out.why[id] = .None; continue }
+        let f = g.functions[id]
+        // What a failing assertion does comes too late to matter: the branch to it is looked at.
+        if e.kinds[id] == .Aside || f.name == "ExceptionalCondition" { continue }
+        if id == INDIRECT { out.why[id] = .Some((id, 0, "calls through a pointer")); continue }
+        if !f.places_called.is_empty() {
+            // A place that holds pointers: it does what any of the functions there does.
+            for place in f.places_called {
+                let holds = g.links_found.holds.lookup(place) ?? []
+                // One that is NULL wherever somebody fills it in is not called.
+                let unused = holds.is_empty() && (g.links_found.into.lookup(place) ?? []).contains(NOTHING)
+                // One that nobody knows does what the contract of the callback says: it needs none if that says that there may be none.
+                let unknown = holds.is_empty() && !unused || g.unsure.contains(place) || holds.contains(INDIRECT)
+                if match outside.lookup(place) { .Some(may) => !may, .None => unknown } { out.why[id] = .Some((id, 0, "goes through a pointer")) }
+                for to in holds { if to != INDIRECT { callers[to].push(id) } }
+            }
+            continue
+        }
+        if !f.defined { if outer.throws(f.name) is .Unknown | .Indirect { out.why[id] = .Some((id, 0, "is not in the source")) }; continue }
+        for s in f.sites { if s.to != INDIRECT { callers[s.to].push(id) } else { out.why[id] = .Some((id, s.line, "calls through a pointer")) } }
+        let known = loads_of(mut t, e, returns, all[id], order[id])
+        let asserts = false
+        // Whether some way from a block comes back.
+        let returning = [false for _ in all[id].blocks]
+        for b in order[id] { returning[b] = all[id].blocks[b].exit is .Return(_) || all[id].blocks[b].exit.next().any({ n => returning[n] }) }
+        for b in order[id] {
+            for i in 0..all[id].blocks[b].moves.len() {
+                let (line, what) = (0u64, "")
+                match all[id].blocks[b].moves[i] {
+                    .Load { at, .. } => { let place = before(mut t, e, at, .Put(known.clone())); if t.points_from(place, reset) { what = "goes where it points" } },
+                    .Store { at, .. } | .Fill { at, .. } => {
+                        let place = before(mut t, e, at, .Put(known.clone()))
+                        if reset.contains(place) { if !restorers.contains((id, place)) { what = "changes it" } } else if t.points_from(place, reset) { what = "goes where it points" }
+                    },
+                    .Call { args, line: here, .. } => for a in args { let x = before(mut t, e, a, .Put(known.clone())); if t.points_from(x, reset) { what = "hands it on"; line = here } },
+                    _ => {},
+                }
+                if what != "" { events[id].push((b, i, line, what.clone())); out.why[id] = .Some((id, line, what)) }
+            }
+            let .Fork { on, yes, no, .. } = all[id].blocks[b].exit else { continue }
+            let (yes_fails, no_fails) = (all[id].blocks[yes].exit is .Fail { .. }, all[id].blocks[no].exit is .Fail { .. })
+            if returning[yes] == returning[no] { continue }
+            let x = before(mut t, e, on, .Put(known.clone()))
+            if !t.reads_one(x, reset, answers) { continue }
+            if yes_fails || no_fails { asserts = true }
+            let is = t.outside(x, reset, answers)
+            if is == FALSE && returning[no] || is == TRUE && returning[yes] { continue }
+            let line = 1000000 + b
+            if is == FALSE || is == TRUE { failing[id].push((b, line)) }
+            events[id].push((b, all[id].blocks[b].moves.len(), line, if yes_fails || no_fails { "asserts something about it" } else { "raises an error because of it" }))
+            out.why[id] = .Some((id, 0, if yes_fails || no_fails { "asserts something about it" } else { "raises an error because of it" }))
+        }
+        if !asserts && f.asked_by_asserts.any({ a => answers.contains(a.0) }) { guarded[id].push(Escape { guards: none, to: id, line: 0 }); out.why[id] = .Some((id, 0, "asserts something about it")) }
+    }
+    // What neither returns nor raises ends the process, and nothing that happens then matters to a caller.
+    let ends = [e.kinds[id] == .Inside && !order[id].is_empty() && escapes.ways[id].is_empty() && !order[id].any({ b => all[id].blocks[b].exit is .Return(_) }) for id in 0..all.len()]
+    for id in 0..all.len() { if ends[id] { out.why[id] = .None } }
+    // Everything from where one can get there, whatever the conditions are.
+    let queue: Vec<u64> = [id for id in 0..all.len() if out.why[id] is .Some(_)]
+    let at: u64 = 0
+    while at < queue.len() {
+        let id = queue[at]
+        at += 1
+        for caller in callers[id] { if out.why[caller] is .None && !ends[caller] && e.kinds[caller] != .Aside { out.why[caller] = out.why[id].clone(); queue.push(caller) } }
+    }
+    // Of those, the ones that a call can take there.
+    let can = [x is .Some(_) for x in out.why]
+    let ways: Vec<Vec<Escape>> = [[] for _ in all]
+    // There are two ways to look at a call through a pointer: a caller may know which function it is, or it can be any of those that
+    // the place holds, each on its own conditions. Both are right, so what one of them proves is proved, and the other goes on from there.
+    let open = [!g.functions[id].places_called.is_empty() && out.why[id] is .Some(w) && w.0 == id for id in 0..all.len()]
+    let idle: u64 = 0
+    let round: u64 = 0
+    while idle < 2 && round < MOST_LOOKS {
+        let any = round % 2 == 1
+        let now = g.meet(mut t, e, mut p, all, order, calls, can, open, events, guarded, reset, answers, any)
+        let proved = false
+        for id in 0..all.len() { if can[id] && e.kinds[id] == .Inside && now[id].is_empty() { can[id] = false; proved = true } }
+        // A place is harmless once all functions there are.
+        for id in 0..all.len() { if can[id] && !open[id] && !g.functions[id].places_called.is_empty() && !g.functions[id].places_called.any({ place => (g.links_found.holds.lookup(place) ?? []).any({ f => f != INDIRECT && can[f] }) }) { can[id] = false; out.why[id] = .None; proved = true } }
+        if !any { ways = move now }
+        idle = if proved { 0 } else { idle + 1 }
+        round += 1
+    }
+    for id in 0..all.len() { if !can[id] { ways[id] = [] } }
+    for id in 0..all.len() {
+        if e.kinds[id] != .Inside || out.why[id] is .None { continue }
+        if !can[id] { out.why[id] = .None; continue }
+        if ways[id].is_empty() { continue }
         // The first of the ways down to where it happens.
-        let (x, seen) = (ways[id][0], Set.new<u64>())
-        while x.to != id && seen.insert(x.to) && !ways[x.to].is_empty() && ways[x.to][0].to != x.to { x = ways[x.to][0] }
+        let (x, seen, by) = (ways[id][0], Set.new<u64>(), id)
+        while x.to != id && seen.insert(x.to) && !ways[x.to].is_empty() && ways[x.to][0].to != x.to { by = x.to; x = ways[x.to][0] }
         let what = if !g.functions[x.to].defined || !g.functions[x.to].places_called.is_empty() { "goes through a pointer" } else { "depends on one" }
         for v in events[x.to] { if ways[x.to].any({ y => y.to == x.to && y.line == v.2 }) { what = v.3.clone(); x.line = v.2; break } }
-        let reason = (x.to, x.line, what)
+        let reason = (x.to, x.line, what.clone())
         // Through a pointer, it is what one of the functions there does.
         if x.to == INDIRECT { for s in g.functions[id].sites { if s.line == x.line && s.to != INDIRECT && !g.functions[s.to].places_called.is_empty() && out.why[s.to] is .Some(deeper) { reason = deeper.clone() } } }
+        // Which one it is says more than that it is one.
+        if reason.0 == INDIRECT { reason = (by, x.line, what.clone()) }
         if reason.1 >= 1000000 { reason.1 = 0 }
         out.why[id] = .Some(move reason)
     }
@@ -270,6 +356,17 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: 
     out.fails = [own[id] || e.kinds[id] == .Inside && ways[id].any({ x => own[x.to] }) for id in 0..all.len()]
     out.reset = move reset
     out
+}
+
+/// Proves which functions need no transaction. `outside` says for places with callbacks whether these may be called without one.
+pub fn Graph.prove_anytime(mut g: Graph, outside: Map<str, bool>) {
+    let walker = std.mem.replace(mut g.walker, .None)
+    let .Some(w) = walker else { return }
+    let w = move w
+    let t = std.mem.replace(mut g.terms, Terms.new())
+    let anytime = g.find_anytime(mut t, w.e, mut w.pointees, g.escapes, w.all, w.order, w.calls, g.demands.returns, outside)
+    g.terms = move t
+    g.anytime = move anytime
 }
 
 /// Why a function may need a transaction, for `--evidence`.

@@ -137,6 +137,56 @@ define void @calls_what_it_gets(ptr %function) {
   call void %function()
   ret void
 }
+@Given = global ptr null, align 8
+define void @swaps(ptr %other) {
+  %old = load ptr, ptr @Owner, align 8
+  store ptr %other, ptr @Owner, align 8
+  %x = call i32 @looks()
+  store ptr %old, ptr @Owner, align 8
+  ret void
+}
+define void @swaps_and_forgets(ptr %other, i1 %back) {
+entry:
+  %old = load ptr, ptr @Owner, align 8
+  store ptr %other, ptr @Owner, align 8
+  br i1 %back, label %put, label %out
+put:
+  store ptr %old, ptr @Owner, align 8
+  br label %out
+out:
+  ret void
+}
+define void @swaps_around(ptr %other) {
+  call void @swaps(ptr %other)
+  ret void
+}
+define void @swaps_too_late(ptr %other) {
+  call void @swaps_and_forgets(ptr %other, i1 false)
+  %old = load ptr, ptr @Owner, align 8
+  store ptr %other, ptr @Owner, align 8
+  store ptr %old, ptr @Owner, align 8
+  ret void
+}
+declare void @exit(i32) noreturn
+define void @leaves() {
+  call void @follows()
+  call void @exit(i32 1)
+  unreachable
+}
+define void @may_leave(i1 %now) {
+entry:
+  br i1 %now, label %go, label %out
+go:
+  call void @leaves()
+  unreachable
+out:
+  ret void
+}
+define void @calls_given() {
+  %f = load ptr, ptr @Given, align 8
+  call void %f()
+  ret void
+}
 """
 
 priv fn anytime_graph() -> Graph {
@@ -144,6 +194,7 @@ priv fn anytime_graph() -> Graph {
     let m = Module.parse(ENDING_ONE.clone())
     g.add(m, false)
     g.find_demands()
+    g.prove_anytime(Map.new())
     g
 }
 priv fn Graph.is_anytime(g: Graph, name: str) -> bool { let id = g.find(name) ?? 0; id != 0 && g.anytime.why[id] is .None }
@@ -178,9 +229,35 @@ test "nothing is proved if the code that ends a transaction is not found" {
     let m = Module.parse(ENDING_ONE.replace("@CleanupTransaction", "@TidyTransaction"))
     g.add(m, false)
     g.find_demands()
+    g.prove_anytime(Map.new())
     for name in ["is_open", "looks", "never_asks"] { assert !g.is_anytime(name) }
 }
 
 test "nobody knows what a function does that was handed in" {
     assert !anytime_graph().is_anytime("calls_what_it_gets")
+}
+
+test "who puts back what it found there needs none, but who may forget to does" {
+    let g = anytime_graph()
+    for name in ["swaps", "swaps_around"] { assert g.is_anytime(name) }
+    for name in ["swaps_and_forgets", "swaps_too_late"] { assert !g.is_anytime(name) }
+}
+
+test "what happens on the way out of the process does not matter to a caller" {
+    let g = anytime_graph()
+    for name in ["leaves", "may_leave"] { assert g.is_anytime(name) }
+}
+
+test "a callback that nobody knows needs what its contract says" {
+    for (said, may, is) in [(false, false, false), (true, false, false), (true, true, true)] {
+        let g = Graph.new()
+        let m = Module.parse(ENDING_ONE.clone())
+        g.add(m, false)
+        g.find_demands()
+        let place = g.functions[g.functions[g.find("calls_given") ?? 0].sites[0].to].places_called[0].clone()
+        let says: Map<str, bool> = Map.new()
+        if said { says.insert(place, may) }
+        g.prove_anytime(says)
+        assert g.is_anytime("calls_given") == is
+    }
 }

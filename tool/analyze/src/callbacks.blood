@@ -690,6 +690,34 @@ pub fn Graph.callback_claims(g: Graph, c: Contracts, h: Habits, v: Verdicts, cal
     [g.callback_claim(c, h, v, sc, nodes, asked, members, x, structs) for x in callbacks]
 }
 
+/// For each place with a callback, whether its contract says that there may be no transaction. One that only guesses says nothing.
+pub fn Graph.may_be_outside(g: Graph, callbacks: Vec<Callback>, claims: Vec<rules.CallbackClaim>) -> Map<str, bool> {
+    let out: Map<str, bool> = Map.new()
+    for i in 0..callbacks.len() {
+        if claims[i].state == "transaction" && claims[i].state_grade == "strict" { continue }
+        let places: Vec<str> = [callbacks[i].place.clone()]
+        for p in g.links_found.reaches.lookup(callbacks[i].place) ?? [] { add_place(mut places, p) }
+        for p in places { out.insert(p.clone(), claims[i].state == "none" && (out.lookup(p) ?? true)) }
+    }
+    out
+}
+
+/// A callback that was only guessed to have a transaction has none for sure if a function calls it that needs none.
+pub fn Graph.settle_outside(g: Graph, callbacks: Vec<Callback>, mut claims: Vec<rules.CallbackClaim>) {
+    let taken: Set<str> = Set.new()
+    for id in 0..g.functions.len() {
+        if id >= g.anytime.why.len() || !(g.anytime.why[id] is .None) { continue }
+        for s in g.functions[id].sites { if s.to != INDIRECT { for p in g.functions[s.to].places_called { taken.insert(p.clone()) } } }
+    }
+    for i in 0..callbacks.len() {
+        if claims[i].state != "transaction" || claims[i].state_grade != "strict" { continue }
+        if !taken.contains(callbacks[i].place) && !(g.links_found.reaches.lookup(callbacks[i].place) ?? []).any({ p => taken.contains(p) }) { continue }
+        claims[i].state = "none"
+        claims[i].state_grade = "shown"
+        claims[i].open.retain({ o => !o.starts_with("whether a transaction is open") })
+    }
+}
+
 priv fn Graph.callback_claim(g: Graph, c: Contracts, h: Habits, v: Verdicts, sc: Scene, nodes: Map<str, Vec<u64>>, asked: Map<str, Vec<(u64, u64)>>, members: Map<str, str>, x: Callback, structs: Set<str>) -> rules.CallbackClaim {
     let (result, types) = rules.split_type(x.c_type)
     let k = rules.CallbackClaim { callback: x.name.clone(), kind: x.kind.clone(), header: x.header.clone(), c_type: x.c_type.clone(), result: "open", state: "open", critical: "open", interrupts_held: "open", lwlocks_held: "open", error: "open" }
