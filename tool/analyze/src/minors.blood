@@ -130,6 +130,8 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
         if i >= a.params.len() { break }
         let (x, p) = (a.params[i].clone(), k.params[i].clone())
         if x.null != p.null { differ.push("NULL for ${p.name}: ${x.null}, ${p.null}"); p.null = either(x.null, p.null, ["never"]); p.null_grade = weaker(x.null_grade, p.null_grade) }
+        for list in x.null_trips_if { if !p.null_trips_if.contains(list) { p.null_trips_if.push(list.clone()) } }
+        if p.null != "maybe" { p.null_trips_if = [] }
         if !same_list(x.kept, p.kept) { differ.push("where ${p.name} is kept"); with_all(mut p.kept, x.kept) }
         if (x.ends == "") != (p.ends == "") {
             // Neither the caller nor the function is sure to free it then, so somebody has to read both.

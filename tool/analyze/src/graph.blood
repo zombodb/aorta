@@ -154,6 +154,8 @@ pub struct Graph {
     /// Which memory context is current after each function.
     pub currents: Currents = Currents {}
     pub walker: Option<Walker> = .None
+    /// What NULL in each argument leads to.
+    pub null_ways: NullWays = NullWays {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }

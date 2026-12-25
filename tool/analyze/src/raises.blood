@@ -59,6 +59,9 @@ enum Goal {
     /// What this variable, or this formula if it is not `UNNAMED`, holds just before a move: the block and the move.
     /// With `false` no condition is looked at.
     Then(u64, u64, u64, u64, bool)
+    /// Something that happens at these places if one argument is NULL: the block, the move before which it is, the line, and the
+    /// conditions as a list, and the function where it is. Then the arguments, with NULL for that one, and the results that are not NULL.
+    Null(Vec<(u64, u64, u64, u64, u64)>, Vec<u64>, Set<u64>)
 }
 
 /// How far `ereport` goes that raises: anything above it ends the process, and to report less can raise too.
@@ -305,7 +308,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
             if goal is .After(_, _) && s.blocks[b].exit is .Return(_) { let unnamed = t.text(""); now.push(Escape { guards: none, called: t.load(variable, 64, unnamed), to: id, line: 0 }) }
             if goal is .Result(_) && s.blocks[b].exit is .Return(x) { now.push(Escape { guards: none, called: x, to: id, line: 0 }) }
             let next = s.blocks[b].exit.next()
-            let asserted = next.any({ n => fails[n] })
+            let asserted = !(goal is .Null(_, _, _)) && next.any({ n => fails[n] })
             for n in next {
                 if starts[n].is_empty() { continue }
                 let on = if asserted || goal is .After(_, false) || goal is .Then(_, _, _, _, false) { [] } else { s.asked(mut t, b, n) }
@@ -318,6 +321,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     let called = if x.called != UNNAMED && t.open[x.called] && inside.any({ v => t.has(x.called, v) }) { UNNAMED } else { x.called }
                     if !values.is_empty() { guards = [t.put(y, values) for y in guards]; if called != UNNAMED { called = t.put(called, values) } }
                     for y in on { guards.push(y) }
+                    if goal is .Null(_, args, solid) { guards = [t.with_null(y, args, solid) for y in guards] }
                     if possible(mut t, guards) is .Some(y) { if p.settle(g, t, known, can, id, Escape { guards: y, called, ..x }) is .Some(x) { now.push(x) } }
                 }
             }
@@ -334,6 +338,13 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     let kept: Vec<Escape> = []
                     for x in now { let guards = t.lists[x.guards].clone(); guards.push(is); if possible(mut t, guards) is .Some(y) { kept.push(Escape { guards: y, ..x }) } }
                     now = few_escapes(mut t, kept)
+                }
+                if goal is .Null(events, args, solid) {
+                    for v in events { if v.0 == b && v.1 == i {
+                        let these = [t.with_null(y, args, solid) for y in t.lists[v.3].clone()]
+                        if possible(mut t, these) is .Some(y) { now.push(Escape { guards: y, to: v.4, line: v.2 }) }
+                    } }
+                    now = few_escapes(mut t, now)
                 }
                 if goal is .Meets(events, _) { for v in events { if v.0 == b && v.1 == i { now.push(Escape { guards: none, to: id, line: v.2 }) } } }
                 if goal is .Then(_, is, block, before_it, _) && b == block && i == before_it { let unnamed = t.text(""); now.push(Escape { guards: none, called: if is == UNNAMED { t.load(variable, 64, unnamed) } else { is }, to: id, line: 0 }) }

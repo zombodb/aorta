@@ -1,0 +1,98 @@
+/// What NULL in an argument leads to.
+namespace analyze
+
+const TAKES: str = """
+source_filename = "src/backend/n.c"
+%struct.Holder = type { i64, ptr }
+define i64 @reads(ptr %a) {
+  %x = load i64, ptr %a, align 8
+  ret i64 %x
+}
+define i64 @asks_first(ptr %a) {
+entry:
+  %no = icmp eq ptr %a, null
+  br i1 %no, label %done, label %go
+go:
+  %x = call i64 @reads(ptr %a)
+  br label %done
+done:
+  %y = phi i64 [ 0, %entry ], [ %x, %go ]
+  ret i64 %y
+}
+define i64 @hands_on(ptr %a) {
+  %x = call i64 @reads(ptr %a)
+  ret i64 %x
+}
+define i64 @if_any(ptr %a, i32 %n) {
+entry:
+  %some = icmp sgt i32 %n, 0
+  br i1 %some, label %go, label %done
+go:
+  %x = load i64, ptr %a, align 8
+  br label %done
+done:
+  %y = phi i64 [ 0, %entry ], [ %x, %go ]
+  ret i64 %y
+}
+define void @puts(ptr %h, ptr %a) {
+  %at = getelementptr inbounds nuw %struct.Holder, ptr %h, i32 0, i32 1
+  store ptr %a, ptr %at, align 8, !tbaa !1
+  ret void
+}
+define ptr @same(ptr %a) {
+  ret ptr %a
+}
+define i64 @reads_the_same(ptr %a) {
+  %b = call ptr @same(ptr %a)
+  %x = load i64, ptr %b, align 8
+  ret i64 %x
+}
+define ptr @inside(ptr %a) {
+  %at = getelementptr inbounds nuw %struct.Holder, ptr %a, i32 0, i32 1
+  ret ptr %at
+}
+define void @calls_it(ptr %f) {
+  call void %f()
+  ret void
+}
+define i1 @is_there(ptr %a) {
+  %x = icmp ne ptr %a, null
+  ret i1 %x
+}
+define i64 @end_of(ptr %a, ptr %end) {
+  %x = call i64 @strtol(ptr %a, ptr %end, i32 10)
+  ret i64 %x
+}
+declare i64 @strtol(ptr, ptr, i32)
+define void @goes_out(ptr %a) {
+  call void @elsewhere(ptr %a)
+  ret void
+}
+declare void @elsewhere(ptr)
+!1 = !{!2, !4, i64 8}
+!2 = !{!"Holder", !3, i64 0, !4, i64 8}
+!3 = !{!"long", !5, i64 0}
+!4 = !{!"any pointer", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+"""
+
+test "each way that NULL can take is followed to its end" {
+    let g = Graph.new()
+    let m = Module.parse(TAKES.clone())
+    g.add(m, false)
+    let _ = g.contracts()
+    for (name, p, wanted) in [("reads", 0u64, "trips"), ("asks_first", 0, "fine"), ("hands_on", 0, "trips"), ("if_any", 0, "trips if n > 0"), ("puts", 0, "trips"), ("puts", 1, "stored"), ("same", 0, "fine"), ("reads_the_same", 0, "trips"), ("inside", 0, "trips"), ("calls_it", 0, "trips"), ("is_there", 0, "fine"), ("end_of", 0, "trips"), ("end_of", 1, "fine"), ("goes_out", 0, "unknown")] {
+        let id = g.find(name) ?? 0
+        let is = match g.null_way(id, p) {
+            .Trips => "trips",
+            .TripsIf(lists) => "trips if ${std.text.join([std.text.join(l, " and ") for l in lists], " or ")}",
+            .Stored => "stored",
+            .Fine => "fine",
+            .Unknown => "unknown",
+        }
+        assert "$name $p $is" == "$name $p $wanted"
+    }
+    assert g.null_ways.answers[g.find("is_there") ?? 0][0]
+    assert !g.null_ways.answers[g.find("same") ?? 0][0]
+}

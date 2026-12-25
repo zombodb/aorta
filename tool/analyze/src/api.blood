@@ -405,7 +405,18 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
     if pointer {
         let n = c.counts[id]
         let kept_from: Reader = if p < t.later.stored[id].len() && !f.uses[p].refused { t.later.stored[id][p] } else { .Nobody }
+        let way = g.null_way(id, p)
+        let harmless = way is .Fine || way is .Stored && kept_from == .Nobody
+        // What is only passed on, such as the argument of a callback.
+        let opaque = c_type.replace(" ", "") == "void*"
+        let wanted = n.nulls[p] > 0 || !f.uses[p].refused && (t.tested[id][p] || p < g.null_ways.answers[id].len() && g.null_ways.answers[id][p])
         let (null, grade) = if c.needed[id][p] { ("never", Grade.Proved) }
+            // If somebody wants it all the same, it depends on something that has no words in C.
+            else if way is .Trips { ("never", if wanted { Grade.Strict } else { Grade.Proved }) }
+            // Where NULL does no harm, it is allowed if somebody wants it: Postgres passes it, or a test leads on to something else
+            // than an error, or it is only passed on. What only refuses it, as `SPI_prepare` does, gains nothing from it.
+            else if harmless { if wanted || opaque { ("maybe", Grade.Proved) } else { ("never", Grade.Proved) } }
+            else if way is .TripsIf(lists) { if wanted { out.null_trips_if = lists.clone(); ("maybe", Grade.Proved) } else { ("never", Grade.Proved) } }
             // A caller that passes NULL knows that nobody will read what it stores. An author cannot.
             else if kept_from != .Nobody { ("never", Grade.Strict) }
             else if n.nulls[p] > 0 { ("maybe", Grade.Proved) }

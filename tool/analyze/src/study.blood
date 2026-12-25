@@ -54,7 +54,7 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
         let .Some(id) = ids[i] else { continue }
         let (asserts, more) = r.graph.assert_claims(id)
         // What is asserted at every call is no longer a guess.
-        for k in 0..claims[i].params.len() { if claims[i].params[k].null != "" && asserts.any({ a => a.only_if.is_empty() && a.that == "${claims[i].params[k].name} != NULL" }) { claims[i].params[k].null = "never"; claims[i].params[k].null_grade = "proved" } }
+        for k in 0..claims[i].params.len() { if claims[i].params[k].null != "" && asserts.any({ a => a.only_if.is_empty() && a.that == "${claims[i].params[k].name} != NULL" }) { claims[i].params[k].null = "never"; claims[i].params[k].null_trips_if = []; claims[i].params[k].null_grade = "proved" } }
         claims[i].asserts = asserts
         if more { claims[i].asserts_open = .Some(true) }
         if claims[i].throws != "no" { claims[i].raises_if = r.graph.raise_claims(id) }

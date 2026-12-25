@@ -10,6 +10,8 @@ pub struct ParamClaim {
     /// "never" or "maybe"; only for pointers.
     @std.Json(omit_empty: true) pub null: str = ""
     @std.Json(omit_empty: true) pub null_grade: str = ""
+    /// With "maybe": the call must not get NULL if all conditions of one of these lists hold. It can say too much, never too little.
+    @std.Json(omit_empty: true) pub null_trips_if: Vec<Vec<str>> = []
     /// Where the pointer is kept: "result", a parameter, or "elsewhere". A person says "session" or "(the context)" instead.
     @std.Json(omit_empty: true) pub kept: Vec<str> = []
     /// The call ends the argument's life: "memory", "context", "owner", "system" or "pointer"; "yes" or "alone" if a person says so.

@@ -44,6 +44,8 @@ It exits with 1 if a file of the server could not be compiled or a file was left
 
 `raises_if` says when it can raise: all conditions of one of these lists hold, such as `typmod >= 0`. A list can say too little, never too much. If it is missing and `throws` is not `"no"`, it can raise for reasons that no argument shows. Conditions never come from an assertion, because a server without assertions goes on there.
 
+`null` of a parameter says whether it can be NULL. Each function is walked with NULL for that one argument, in `nulls.blood`: a way to where something is read through it, or to an assertion that it is not NULL, makes it `"never"`. If no way gets there, NULL does no harm. Then it is `"maybe"` if Postgres passes NULL somewhere or the code has a use for it, and `"never"` if it is only refused. What is stored is for its later readers to decide, in `stored.blood`. `null_trips_if` lists when the call must not get NULL though it is `"maybe"`: all conditions of one of the lists hold, such as `nkeys > 0`. A list can forbid too much, never too little.
+
 What a call through a pointer reaches is known in three cases:
 
 | The pointer | What it can be |
@@ -126,6 +128,7 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
 | `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, or fails because of it. |
 | `current.blood` | Finds which memory context is current after each function: the one before, one with a name, or nobody knows. `CurrentMemoryContext` is a variable like any other here. Code behind a pointer is taken to leave it alone; `--evidence MemoryContextSwitchTo` lists the functions called that way that may not. |
+| `nulls.blood` | Says what NULL in each argument leads to, and on what conditions. |
 | `homes.blood` | Says in which memory context the new memory in a result is: it follows the context back from the call that makes the memory to where the function starts. Contexts are known there as `estate->es_query_cxt`, say. |
 | `habits.blood` | Finds functions that switch a lock on and off, what must be locked or filled, and what runs without a transaction. |
 | `terms.blood`, `steps.blood` | Say what each value is, as a formula over parameters and memory, in as many bits as C has there. |

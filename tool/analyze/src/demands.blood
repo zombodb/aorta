@@ -1056,6 +1056,8 @@ pub fn Graph.find_demands(mut g: Graph) {
     g.anytime = move anytime
     let (currents, p) = g.find_currents(mut t, e, all, order, groups, calls)
     g.currents = move currents
+    let null_ways = g.find_null_ways(mut t, e, p, all, order, groups, calls)
+    g.null_ways = move null_ways
     g.walker = .Some(Walker { all: move all, order: move order, e: move e, p: move p })
     g.escapes = move escapes
     g.terms = move t

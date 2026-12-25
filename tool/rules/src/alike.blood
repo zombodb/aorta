@@ -90,6 +90,7 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         for i in 0..out.params.len() {
             out.params[i].name = own.params[i].name.clone()
             out.params[i].c_type = own.params[i].c_type.clone()
+            out.params[i].null_trips_if = if out.params[i].null == "maybe" { own.params[i].null_trips_if.clone() } else { [] }
             out.params[i].reads = own.params[i].reads.clone()
             out.params[i].writes = own.params[i].writes.clone()
             out.params[i].measured = own.params[i].measured
