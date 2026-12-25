@@ -1,0 +1,294 @@
+/// A function reduced to what it reads, writes and calls, and where it goes then, with formulas for all values. What a
+/// value is computed from is in the formula; only what comes from memory, from a call or from another block has a number.
+/// `demands.blood` walks over it.
+namespace analyze
+
+pub enum Move {
+    /// The value `to` is what memory holds at `at`.
+    Load { to: u64, at: u64, width: u64, member: u64 }
+    Store { at: u64, is: u64, width: u64 }
+    /// Something else is written to the object at `at`.
+    Fill { at: u64 }
+    /// `names` are the C names of the arguments, if the file has its own copy of the function.
+    Call { to: u64, function: u64, args: Vec<u64>, names: Vec<str>, line: u64 }
+}
+
+pub enum Exit {
+    Return(u64)
+    Go(u64)
+    Fork { on: u64, yes: u64, no: u64 }
+    Switch { on: u64, width: u64, cases: Vec<(i64, u64)>, other: u64 }
+    /// An assertion fails.
+    Fail { said: u64, line: u64 }
+    /// It ends in an error, or in another way that does not come back.
+    Stop
+}
+
+/// What a value is, for each block that control can come from.
+pub struct Join { pub to: u64, pub from: Vec<(u64, u64)> }
+
+pub struct Stretch { pub joins: Vec<Join> = [], pub moves: Vec<Move> = [], pub exit: Exit = .Stop }
+
+pub struct Steps { pub blocks: Vec<Stretch> = [] }
+
+/// The value of a call that has none.
+pub const NO_VALUE: u64 = 18446744073709551615
+
+/// Reads the values of one function.
+priv struct Values { given: Map<str, u64>, known: Map<str, u64>, numbers: Map<str, u64> }
+
+/// `i32` is 32 and `ptr` is 64. What is no single number has 0.
+priv fn width_of(c_type: str) -> u64 {
+    if c_type == "ptr" { return 64 }
+    if !c_type.starts_with("i") { return 0 }
+    let n = (try std.num.parse_u64(c_type[1..c_type.len()])).ok() ?? 0
+    if n > 64 { 0 } else { n }
+}
+
+/// The type in an operand such as `ptr noundef nonnull %x` or `icmp eq i32 %x`: the last word that is one.
+priv fn width_in(operand: str) -> u64 {
+    let words = operand.split_whitespace()
+    let i = words.len()
+    while i > 0 { i -= 1; let w = width_of(words[i]); if w != 0 { return w } }
+    0
+}
+
+/// `getelementptr` and its attributes left out: `i8, ptr %x, i64 16`.
+priv fn plain_gep(text: str) -> str {
+    let out = text.trim()
+    loop {
+        let before = out.len()
+        for word in ["getelementptr ", "inbounds ", "nuw ", "nusw "] { if out.starts_with(word) { out = out[word.len()..out.len()].trim() } }
+        if out.starts_with("inrange(") { out = out[rules.bracket_end(out, 7)..out.len()].trim() }
+        if out.starts_with("(") { out = out[1..out.len() - 1].trim() }
+        if out.len() == before { return out }
+    }
+}
+
+priv fn Graph.operand(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, text: str) -> u64 {
+    if text.ends_with(")") {
+        let .Some(at) = std.text.find_sub_in(text, 0, text.len(), "getelementptr ") else { return UNNAMED }
+        return g.address(m, private, body, mut v, plain_gep(text[at..text.len()]))
+    }
+    let value = arg_value(text)
+    if value.starts_with("%") { return g.value(m, private, body, mut v, value) }
+    if value.starts_with("@") {
+        let name = plain_name(value, 0, value.len())
+        if m.functions.contains(value) { let id = g.resolve(private, name); return g.terms.code("$id") }
+        return g.terms.global(if m.own.contains(value) { "$name ${m.source}" } else { name })
+    }
+    if value == "null" || value == "false" || value == "zeroinitializer" { return ZERO }
+    if value == "true" { return g.terms.number(1, 64) }
+    if (try std.num.parse_i64(value)).ok() is .Some(n) { return g.terms.number(n, width_in(text[0..text.len() - value.len()])) }
+    UNNAMED
+}
+
+/// The address that `i8, ptr %x, i64 16` computes.
+priv fn Graph.address(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, gep: str) -> u64 {
+    let args = [a.clone() for a in rules.split_args(gep) if !a.starts_with("!")]
+    if args.len() < 2 { return UNNAMED }
+    let out = g.operand(m, private, body, mut v, args[1])
+    let c_type = args[0].clone()
+    for i in 2..args.len() {
+        let size: u64 = 0
+        if i == 2 { size = size_of(m, c_type).size }
+        else if c_type.starts_with("[") {
+            let of = std.text.find_sub_in(c_type, 0, c_type.len(), " x ") ?? 0
+            c_type = c_type[of + 3..c_type.len() - 1].clone()
+            size = size_of(m, c_type).size
+        } else {
+            let wanted = (try std.num.parse_u64(arg_value(args[i]))).ok() ?? NO_VALUE
+            let (at, found) = (0u64, "")
+            let parts = parts_of(m, c_type)
+            for k in 0..parts.len() {
+                let s = size_of(m, parts[k])
+                if !c_type.starts_with("<") { at = (at + s.align - 1) / s.align * s.align }
+                if k == wanted { found = parts[k].clone(); break }
+                at += s.size
+            }
+            if found == "" { return UNNAMED }
+            out = g.terms.offset(out, at.to_i64())
+            c_type = found
+            continue
+        }
+        let by = g.operand(m, private, body, mut v, args[i])
+        let size = g.terms.number(size.to_i64(), 64)
+        let by = g.terms.sum(.Mul, by, size, 64)
+        out = g.terms.index(out, by)
+    }
+    out
+}
+
+/// The formula for a local value.
+priv fn Graph.value(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, name: str) -> u64 {
+    if v.given.lookup(name) is .Some(x) { return x }
+    if v.known.lookup(name) is .Some(x) { return x }
+    // Whoever asks again on the way, which only an unused block can do, gets the number.
+    let number = v.numbers.lookup(name) ?? v.numbers.len()
+    v.numbers.insert(name.clone(), number)
+    let itself = g.terms.value(number)
+    v.known.insert(name.clone(), itself)
+    let .Some(at) = body.definitions.lookup(name) else { v.known.insert(name.clone(), UNNAMED); return UNNAMED }
+    let out = g.computed_from(m, private, body, mut v, op_of(body.instructions[at].text).to_owned()) ?? itself
+    if g.terms.nodes[out] is .Local(_) { out = g.terms.local(number) }
+    if g.terms.depth[out] > DEEPEST + 3 { out = UNNAMED }
+    v.known.insert(name.clone(), out)
+    out
+}
+
+/// The formula of an operation, or none if its result comes from memory, a call or another block.
+priv fn Graph.computed_from(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, op: str) -> Option<u64> {
+    let word = op[0..std.text.find_byte_in(op, 0, op.len(), ' ')].clone()
+    if word == "load" || word == "phi" || word == "call" || word == "tail" || word == "musttail" || word == "notail" { return .None }
+    if word == "alloca" { return .Some(g.terms.local(0)) }
+    if word == "getelementptr" { return .Some(g.address(m, private, body, mut v, plain_gep(op))) }
+    let args = [a.clone() for a in rules.split_args(op) if !a.starts_with("!")]
+    if args.is_empty() { return .Some(UNNAMED) }
+    if word == "icmp" && args.len() == 2 {
+        let words = args[0].split_whitespace()
+        let is: Is = match if words[1] == "samesign" { words[2] } else { words[1] } { "eq" => Is.Eq, "ne" => .Ne, "slt" => .Slt, "sle" => .Sle, "sgt" => .Sgt, "sge" => .Sge, "ult" => .Ult, "ule" => .Ule, "ugt" => .Ugt, _ => .Uge }
+        let width = width_in(args[0])
+        if width == 0 { return .Some(UNNAMED) }
+        let a = g.operand(m, private, body, mut v, args[0])
+        let kind = if width == 64 { "i64" } else { "i$width" }
+        let b = g.operand(m, private, body, mut v, if args[1].ends_with(")") { args[1].clone() } else { "$kind ${args[1]}" })
+        return .Some(g.terms.test(is, a, b, width))
+    }
+    if CONVERSIONS.split_whitespace().contains(word) {
+        let end = std.text.find_sub_in(op, 0, op.len(), " to ") ?? args[0].len()
+        let from: view str = op[0..end]
+        let target = if end + 4 < op.len() { op[end + 4..op.len()].clone() } else { "" }
+        let to = width_of(target[0..std.text.find_byte_in(target, 0, target.len(), ',')].trim())
+        let width = width_in(from)
+        let x = g.operand(m, private, body, mut v, from)
+        if word == "freeze" { return .Some(if width == 0 { UNNAMED } else { x }) }
+        if width == 0 || to == 0 { return .Some(UNNAMED) }
+        if word == "trunc" && to == 1 {
+            // `nuw` says that nothing is lost: it was 0 or 1.
+            if from.contains(" nuw ") { return .Some(g.terms.truth(x)) }
+            let one = g.terms.number(1, width)
+            let bit = g.terms.sum(.And, x, one, width)
+            return .Some(g.terms.truth(bit))
+        }
+        if word == "sext" && width == 1 { let on = g.terms.truth(x); let all = g.terms.number(-1, 64); return .Some(g.terms.choice(on, all, ZERO)) }
+        if word == "zext" { return .Some(g.terms.wide(x, width)) }
+        return .Some(if to < width { g.terms.low(x, to) } else { x })
+    }
+    if word == "select" && args.len() == 3 {
+        let on = g.operand(m, private, body, mut v, args[0])
+        let on = g.terms.truth(on)
+        let yes = g.operand(m, private, body, mut v, args[1])
+        let no = g.operand(m, private, body, mut v, args[2])
+        let width = width_in(args[1])
+        if width == 0 { return .Some(UNNAMED) }
+        if width == 1 { yes = g.terms.truth(yes); no = g.terms.truth(no) }
+        return .Some(g.terms.choice(on, yes, no))
+    }
+    if ARITHMETIC.split_whitespace().contains(word) && args.len() == 2 {
+        let width = width_in(args[0])
+        if width == 0 { return .Some(UNNAMED) }
+        let a = g.operand(m, private, body, mut v, args[0])
+        let b = g.operand(m, private, body, mut v, "i$width ${args[1]}")
+        if width == 1 {
+            let (a, b) = (g.terms.truth(a), g.terms.truth(b))
+            return .Some(match word {
+                "and" => g.terms.both(a, b),
+                "or" => g.terms.either(a, b),
+                "xor" => if b == TRUE { g.terms.not(a) } else { UNNAMED },
+                _ => UNNAMED,
+            })
+        }
+        let math: Math = match word { "add" => Math.Add, "sub" => .Sub, "mul" => .Mul, "and" => .And, "or" => .Or, "xor" => .Xor, "shl" => .Shl, "lshr" => .Lshr, "ashr" => .Ashr, "udiv" => .Udiv, "sdiv" => .Sdiv, "urem" => .Urem, _ => .Srem }
+        return .Some(g.terms.sum(math, a, b, width))
+    }
+    .Some(UNNAMED)
+}
+
+/// The number of the value that an instruction defines.
+priv fn Graph.numbered(mut g: Graph, m: Module, private: Map<str, u64>, body: Body, mut v: Values, text: str) -> u64 {
+    let .Some(name) = defined_value(text) else { return NO_VALUE }
+    let _ = g.value(m, private, body, mut v, name)
+    v.numbers.lookup(name) ?? NO_VALUE
+}
+
+/// Reads a function whose instructions are in `body`.
+fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str, Vec<str>>, body: Body, reports: Vec<str>) -> Steps {
+    let v = Values { given: Map.new(), known: Map.new(), numbers: Map.new() }
+    body.parts.for_each { name, p => v.given.insert(name.clone(), if name.contains(".") { UNNAMED } else { g.terms.param(p) }) }
+    if body.result != "" { v.given.insert(body.result.clone(), g.terms.local(NO_VALUE)) }
+    let names: Map<str, u64> = Map.new()
+    let count: u64 = 0
+    for i in 0..body.instructions.len() { if i == 0 || body.instructions[i].block != body.instructions[i - 1].block { names.insert(body.instructions[i].block.clone(), count); count += 1 } }
+    let out = Steps {}
+    let i: u64 = 0
+    while i < body.instructions.len() {
+        let block = Stretch {}
+        let home = body.instructions[i].block.clone()
+        let failed: Option<(u64, u64)> = .None
+        while i < body.instructions.len() && body.instructions[i].block == home {
+            let text = body.instructions[i].text.clone()
+            let op = op_of(text).to_owned()
+            i += 1
+            if op.starts_with("phi ") {
+                let to = g.numbered(m, private, body, mut v, text)
+                let from: Vec<(u64, u64)> = []
+                let end = std.text.find_byte_in(op, 0, op.len(), '[')
+                let kind = op[4..end].trim()
+                for (label, value) in phi_inputs(op) {
+                    let x = if width_in(kind) == 0 { UNNAMED } else { g.operand(m, private, body, mut v, "$kind $value") }
+                    if names.lookup(label) is .Some(b) { from.push((b, x)) }
+                }
+                block.joins.push(Join { to, from: move from })
+            } else if op.starts_with("load ") {
+                let args = rules.split_args(op)
+                let to = g.numbered(m, private, body, mut v, text)
+                let width = width_in(args[0])
+                let constant = m.constants.contains(arg_value(args[1]))
+                let at = if width == 0 || constant { UNNAMED } else { g.operand(m, private, body, mut v, args[1]) }
+                let member = if m.accessed_member(text) is .Some((of, offset)) && of != "" { "m $of $offset" } else { "" }
+                let member = g.terms.text(member)
+                block.moves.push(.Load { to, at, width, member })
+            } else if op.starts_with("store ") {
+                let args = rules.split_args(op)
+                let width = width_in(args[0])
+                let is = if width == 0 { UNNAMED } else { g.operand(m, private, body, mut v, args[0]) }
+                block.moves.push(.Store { at: g.operand(m, private, body, mut v, args[1]), is, width })
+            } else if exchanges(op) {
+                block.moves.push(.Fill { at: g.operand(m, private, body, mut v, rules.split_args(op)[0]) })
+            } else if parse_call(text) is .Some(call) {
+                let to = g.numbered(m, private, body, mut v, text)
+                let line = m.line_of(text)
+                let name = if call.callee is .Named(n) { n.clone() } else { "" }
+                if name == "ExceptionalCondition" { failed = .Some((g.terms.text(m.strings.lookup(arg_value(call.args[0])) ?? "?"), line)); continue }
+                if name.starts_with("llvm.mem") { block.moves.push(.Fill { at: g.operand(m, private, body, mut v, call.args[0]) }); continue }
+                if name.starts_with("llvm.") || call.callee is .Assembly || reports.contains(name) { if to != NO_VALUE { block.moves.push(.Load { to, at: UNNAMED, width: 64, member: 0 }) }; continue }
+                let args = [g.operand(m, private, body, mut v, a) for a in call.args]
+                block.moves.push(.Call { to, function: if name == "" { INDIRECT } else { g.resolve(private, name) }, args, names: copies.lookup(name) ?? [], line })
+            } else if op.starts_with("br i1 ") {
+                let targets = labels(op)
+                let end = std.text.find_byte_in(op, 0, op.len(), ',')
+                let on = g.operand(m, private, body, mut v, op[3..end])
+                block.exit = .Fork { on: g.terms.truth(on), yes: names.lookup(targets[0]) ?? 0, no: names.lookup(targets[1]) ?? 0 }
+            } else if op.starts_with("br ") {
+                block.exit = .Go(names.lookup(labels(op)[0]) ?? 0)
+            } else if op.starts_with("switch ") {
+                let end = std.text.find_byte_in(op, 0, op.len(), ',')
+                let width = width_in(op[7..end])
+                let on = g.operand(m, private, body, mut v, op[7..end])
+                let cases: Vec<(i64, u64)> = []
+                while i < body.instructions.len() && body.instructions[i].block == home && body.instructions[i].text.contains(", label %") {
+                    let sides = body.instructions[i].text.split(",")
+                    if (try std.num.parse_i64(arg_value(sides[0].trim()))).ok() is .Some(n) { cases.push((n, names.lookup(labels(sides[1])[0]) ?? 0)) } else { on = UNNAMED }
+                    i += 1
+                }
+                block.exit = .Switch { on, width, cases: move cases, other: names.lookup(labels(op)[0]) ?? 0 }
+            } else if op.starts_with("ret ") {
+                let given = rules.split_args(op)[0].clone()
+                block.exit = .Return(if width_in(given) == 0 { UNNAMED } else { g.operand(m, private, body, mut v, given) })
+            }
+        }
+        if failed is .Some((said, line)) { block.exit = .Fail { said, line } }
+        out.blocks.push(move block)
+    }
+    out
+}

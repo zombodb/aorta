@@ -1,0 +1,396 @@
+/// Values and conditions as formulas over what a function is given: its parameters and the memory that it reads.
+///
+/// Every formula is in the table once, so two that are equal have one number. A formula with a part that nobody can name is
+/// `Unknown` as a whole. Numbers are kept as signed, in as many bits as they have, because C counts around at that width.
+namespace analyze
+
+@derive(std.Eq, std.Hash, Copy)
+pub enum Is { Eq, Ne, Slt, Sle, Sgt, Sge, Ult, Ule, Ugt, Uge }
+
+@derive(std.Eq, std.Hash, Copy)
+pub enum Math { Add, Sub, Mul, And, Or, Xor, Shl, Lshr, Ashr, Udiv, Sdiv, Urem, Srem }
+
+@derive(std.Eq, std.Hash, Copy)
+pub enum Term {
+    Unknown
+    True
+    False
+    Number(i64)
+    /// A C parameter.
+    Param(u64)
+    /// A value inside a function, by its number there. None is left in a finished condition.
+    Value(u64)
+    Local(u64)
+    /// The address of a variable or a function, by its name in `Terms.texts`.
+    Global(u64)
+    Code(u64)
+    /// What memory holds. `member` names it, in `Terms.texts`, or is 0.
+    Load { at: u64, width: u64, member: u64 }
+    /// An address so many bytes further on, by a number and by a term.
+    Offset { of: u64, by: i64 }
+    Index { of: u64, by: u64 }
+    Sum { math: Math, a: u64, b: u64, width: u64 }
+    /// A number of `from` bits without its sign, in more bits; and the lowest bits of one.
+    Wide { of: u64, from: u64 }
+    Low { of: u64, width: u64 }
+    Test { is: Is, a: u64, b: u64, width: u64 }
+    Both(u64, u64)
+    Either(u64, u64)
+    Choice { on: u64, yes: u64, no: u64 }
+    /// What a function that changes nothing answers. The arguments are in `Terms.lists`.
+    Answer { function: u64, args: u64 }
+}
+
+pub struct Terms {
+    pub nodes: Vec<Term>
+    priv ids: Map<Term, u64>
+    pub texts: Vec<str>
+    priv text_ids: Map<str, u64>
+    pub lists: Vec<Vec<u64>>
+    priv list_ids: Map<Vec<u64>, u64>
+    /// How deep each formula is, whether it has a `Value` in it, and whether it says something about more than global memory.
+    pub depth: Vec<u64>
+    pub open: Vec<bool>
+    pub about: Vec<bool>
+    /// Whether it reads memory, itself or in what it says a function answers.
+    pub looks: Vec<bool>
+}
+
+pub const UNNAMED: u64 = 0
+pub const TRUE: u64 = 1
+pub const FALSE: u64 = 2
+pub const ZERO: u64 = 3
+/// Deeper than this, a formula says nothing to a reader.
+pub const DEEPEST: u64 = 9
+
+pub fn Terms.new() -> Terms {
+    let t = Terms { nodes: [], ids: Map.new(), texts: [""], text_ids: Map.new(), lists: [], list_ids: Map.new(), depth: [], open: [], about: [], looks: [] }
+    for x in [Term.Unknown, .True, .False, .Number(0)] { let _ = t.keep(x) }
+    t
+}
+
+pub fn Terms.text(mut t: Terms, text: str) -> u64 {
+    if text == "" { return 0 }
+    if t.text_ids.lookup(text) is .Some(id) { return id }
+    let id = t.texts.len()
+    t.texts.push(text.clone())
+    t.text_ids.insert(text.clone(), id)
+    id
+}
+
+pub fn Terms.list(mut t: Terms, items: Vec<u64>) -> u64 {
+    if t.list_ids.lookup(items) is .Some(id) { return id }
+    let id = t.lists.len()
+    t.lists.push(items.clone())
+    t.list_ids.insert(items.clone(), id)
+    id
+}
+
+/// The formulas that one is made of.
+pub fn Terms.parts(t: Terms, x: u64) -> Vec<u64> {
+    match t.nodes[x] {
+        .Load { at, .. } => [at], .Offset { of, .. } => [of], .Index { of, by } => [of, by], .Sum { a, b, .. } => [a, b], .Wide { of, .. } => [of], .Low { of, .. } => [of],
+        .Test { a, b, .. } => [a, b], .Both(a, b) => [a, b], .Either(a, b) => [a, b], .Choice { on, yes, no } => [on, yes, no], .Answer { args, .. } => t.lists[args].clone(), _ => [],
+    }
+}
+
+/// The number of a formula as it is. The functions below also simplify.
+priv fn Terms.keep(mut t: Terms, x: Term) -> u64 {
+    if t.ids.lookup(x) is .Some(id) { return id }
+    let id = t.nodes.len()
+    t.nodes.push(x)
+    t.ids.insert(x, id)
+    let (depth, open, about, looks) = (0u64, false, false, false)
+    for p in t.parts(id) { if t.depth[p] > depth { depth = t.depth[p] }; open = open || t.open[p]; about = about || t.about[p]; looks = looks || t.looks[p] }
+    match x { .Value(_) => { open = true; about = true }, .Param(_) | .Local(_) => about = true, .Load { .. } | .Answer { .. } => looks = true, _ => {} }
+    t.depth.push(depth + 1)
+    t.open.push(open)
+    t.about.push(about)
+    t.looks.push(looks)
+    id
+}
+
+pub fn Terms.param(mut t: Terms, p: u64) -> u64 { t.keep(.Param(p)) }
+pub fn Terms.value(mut t: Terms, v: u64) -> u64 { t.keep(.Value(v)) }
+pub fn Terms.local(mut t: Terms, v: u64) -> u64 { t.keep(.Local(v)) }
+pub fn Terms.global(mut t: Terms, name: str) -> u64 { let n = t.text(name); t.keep(.Global(n)) }
+pub fn Terms.code(mut t: Terms, name: str) -> u64 { let n = t.text(name); t.keep(.Code(n)) }
+pub fn Terms.number(mut t: Terms, n: i64, width: u64) -> u64 { t.keep(.Number(fitted(n, width))) }
+pub fn Terms.load(mut t: Terms, at: u64, width: u64, member: u64) -> u64 { if at == UNNAMED { UNNAMED } else { t.keep(.Load { at, width, member }) } }
+pub fn Terms.answer(mut t: Terms, function: u64, args: Vec<u64>) -> u64 { if args.contains(UNNAMED) { return UNNAMED }; let list = t.list(args); t.keep(.Answer { function, args: list }) }
+
+/// `n` as a signed number of `width` bits, counted around.
+@overflow(wrap)
+pub fn fitted(n: i64, width: u64) -> i64 {
+    if width == 0 || width >= 64 { return n }
+    let bits = 64 - width.to_i64()
+    n << bits >> bits
+}
+
+pub fn Terms.offset(mut t: Terms, of: u64, by: i64) -> u64 {
+    if of == UNNAMED || by == 0 { return of }
+    match t.nodes[of] { .Offset { of: inner, by: more } => t.offset(inner, added(more, by)), .Number(n) => t.number(added(n, by), 64), _ => t.keep(.Offset { of, by }) }
+}
+@overflow(wrap) priv fn added(a: i64, b: i64) -> i64 { a + b }
+
+pub fn Terms.index(mut t: Terms, of: u64, by: u64) -> u64 {
+    if of == UNNAMED || by == UNNAMED { return UNNAMED }
+    if t.nodes[by] is .Number(n) { return t.offset(of, n) }
+    t.keep(.Index { of, by })
+}
+
+@overflow(wrap)
+priv fn computed(math: Math, a: i64, b: i64, width: u64) -> Option<i64> {
+    let mask: i64 = if width >= 64 { -1 } else { (1i64 << width.to_i64()) - 1 }
+    let (x, y) = (a & mask, b & mask)
+    let shift = y >= 0 && y < width.to_i64()
+    .Some(fitted(match math {
+        .Add => a + b, .Sub => a - b, .Mul => a * b, .And => a & b, .Or => a | b, .Xor => a ^ b,
+        .Shl => if shift { a << y } else { return .None },
+        .Lshr => if shift { if y == 0 { x } else { (x >> y) & ((1i64 << (width.to_i64() - y)) - 1) } } else { return .None },
+        .Ashr => if shift { a >> y } else { return .None },
+        .Udiv => if y > 0 && x >= 0 { x / y } else { return .None },
+        .Urem => if y > 0 && x >= 0 { x % y } else { return .None },
+        .Sdiv => if b != 0 && b != -1 { a / b } else { return .None },
+        .Srem => if b != 0 && b != -1 { a % b } else { return .None },
+    }, width))
+}
+
+pub fn Terms.sum(mut t: Terms, math: Math, a: u64, b: u64, width: u64) -> u64 {
+    if a == UNNAMED || b == UNNAMED { return UNNAMED }
+    let (a, b) = (t.counted(a), t.counted(b))
+    if t.nodes[a] is .Number(x) && t.nodes[b] is .Number(y) { return if computed(math, x, y, width) is .Some(n) { t.number(n, width) } else { UNNAMED } }
+    if t.nodes[a] is .Number(_) && (math == .Add || math == .Mul || math == .And || math == .Or || math == .Xor) { return t.sum(math, b, a, width) }
+    if t.nodes[b] is .Number(y) {
+        if y == 0 && (math == .Add || math == .Sub || math == .Or || math == .Xor || math == .Shl || math == .Lshr || math == .Ashr) || y == 1 && (math == .Mul || math == .Udiv || math == .Sdiv) { return a }
+        if y == 0 && (math == .And || math == .Mul) { return ZERO }
+        // An address and a number that is added to it.
+        if math == .Add && width == 64 { return t.offset(a, y) }
+        if math == .Sub { let less = t.number(negated(y), width); return t.sum(.Add, a, less, width) }
+        if t.nodes[a] is .Sum { math: inner, a: of, b: more, .. } && inner == math && t.nodes[more] is .Number(n) && (math == .Add || math == .And || math == .Or || math == .Xor) {
+            if computed(math, n, y, width) is .Some(both) { let both = t.number(both, width); return t.sum(math, of, both, width) }
+        }
+    }
+    t.keep(.Sum { math, a, b, width })
+}
+@overflow(wrap) priv fn negated(n: i64) -> i64 { 0 - n }
+
+/// Whether it is a condition, and not a number.
+pub fn Terms.is_condition(t: Terms, x: u64) -> bool { match t.nodes[x] { .True | .False | .Both(_, _) | .Either(_, _) => true, .Test { .. } => true, _ => false } }
+
+/// A condition that is used as a number.
+priv fn Terms.counted(mut t: Terms, x: u64) -> u64 { if t.is_condition(x) { let one = t.number(1, 64); t.choice(x, one, ZERO) } else { x } }
+
+pub fn Terms.wide(mut t: Terms, of: u64, from: u64) -> u64 {
+    if of == UNNAMED || from <= 1 || from >= 64 || t.is_condition(of) { return of }
+    match t.nodes[of] {
+        .Number(n) => { let mask = (1i64 << from.to_i64()) - 1; t.number(n & mask, 64) },
+        // In a wider number it has room for its sign already.
+        .Wide { from: less, .. } => if less < from { of } else { t.keep(.Wide { of, from }) },
+        .Choice { on, yes, no } => { let yes = t.wide(yes, from); let no = t.wide(no, from); t.choice(on, yes, no) },
+        _ => t.keep(.Wide { of, from }),
+    }
+}
+
+pub fn Terms.low(mut t: Terms, of: u64, width: u64) -> u64 {
+    if of == UNNAMED || t.is_condition(of) { return of }
+    match t.nodes[of] {
+        .Number(n) => t.number(n, width),
+        .Wide { of: inner, from } => if from == width { inner } else if from < width { of } else { t.low(inner, width) },
+        .Low { of: inner, width: more } => t.low(inner, if more < width { more } else { width }),
+        .Choice { on, yes, no } => { let yes = t.low(yes, width); let no = t.low(no, width); t.choice(on, yes, no) },
+        _ => t.keep(.Low { of, width }),
+    }
+}
+
+pub fn Terms.choice(mut t: Terms, on: u64, yes: u64, no: u64) -> u64 {
+    if on == TRUE { return yes }
+    if on == FALSE { return no }
+    if on == UNNAMED || yes == UNNAMED || no == UNNAMED { return UNNAMED }
+    if yes == no { return yes }
+    if t.is_condition(yes) && t.is_condition(no) {
+        if no == FALSE { return t.both(on, yes) }
+        if yes == TRUE { return t.either(on, no) }
+        let not = t.not(on)
+        if yes == FALSE { return t.both(not, no) }
+        if no == TRUE { return t.either(not, yes) }
+        let first = t.either(not, yes)
+        let second = t.either(on, no)
+        return t.both(first, second)
+    }
+    t.keep(.Choice { on, yes, no })
+}
+
+pub fn Terms.both(mut t: Terms, a: u64, b: u64) -> u64 {
+    if a == FALSE || b == FALSE { return FALSE }
+    if a == UNNAMED || b == UNNAMED { return UNNAMED }
+    if a == TRUE || a == b { return b }
+    if b == TRUE { return a }
+    t.keep(.Both(a, b))
+}
+
+pub fn Terms.either(mut t: Terms, a: u64, b: u64) -> u64 {
+    if a == TRUE || b == TRUE { return TRUE }
+    if a == UNNAMED || b == UNNAMED { return UNNAMED }
+    if a == FALSE || a == b { return b }
+    if b == FALSE { return a }
+    t.keep(.Either(a, b))
+}
+
+fn Is.opposite(is: Is) -> Is { match is { .Eq => .Ne, .Ne => .Eq, .Slt => .Sge, .Sge => .Slt, .Sgt => .Sle, .Sle => .Sgt, .Ult => .Uge, .Uge => .Ult, .Ugt => .Ule, .Ule => .Ugt } }
+/// The same comparison with its sides exchanged.
+fn Is.turned(is: Is) -> Is { match is { .Eq => .Eq, .Ne => .Ne, .Slt => .Sgt, .Sgt => .Slt, .Sle => .Sge, .Sge => .Sle, .Ult => .Ugt, .Ugt => .Ult, .Ule => .Uge, .Uge => .Ule } }
+fn Is.unsigned(is: Is) -> Is { match is { .Slt => .Ult, .Sle => .Ule, .Sgt => .Ugt, .Sge => .Uge, _ => is } }
+
+/// Whether it holds for two numbers of the same width. Without its sign a negative number comes after the others.
+pub fn Is.holds(is: Is, a: i64, b: i64) -> bool {
+    let top: i64 = -9223372036854775807 - 1
+    let (x, y) = (a ^ top, b ^ top)
+    match is { .Eq => a == b, .Ne => a != b, .Slt => a < b, .Sle => a <= b, .Sgt => a > b, .Sge => a >= b, .Ult => x < y, .Ule => x <= y, .Ugt => x > y, .Uge => x >= y }
+}
+
+pub fn Terms.not(mut t: Terms, x: u64) -> u64 {
+    match t.nodes[x] {
+        .True => FALSE,
+        .False => TRUE,
+        .Test { is, a, b, width } => t.keep(.Test { is: is.opposite(), a, b, width }),
+        .Both(a, b) => { let a = t.not(a); let b = t.not(b); t.either(a, b) },
+        .Either(a, b) => { let a = t.not(a); let b = t.not(b); t.both(a, b) },
+        _ => UNNAMED,
+    }
+}
+
+/// `x` as a condition: that it is not zero.
+pub fn Terms.truth(mut t: Terms, x: u64) -> u64 { if x == UNNAMED || t.is_condition(x) { x } else { t.test(.Ne, x, ZERO, 0) } }
+
+/// `width` is that of the numbers compared, 64 for addresses and 0 if it is not known, which matters to nothing but a sign.
+pub fn Terms.test(mut t: Terms, is: Is, a: u64, b: u64, width: u64) -> u64 {
+    if a == UNNAMED || b == UNNAMED { return UNNAMED }
+    if a == b { return if is == .Eq || is == .Sle || is == .Sge || is == .Ule || is == .Uge { TRUE } else { FALSE } }
+    if t.nodes[a] is .Number(x) { if t.nodes[b] is .Number(y) { return if is.holds(x, y) { TRUE } else { FALSE } }; return t.test(is.turned(), b, a, width) }
+    if t.is_condition(a) {
+        if t.nodes[b] is .Number(n) && (n == 0 || n == 1) && (is == .Eq || is == .Ne) { return if (n == 0) == (is == .Ne) { a } else { t.not(a) } }
+        let a = t.counted(a)
+        return if t.is_condition(a) { UNNAMED } else { t.test(is, a, b, width) }
+    }
+    if t.is_condition(b) { return t.test(is.turned(), b, a, width) }
+    if t.nodes[a] is .Choice { on, yes, no } && t.nodes[b] is .Number(_) {
+        let yes = t.test(is, yes, b, width)
+        let no = t.test(is, no, b, width)
+        return t.choice(on, yes, no)
+    }
+    // A number that got its zeros in front is compared as it was, without its sign.
+    if t.nodes[a] is .Wide { of, from } {
+        if t.nodes[b] is .Number(n) {
+            if n >= 0 && n < 1i64 << from.to_i64() { let n = t.number(n, from); return t.test(is.unsigned(), of, n, from) }
+            let small = n >= 0 || is == is.unsigned()
+            return match is { .Eq => FALSE, .Ne => TRUE, .Slt | .Sle | .Ult | .Ule => if small { TRUE } else { FALSE }, _ => if small { FALSE } else { TRUE } }
+        }
+        if t.nodes[b] is .Wide { of: other, from: same } && same == from { return t.test(is.unsigned(), of, other, from) }
+    }
+    if b == ZERO && (is == .Eq || is == .Ne) {
+        let address = match t.nodes[a] { .Global(_) | .Code(_) | .Local(_) => true, .Offset { of, by } => by > 0 && match t.nodes[of] { .Global(_) | .Local(_) => true, _ => false }, _ => false }
+        if address { return if is == .Ne { TRUE } else { FALSE } }
+    }
+    // Nothing is below zero without a sign.
+    if b == ZERO { match is { .Ult => return FALSE, .Uge => return TRUE, .Ugt => return t.test(.Ne, a, b, width), .Ule => return t.test(.Eq, a, b, width), _ => {} } }
+    if t.nodes[b] is .Number(-1) { match is { .Sgt => return t.test(.Sge, a, ZERO, width), .Sle => return t.test(.Slt, a, ZERO, width), _ => {} } }
+    if t.nodes[b] is .Number(1) { match is { .Ult => return t.test(.Eq, a, ZERO, width), .Uge => return t.test(.Ne, a, ZERO, width), _ => {} } }
+    if t.nodes[b] is .Number(n) && (is == .Eq || is == .Ne) && t.nodes[a] is .Sum { math: .Add, a: of, b: more, width: sum } && t.nodes[more] is .Number(m) {
+        if computed(.Sub, n, m, sum) is .Some(rest) { let rest = t.number(rest, sum); return t.test(is, of, rest, width) }
+    }
+    if t.nodes[b] is .Number(n) && (is == .Eq || is == .Ne) && t.nodes[a] is .Offset { of, by } { let rest = t.number(added(n, negated(by)), 64); return t.test(is, of, rest, width) }
+    if (is == .Eq || is == .Ne) && !(t.nodes[b] is .Number(_)) && b < a { return t.keep(.Test { is, a: b, b: a, width: 0 }) }
+    let width: u64 = if is == .Eq || is == .Ne { 0 } else { width }
+    t.keep(.Test { is, a, b, width })
+}
+
+/// What becomes of a part of a formula.
+@derive(std.Eq, Copy) pub enum Becomes { Same, Lost, New(u64) }
+
+/// `x` with its innermost parts first put through `change`, which may say of any part that it is something else now.
+pub fn Terms.change(mut t: Terms, x: u64, change: (Terms, u64) -> Becomes) -> u64 {
+    let known: Map<u64, u64> = Map.new()
+    t.changed(x, change, mut known)
+}
+priv fn Terms.changed(mut t: Terms, x: u64, change: (Terms, u64) -> Becomes, mut known: Map<u64, u64>) -> u64 {
+    if x < 4 { return x }
+    if known.lookup(x) is .Some(y) { return y }
+    let y = match t.nodes[x] {
+        .Load { at, width, member } => { let at = t.changed(at, change, mut known); t.load(at, width, member) },
+        .Offset { of, by } => { let of = t.changed(of, change, mut known); t.offset(of, by) },
+        .Index { of, by } => { let of = t.changed(of, change, mut known); let by = t.changed(by, change, mut known); t.index(of, by) },
+        .Sum { math, a, b, width } => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.sum(math, a, b, width) },
+        .Wide { of, from } => { let of = t.changed(of, change, mut known); t.wide(of, from) },
+        .Low { of, width } => { let of = t.changed(of, change, mut known); t.low(of, width) },
+        .Test { is, a, b, width } => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.test(is, a, b, width) },
+        .Both(a, b) => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.both(a, b) },
+        .Either(a, b) => { let a = t.changed(a, change, mut known); let b = t.changed(b, change, mut known); t.either(a, b) },
+        .Choice { on, yes, no } => { let on = t.changed(on, change, mut known); let yes = t.changed(yes, change, mut known); let no = t.changed(no, change, mut known); t.choice(on, yes, no) },
+        .Answer { function, args } => {
+            let given: Vec<u64> = []
+            for a in t.lists[args].clone() { given.push(t.changed(a, change, mut known)) }
+            t.answer(function, given)
+        },
+        _ => x,
+    }
+    let y = match change(t, y) { .Same => y, .Lost => UNNAMED, .New(z) => z }
+    known.insert(x, y)
+    y
+}
+
+/// Whether the value `v` is somewhere in `x`.
+pub fn Terms.has(t: Terms, x: u64, v: u64) -> bool {
+    if !t.open[x] { return false }
+    if t.nodes[x] is .Value(w) { return v == w }
+    t.parts(x).any({ p => t.has(p, v) })
+}
+
+/// `x` with other formulas for the values of the function.
+pub fn Terms.put(mut t: Terms, x: u64, values: Map<u64, u64>) -> u64 {
+    if !t.open[x] { return x }
+    t.change(x, { t, y => if t.nodes[y] is .Value(v) && values.lookup(v) is .Some(to) { .New(to) } else { .Same } })
+}
+
+/// `x`, said of a function's parameters, for one call with these arguments.
+pub fn Terms.given(mut t: Terms, x: u64, args: Vec<u64>) -> u64 {
+    if !t.about[x] { return x }
+    t.change(x, { t, y => if t.nodes[y] is .Param(p) { if p < args.len() { .New(args[p]) } else { .Lost } } else { .Same } })
+}
+
+/// Where the object begins that an address points into.
+pub fn Terms.object(t: Terms, x: u64) -> u64 { let x = x; loop { match t.nodes[x] { .Offset { of, .. } => x = of, .Index { of, .. } => x = of, _ => return x } } }
+
+/// The parameter or the variable from which the program gets to an address.
+pub fn Terms.source(t: Terms, x: u64) -> u64 { let x = x; loop { x = t.object(x); match t.nodes[x] { .Load { at, .. } => x = at, _ => return x } } }
+
+/// Whether the condition `x` makes `y` true.
+pub fn Terms.implies(t: Terms, x: u64, y: u64) -> bool {
+    if x == y { return true }
+    if t.nodes[y] is .Either(a, b) && (t.implies(x, a) || t.implies(x, b)) { return true }
+    if t.nodes[x] is .Both(a, b) && (t.implies(a, y) || t.implies(b, y)) { return true }
+    let .Test { is, a, b, .. } = t.nodes[x] else { return false }
+    let .Test { is: wanted, a: of, b: against, .. } = t.nodes[y] else { return false }
+    if a != of { return false }
+    let .Number(n) = t.nodes[b] else { return false }
+    let .Number(m) = t.nodes[against] else { return false }
+    match is {
+        .Eq => wanted.holds(n, m),
+        .Slt => n != -9223372036854775807 - 1 && below(wanted, false, n - 1, m),
+        .Sle => below(wanted, false, n, m),
+        .Sgt => n != 9223372036854775807 && above(wanted, false, n + 1, m),
+        .Sge => above(wanted, false, n, m),
+        .Ult => n != 0 && below(wanted, true, n - 1, m),
+        .Ule => below(wanted, true, n, m),
+        .Ugt => n != -1 && above(wanted, true, n + 1, m),
+        .Uge => above(wanted, true, n, m),
+        .Ne => false,
+    }
+}
+/// Whether `wanted` holds against `m` for every number up to `most`; and for every one from `least` on.
+priv fn below(wanted: Is, unsigned: bool, most: i64, m: i64) -> bool {
+    match wanted { .Ne => if unsigned { Is.Ugt.holds(m, most) } else { m > most }, .Slt => !unsigned && most < m, .Sle => !unsigned && most <= m, .Ult => unsigned && Is.Ult.holds(most, m), .Ule => unsigned && Is.Ule.holds(most, m), _ => false }
+}
+priv fn above(wanted: Is, unsigned: bool, least: i64, m: i64) -> bool {
+    match wanted { .Ne => if unsigned { Is.Ult.holds(m, least) } else { m < least }, .Sgt => !unsigned && least > m, .Sge => !unsigned && least >= m, .Ugt => unsigned && Is.Ugt.holds(least, m), .Uge => unsigned && Is.Uge.holds(least, m), _ => false }
+}

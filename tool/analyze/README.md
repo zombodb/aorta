@@ -51,6 +51,17 @@ It exits with 1 if a file of the server could not be compiled or a file was left
 
 For a callback, `"not seen"` for a lock means that only the nearest callers were searched.
 
+### What an assertion demands
+
+`asserts` lists what must be true at the call so that no assertion fails, in the function or anywhere below it: `list->length > n`, or `HaveRegisteredOrActiveSnapshot()` only if `relation->rd_rel->reltoastrelid != 0`. It follows from the code, through branches, calls and what they write. `--check` lists each call in core whose arguments break one; there must be none.
+
+| Limit | Effect |
+|---|---|
+| Something on the way has no name: a value from a loop, a private struct, a call through a pointer | The condition is left out, and `asserts_open` is true |
+| Of a loop only the first turn is walked | A demand of a later turn is missed |
+| Two addresses that start from different parameters count as different, unless they reach the same member | An alias between them is not seen |
+| A write counts only if it surely happens or the function does it itself | A condition can be demanded although some callee may have made it true |
+
 ## How it works
 
 | File | Does |
@@ -63,6 +74,9 @@ For a callback, `"not seen"` for a lock means that only the nearest callers were
 | `contract.blood` | Spreads ownership, NULL, lifetime and state through the call graph, and counts what callers do. |
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
 | `habits.blood` | Finds functions that switch a lock on and off, what must be locked or filled, and what runs without a transaction. |
+| `terms.blood`, `steps.blood` | Say what each value is, as a formula over parameters and memory, in as many bits as C has there. |
+| `demands.blood` | Walks each function backwards from its assertions to what must be true at the call, and through all callers. |
+| `types.blood`, `said.blood` | Say such a condition in C, with the names of the headers. |
 | `pairs.blood` | Finds functions that begin something and those that end it, from what each does to global memory and from what callers do between. |
 | `check.blood` | Holds claims against every call in core, and withdraws guesses that it contradicts. |
 | `linked.blood` | Finds which functions a call through a pointer can reach, through members, globals and arguments. |

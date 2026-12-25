@@ -1,0 +1,122 @@
+/// The C types of the headers, to say in C's words what is at an offset. It reads bindgen's index: lines such as
+/// `field RelationData.rd_rel 56 Form_pg_class`, `alias Relation struct RelationData *` and `global MyProc PGPROC *`.
+namespace analyze
+
+priv struct Field { name: str, at: u64, c_type: str }
+
+pub struct Types {
+    fields: Map<str, Vec<Field>> = Map.new()
+    sizes: Map<str, u64> = Map.new()
+    aliases: Map<str, str> = Map.new()
+    globals: Map<str, str> = Map.new()
+    /// The types of each function's parameters.
+    params: Map<str, Vec<str>> = Map.new()
+}
+
+/// Something in memory: how C calls it, and its type, or "" if that is not known.
+pub struct Thing { pub text: str, pub c_type: str }
+
+pub fn read_types(index: str) -> Types {
+    let t = Types {}
+    for line in index.lines() {
+        let c = line.split("\t")
+        if c.len() < 3 { continue }
+        match c[0] {
+            "field" => {
+                let path = c[1].split(".")
+                if path.len() != 2 || c.len() != 4 { continue }
+                let known = t.fields.lookup(path[0]) ?? []
+                known.push(Field { name: path[1].clone(), at: (try std.num.parse_u64(c[2])).ok() ?? 0, c_type: c[3].clone() })
+                t.fields.insert(path[0].clone(), move known)
+            },
+            "rec" => t.sizes.insert(c[1].clone(), (try std.num.parse_u64(c[2].split("/")[0])).ok() ?? 0),
+            "alias" => t.aliases.insert(c[1].clone(), c[2].clone()),
+            "global" => t.globals.insert(c[1].clone(), c[2].clone()),
+            "fn" | "sqlfn" => { let (_, params) = rules.split_type(c[2]); t.params.insert(c[1].clone(), params) },
+            _ => {},
+        }
+    }
+    t
+}
+
+/// A type without its other names, `const` and `struct`: `const Relation` is `RelationData *`.
+fn Types.plain(t: Types, c_type: str) -> str {
+    let out = c_type.trim()
+    for _ in 0..12 {
+        for word in ["const ", "volatile ", "struct ", "union ", "enum "] { if out.starts_with(word) { out = out[word.len()..out.len()].trim() } }
+        for word in ["const", "volatile", "restrict"] { if out.ends_with(word) && out.len() > word.len() && (out.byte(out.len() - word.len() - 1) == '*' || out.byte(out.len() - word.len() - 1) == ' ') { out = out[0..out.len() - word.len()].trim() } }
+        let end: u64 = 0
+        while end < out.len() && out.byte(end) != '*' && out.byte(end) != '[' && out.byte(end) != '(' { end += 1 }
+        let name = out[0..end].trim()
+        let .Some(real) = t.aliases.lookup(name) else { return out }
+        let same = real == name || real == "struct $name" || real == "union $name" || real == "enum $name"
+        if same || real.contains("(") || real.contains("[") && end < out.len() { return out }
+        out = "$real${out[end..out.len()]}"
+    }
+    out
+}
+
+/// What a pointer of this type points at, or "".
+fn Types.below(t: Types, c_type: str) -> str {
+    let c = t.plain(c_type)
+    if c.contains("(") { return "" }
+    if c.ends_with("*") { return c[0..c.len() - 1].trim() }
+    // An array is an address too.
+    let open = std.text.find_byte_in(c, 0, c.len(), '[')
+    if open < c.len() { "${c[0..open].trim()}${c[std.text.find_byte_in(c, open, c.len(), ']') + 1..c.len()]}" } else { "" }
+}
+
+/// How many bits a number or a pointer of this type has, or 0.
+fn Types.bits(t: Types, c_type: str) -> u64 {
+    let c = t.plain(c_type)
+    if c.ends_with("*") || c.contains("(*") { return 64 }
+    match c {
+        "char" | "signed char" | "unsigned char" | "bool" | "_Bool" => 8,
+        "short" | "unsigned short" => 16,
+        "int" | "unsigned int" | "unsigned" => 32,
+        "long" | "unsigned long" | "long long" | "unsigned long long" => 64,
+        _ => if c.contains("[") || c.contains("(") || t.fields.contains(c) || t.sizes.contains(c) { 0 } else { t.enum_bits(c_type) },
+    }
+}
+/// An enum has no line of its own, but its name is written as one.
+priv fn Types.enum_bits(t: Types, c_type: str) -> u64 {
+    let c = c_type.trim()
+    for _ in 0..12 { if c.starts_with("enum ") { return 32 }; c = t.aliases.lookup(c) ?? return 0 }
+    0
+}
+
+/// How many bytes one of these takes, or 0.
+fn Types.size(t: Types, c_type: str) -> u64 { let bits = t.bits(c_type); if bits > 0 { bits / 8 } else { t.sizes.lookup(t.plain(c_type)) ?? 0 } }
+
+/// What is `at` bytes into `thing` and has `width` bits. None if that is nothing with a name of its own.
+fn Types.inside(t: Types, thing: Thing, at: u64, width: u64) -> Option<Thing> {
+    let (text, c_type, at) = (thing.text.clone(), thing.c_type.clone(), at)
+    for _ in 0..12 {
+        if at == 0 && t.bits(c_type) == width { return .Some(Thing { text, c_type }) }
+        let c = t.plain(c_type)
+        if c.ends_with("]") {
+            let one = t.below(c)
+            let size = t.size(one)
+            if size == 0 { return .None }
+            text = "$text[${at / size}]"
+            at = at % size
+            c_type = one
+            continue
+        }
+        let .Some(fields) = t.fields.get_view(c) else { return .None }
+        // The last one that starts at or before it. Two in one place are those of a union.
+        let (best, count): (Option<u64>, u64) = (.None, 0)
+        for i in 0..fields.len() {
+            if fields[i].at > at { continue }
+            if best is .Some(b) && fields[b].at > fields[i].at { continue }
+            if best is .Some(b) && fields[b].at == fields[i].at { count += 1 } else { count = 1 }
+            best = .Some(i)
+        }
+        let Some(b) = best else { return .None }
+        if count != 1 { return .None }
+        text = "$text.${fields[b].name}"
+        c_type = fields[b].c_type.clone()
+        at -= fields[b].at
+    }
+    .None
+}

@@ -317,6 +317,8 @@ pub struct Module {
     pub strings: Map<str, str>
     /// Variables that never change. An address in one of them is good for ever.
     pub constants: Set<str>
+    /// Variables that only this file knows: another file can have one of the same name.
+    pub own: Set<str>
     /// The functions in the file and those that it uses, with their `@`.
     pub functions: Set<str>
     /// The named struct types, and each variable with an initial value that holds a function.
@@ -328,6 +330,7 @@ pub fn Module.parse(move text: str) -> Module {
     let metadata: Vec<u64> = []
     let strings: Map<str, str> = Map.new()
     let constants: Set<str> = Set.new()
+    let own: Set<str> = Set.new()
     let functions: Set<str> = Set.new()
     let types: Map<str, str> = Map.new()
     let tables: Vec<str> = []
@@ -347,6 +350,7 @@ pub fn Module.parse(move text: str) -> Module {
             dir = std.path.parent(source) ?? ""
         } else if line.starts_with("@") {
             if line.contains(" constant ") { constants.insert(line[0..name_end(line, 0)].clone()) }
+            if line.contains(" = internal ") || line.contains(" = private ") { own.insert(line[0..name_end(line, 0)].clone()) }
             let body: view str = line[name_end(line, 0)..line.len()]
             let start = std.text.find_sub_in(body, 0, body.len(), " constant ") ?? (std.text.find_sub_in(body, 0, body.len(), " global ") ?? body.len())
             if start < body.len() && body.contains("ptr @") && body.contains("{ ") {
@@ -359,7 +363,7 @@ pub fn Module.parse(move text: str) -> Module {
         }
         at = end + 1
     }
-    Module { text, source, dir, metadata, strings, constants, functions, types, tables }
+    Module { text, source, dir, metadata, strings, constants, own, functions, types, tables }
 }
 
 priv fn Module.node(m: Module, id: u64) -> view str {

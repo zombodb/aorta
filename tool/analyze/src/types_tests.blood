@@ -1,0 +1,25 @@
+namespace analyze
+
+const INDEX: str = "rec\tInner\t8/4\nfield\tInner.a\t0\tint\nfield\tInner.b\t4\tint\nrec\tOuter\t32/8\nfield\tOuter.first\t0\tint\nfield\tOuter.in\t4\tInner\nfield\tOuter.next\t16\tOuterPtr\nfield\tOuter.list\t24\tshort[4]\nfield\tFlags.up\t1\tint\tbits\nrec\tEither\t4/4\nfield\tEither.x\t0\tint\nfield\tEither.y\t0\tint\nalias\tOuterPtr\tstruct Outer *\nalias\tInner\tstruct Inner\nalias\tKind\tenum Kind\nglobal\tTop\tOuterPtr\n"
+
+priv fn at(t: Types, c_type: str, off: u64, width: u64) -> str { if t.inside(Thing { text: "x", c_type: c_type.clone() }, off, width) is .Some(found) { "${found.text}: ${found.c_type}" } else { "none" } }
+
+test "what is at an offset has the names of the headers" {
+    let t = read_types(INDEX)
+    assert at(t, "struct Outer", 0, 32) == "x.first: int"
+    assert at(t, "Outer", 8, 32) == "x.in.b: int"
+    assert at(t, "Outer", 28, 16) == "x.list[2]: short"
+    assert at(t, "Outer", 16, 64) == "x.next: OuterPtr"
+    assert t.plain("const OuterPtr") == "Outer *" && t.below("OuterPtr") == "Outer"
+    assert at(t, "Kind", 0, 32) == "x: Kind"
+}
+
+test "what has no name of its own gets none" {
+    let t = read_types(INDEX)
+    // In a union, in the middle of a number, as wide as two members, a bitfield, and in a type that nobody described.
+    assert at(t, "Either", 0, 32) == "none"
+    assert at(t, "Outer", 2, 32) == "none"
+    assert at(t, "Outer", 4, 64) == "none"
+    assert at(t, "Flags", 0, 32) == "none"
+    assert at(t, "Hidden", 0, 32) == "none"
+}

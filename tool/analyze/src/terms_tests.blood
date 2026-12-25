@@ -1,0 +1,81 @@
+namespace analyze
+
+priv fn field(mut t: Terms, by: i64) -> u64 { let p = t.param(0); let at = t.offset(p, by); t.load(at, 32, 0) }
+
+test "a formula exists once, and one with an unknown part is unknown" {
+    let t = Terms.new()
+    let a = field(mut t, 8)
+    let p = t.param(0)
+    let half = t.offset(p, 4)
+    let whole = t.offset(half, 4)
+    assert t.load(whole, 32, 0) == a
+    assert t.sum(.Add, a, UNNAMED, 32) == UNNAMED && t.test(.Eq, UNNAMED, a, 32) == UNNAMED
+    let c = t.test(.Eq, a, ZERO, 32)
+    assert t.both(FALSE, UNNAMED) == FALSE && t.both(c, UNNAMED) == UNNAMED && t.either(c, TRUE) == TRUE
+}
+
+test "a number counts around at its own width" {
+    let t = Terms.new()
+    let most = t.number(2147483647, 32)
+    let one = t.number(1, 32)
+    assert t.sum(.Add, most, one, 32) == t.number(-2147483648, 32)
+    // TransactionIdPrecedes, which SlruPagePrecedesUnitTests asserts: half the numbers are before any other.
+    let half = t.number(2147483648, 32)
+    let apart = t.sum(.Sub, one, t.sum(.Xor, one, half, 32), 32)
+    assert t.test(.Slt, apart, ZERO, 32) == TRUE
+    let high = t.number(-1, 32)
+    assert t.sum(.Lshr, high, t.number(28, 32), 32) == t.number(15, 32)
+}
+
+test "a comparison knows its sign" {
+    let t = Terms.new()
+    let minus = t.number(-1, 32)
+    let five = t.number(5, 32)
+    assert t.test(.Slt, minus, five, 32) == TRUE && t.test(.Ult, minus, five, 32) == FALSE
+    let a = field(mut t, 0)
+    let wide = t.wide(a, 32)
+    let ten = t.number(10, 64)
+    assert t.test(.Slt, wide, ten, 64) == t.test(.Ult, a, ten, 32)
+    let below = t.number(-3, 64)
+    assert t.test(.Sgt, wide, below, 64) == TRUE && t.test(.Ult, wide, below, 64) == TRUE
+    let far = t.number(4294967296, 64)
+    assert t.test(.Slt, wide, far, 64) == TRUE && t.test(.Eq, wide, far, 64) == FALSE
+}
+
+test "a condition that was made a number and back is the condition" {
+    let t = Terms.new()
+    let c = t.test(.Sgt, field(mut t, 0), ZERO, 32)
+    let one = t.number(1, 32)
+    assert t.test(.Ne, c, ZERO, 32) == c && t.test(.Eq, c, one, 32) == c && t.test(.Eq, c, ZERO, 32) == t.not(c)
+    let picked = t.choice(c, one, ZERO)
+    assert t.test(.Ne, picked, ZERO, 32) == c
+    assert t.not(t.not(c)) == c
+}
+
+test "what one condition says about another" {
+    let t = Terms.new()
+    let a = field(mut t, 0)
+    let (three, five) = (t.number(3, 32), t.number(5, 32))
+    let is_three = t.test(.Eq, a, three, 32)
+    let less = t.test(.Slt, a, five, 32)
+    assert t.implies(is_three, less) && !t.implies(less, is_three)
+    let not_five = t.test(.Ne, a, five, 32)
+    assert t.implies(less, not_five) && !t.implies(not_five, less)
+    // Below five with a sign is not below five without: -1 is one and not the other.
+    let plain = t.test(.Ult, a, five, 32)
+    assert !t.implies(less, plain) && !t.implies(plain, t.test(.Slt, a, three, 32))
+}
+
+test "a condition about a parameter is one about the argument of a call" {
+    let t = Terms.new()
+    let c = t.test(.Sgt, field(mut t, 4), ZERO, 32)
+    let global = t.global("Thing")
+    let said = t.given(c, [global])
+    let at = t.offset(global, 4)
+    let there = t.load(at, 32, 0)
+    assert said == t.test(.Sgt, there, ZERO, 32)
+    assert t.given(c, []) == UNNAMED
+    let null = t.test(.Ne, t.param(0), ZERO, 64)
+    assert t.given(null, [global]) == TRUE
+    assert t.source(there) == global
+}

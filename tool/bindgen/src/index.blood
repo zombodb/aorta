@@ -22,7 +22,8 @@ pub fn without_place(c: str) -> str {
     out
 }
 
-/// Tab-separated: kind, name, then what must match for the item to be unchanged.
+/// Tab-separated: kind, name, then what must match for the item to be unchanged. The place of a bitfield is its mask, and
+/// its line ends in `bits`.
 pub fn index(m: headers.Model, f: headers.Facts) -> str {
     let s = ""
     for x in m.functions.values_view() {
@@ -36,17 +37,19 @@ pub fn index(m: headers.Model, f: headers.Facts) -> str {
         for x in m.reachable(r) {
             if !m.lacks(m.ctype(x.typ, x.anon)).is_empty() { continue }
             let at = if x.bitfield { std.text.show(if f.bits.lookup("${r.name}.${x.name}") is .Some(b) { b.mask } else { 0 }) } else { std.text.show(f.offsets.lookup("${r.name}.${x.name}") ?? 0) }
-            s.push("field\t${r.name}.${x.name}\t$at\t${without_place(x.typ)}\n")
+            s.push("field\t${r.name}.${x.name}\t$at\t${without_place(x.typ)}${if x.bitfield { "\tbits" } else { "" }}\n")
         }
     }
     // What Postgres calls through: variables, and the names of function types.
     for x in m.globals.values_view() {
-        if !x.header.is_empty() && is_function_pointer(m.ctype(x.typ, "")) { s.push("var\t${x.name}\t${without_place(x.typ)}\t${x.header}\n") }
+        if x.header.is_empty() { continue }
+        s.push("global\t${x.name}\t${without_place(x.typ)}\n")
+        if is_function_pointer(m.ctype(x.typ, "")) { s.push("var\t${x.name}\t${without_place(x.typ)}\t${x.header}\n") }
     }
     m.typedefs.for_each { name, c =>
-        if !c.contains("(") { return }
-        let t = m.ctype(c, "")
-        if is_function_pointer(t) || t is .Fn { .. } { s.push("typedef\t$name\t${without_place(c)}\n") }
+        let t: Option<headers.CType> = if c.contains("(") { .Some(m.ctype(c, "")) } else { .None }
+        if t is .Some(x) && (is_function_pointer(x) || x is .Fn { .. }) { s.push("typedef\t$name\t${without_place(c)}\n") }
+        else { s.push("alias\t$name\t${without_place(c)}\n") }
     }
     s
 }

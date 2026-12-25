@@ -1,0 +1,233 @@
+namespace analyze
+
+/// What a function of a server with one file demands, a line for each clause. `text` leaves the debug information out.
+priv fn demanded(text: str, name: str) -> Vec<str> {
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/a.c\"\n@.str = private constant [4 x i8] c\"yes\\00\", align 1\n@State = global i32 0, align 4\n@Other = global i32 0, align 4\n$text\ndeclare void @ExceptionalCondition(ptr, ptr, i32)\n"), false)
+    let d = g.demands()
+    let id = g.find(name) ?? 0
+    let out = [g.clause_in_words(id, c) ?? "?" for c in d.clauses[id]]
+    out.append_move(["may: ${g.said(id, x) ?? "?"}" for x in g.terms.lists[d.carried[id]] if !d.clauses[id].any({ c => c.demand == x })])
+    if d.lost[id] { out.push("lost") }
+    out.sort()
+    out
+}
+
+const CHECKED: str = """
+define void @checked(ptr %p, i32 %n) {
+entry:
+  %known = icmp eq ptr %p, null
+  br i1 %known, label %done, label %test
+test:
+  %ok = icmp sgt i32 %n, 0
+  br i1 %ok, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+"""
+
+test "an assertion is a demand, under the conditions that lead to it" {
+    assert demanded(CHECKED, "checked") == ["n > 0, if p != NULL"]
+}
+
+test "a caller demands what it passes on, and nothing that its arguments settle" {
+    let text = """
+$CHECKED
+define void @caller(ptr %q, i32 %m) {
+  %less = add nsw i32 %m, -1
+  tail call void @checked(ptr %q, i32 %less)
+  ret void
+}
+define void @fine(ptr %q) {
+  tail call void @checked(ptr %q, i32 7)
+  tail call void @checked(ptr null, i32 0)
+  ret void
+}
+"""
+    assert demanded(text, "caller") == ["(m - 1) > 0, if q != NULL"]
+    assert demanded(text, "fine") == []
+}
+
+const STATE: str = """
+define i1 @IsReady() {
+  %s = load i32, ptr @State, align 4
+  %r = icmp eq i32 %s, 2
+  ret i1 %r
+}
+define void @needs() {
+entry:
+  %c = tail call i1 @IsReady()
+  br i1 %c, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+define void @start() {
+  store i32 2, ptr @State, align 4
+  ret void
+}
+define void @elsewhere() {
+  store i32 2, ptr @Other, align 4
+  ret void
+}
+"""
+
+test "what a function changes first is not demanded of its caller" {
+    let text = """
+$STATE
+define void @begins() {
+  tail call void @start()
+  tail call void @needs()
+  ret void
+}
+define void @passes() {
+  tail call void @elsewhere()
+  tail call void @needs()
+  ret void
+}
+"""
+    assert demanded(text, "passes") == ["IsReady()"]
+    // What `start` leaves behind is not known to be enough.
+    assert demanded(text, "begins") == ["lost"]
+}
+
+test "a condition behind something without a name is still known as one that may be needed" {
+    let text = """
+$STATE
+define void @sometimes(double %x) {
+entry:
+  %c = fcmp ogt double %x, 1.0
+  br i1 %c, label %yes, label %done
+yes:
+  tail call void @needs()
+  br label %done
+done:
+  ret void
+}
+define void @above(double %x) {
+  tail call void @sometimes(double %x)
+  ret void
+}
+"""
+    assert demanded(text, "sometimes") == ["may: IsReady()"]
+    assert demanded(text, "above") == ["may: IsReady()"]
+}
+
+test "the function itself writes what its assertion reads" {
+    assert demanded("""
+define void @filled(ptr %p, i32 %n) {
+entry:
+  store i32 %n, ptr %p, align 4
+  %v = load i32, ptr %p, align 4
+  %ok = icmp ult i32 %v, 9
+  br i1 %ok, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+""", "filled") == ["n < 9"]
+}
+
+test "a switch whose other cases fail demands one of its cases" {
+    assert demanded("""
+define void @picks(i32 %n) {
+entry:
+  switch i32 %n, label %fail [
+    i32 1, label %done
+    i32 4, label %done
+  ]
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+""", "picks") == ["n == 4, if n != 1"]
+}
+
+test "a loop is walked once" {
+    assert demanded("""
+define void @each(i32 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %more ]
+  %ok = icmp slt i32 %i, %n
+  br i1 %ok, label %more, label %fail
+more:
+  %next = add i32 %i, 1
+  %again = icmp slt i32 %next, 9
+  br i1 %again, label %loop, label %done
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+""", "each") == ["n > 0"]
+}
+
+test "a call whose arguments break a condition is reported" {
+    let g = Graph.new()
+    g.add(Module.parse("""
+source_filename = "src/backend/a.c"
+@.str = private constant [4 x i8] c"yes\\00", align 1
+$CHECKED
+define void @wrong(ptr %q) {
+  tail call void @checked(ptr nonnull @.str, i32 0)
+  tail call void @checked(ptr nonnull @.str, i32 1)
+  tail call void @checked(ptr null, i32 0)
+  ret void
+}
+declare void @ExceptionalCondition(ptr, ptr, i32)
+"""), false)
+    let d = g.demands()
+    assert [g.functions[x.to].name.clone() for x in d.broken] == ["checked"]
+}
+
+test "a simple answer is looked through, and a write to what it reads changes it" {
+    let text = """
+define i1 @is_set(ptr %p) {
+  %v = load i32, ptr %p, align 4
+  %r = icmp eq i32 %v, 5
+  ret i1 %r
+}
+define void @writes(ptr %p, ptr %other) {
+entry:
+  %at = getelementptr inbounds i8, ptr %p, i64 8
+  store i32 1, ptr %at, align 4
+  %c = tail call i1 @is_set(ptr %p)
+  br i1 %c, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+define void @hides(ptr %p) {
+entry:
+  %c = tail call i1 @is_set(ptr %p)
+  br i1 %c, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+define void @sets(ptr %p, i32 %n) {
+  store i32 %n, ptr %p, align 4
+  tail call void @hides(ptr %p)
+  ret void
+}
+"""
+    // It writes 8 bytes further on, which `is_set` does not read. No header says what `p` points at, so C has no name for it.
+    assert demanded(text, "writes") == ["?"]
+    assert demanded(text, "sets") == ["n == 5"]
+}

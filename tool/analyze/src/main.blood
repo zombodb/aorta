@@ -48,7 +48,7 @@ priv fn run(o: Options) -> bool needs { std.sys.Host, std.os.Libc } fails { std.
         if !r.whole { whole = false }
         std.sys.Stdio.write_out(r.summary)?
         let s = study(mut r)?
-        for name in o.evidence { if r.graph.find(name) is .Some(id) { std.sys.Stdio.write_out(r.graph.evidence(s.contracts, id))? } }
+        for name in o.evidence { if r.graph.find(name) is .Some(id) { std.sys.Stdio.write_out("${r.graph.evidence(s.contracts, id)}${r.graph.demands_in_words(s.demands, id)}")? } }
         for name in o.why { std.sys.Stdio.write_out(if r.graph.find(name) is .Some(id) { r.graph.explain(r.verdicts, id) } else { "$name: no such function\n" })? }
         all.push(s.known.clone())
         links.push(s.links.clone())

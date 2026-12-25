@@ -58,6 +58,8 @@ pub struct Function {
     pub lent: Vec<Spot> = []
     pub wrote: Vec<Wrote> = []
     pub trace: Trace = Trace {}
+    /// The same, with a formula for each value, for `demands.blood`.
+    pub steps: Steps = Steps {}
     /// Its type, as in `Call.shape`.
     pub shape: str = ""
     /// How often it passes on or stores a constant NULL.
@@ -131,6 +133,10 @@ pub struct Graph {
     pub links_found: Links = Links {}
     /// Structs that hold no pointer. For a struct that is missing here, nothing is known.
     pub pointer_free: Set<str> = Set.new()
+    /// The formulas in the steps of all functions.
+    pub terms: Terms = Terms.new()
+    /// What the headers say about C's types, to name what the formulas read.
+    pub types: Types = Types {}
 }
 
 /// The function every indirect call goes to.
@@ -358,6 +364,7 @@ priv fn Graph.add_function(mut g: Graph, m: Module, private: Map<str, u64>, copi
             for call in from.calls { f.sources.push(g.resolve(private, call.callee)) }
         }
     }
+    f.steps = g.steps(m, private, copies, flow.body, REPORTS.split_whitespace())
     g.note_flow(m, private, copies, nulls, flow, id, mut f)
     g.define(id, move f)
 }
