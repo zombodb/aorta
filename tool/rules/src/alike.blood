@@ -83,6 +83,8 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         out.asserts_open = own.asserts_open
         // So do locks: they come and go with the code.
         out.locking = own.locking.clone()
+        // If the major itself never raises, but another does, nothing is known of when.
+        out.raises_if = own.raises_if.clone()
         out.locking_open = own.locking_open
         if own.locks != "" { out.locks = own.locks.clone() }
         for i in 0..out.params.len() {

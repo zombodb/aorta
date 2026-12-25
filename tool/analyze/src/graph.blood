@@ -132,6 +132,10 @@ pub struct Graph {
     /// The structs that some access named.
     pub tagged: Set<str> = Set.new()
     pub links_found: Links = Links {}
+    /// The functions with a step that stores a pointer into each place.
+    pub putters: Map<str, Vec<u64>> = Map.new()
+    /// The variables that nobody can change, by their names in `terms`.
+    pub fixed: Set<str> = Set.new()
     /// Structs that hold no pointer. For a struct that is missing here, nothing is known.
     pub pointer_free: Set<str> = Set.new()
     /// The formulas in the steps of all functions.
@@ -143,6 +147,8 @@ pub struct Graph {
     /// How far every function goes behind its pointers, and what it does to locks, which `find_demands` works out too.
     pub sizes: Sizes = Sizes {}
     pub holding: Holding = Holding {}
+    /// When each function can raise an error.
+    pub escapes: Escapes = Escapes {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }
@@ -176,6 +182,7 @@ pub fn Graph.find(g: Graph, name: str) -> Option<u64> {
 /// A file `outside` the server gives evidence about the server's functions, but defines none of them.
 pub fn Graph.add(mut g: Graph, m: Module, outside: bool) {
     m.pointer_free(mut g.pointer_free)
+    for name in m.constants.items_view() { let plain = plain_name(name, 0, name.len()); let _ = g.fixed.insert(if m.own.contains(name) { "$plain ${m.source}" } else { plain }) }
     m.defined.for_each { name, c_type => let plain = plain_name(name, 0, name.len()); g.arrays.insert(if m.own.contains(name) { "$plain ${m.source}" } else { plain }, size_of(m, c_type).size) }
     let lines = m.text.lines()
     let private: Map<str, u64> = Map.new()
@@ -417,8 +424,8 @@ priv fn Graph.note_flow(mut g: Graph, m: Module, private: Map<str, u64>, copies:
             let sides = rules.split_args(step.text)
             let into = flow.place_at(m, mut g, step.text, arg_value(sides[1]))
             for what in flow.places_of(m, private, mut g, id, arg_value(sides[0])) {
-                if what == NOWHERE { for place in into { let _ = g.unsure.insert(place.clone()) }; continue }
-                for place in into { if place != NOWHERE { g.put_into(place, what); if what.starts_with("f ") { add_place(mut f.fills, place) } } }
+                if what == NOWHERE { for place in into { g.note_putter(place, id); let _ = g.unsure.insert(place.clone()) }; continue }
+                for place in into { if place != NOWHERE { g.note_putter(place, id); g.put_into(place, what); if what.starts_with("f ") { add_place(mut f.fills, place) } } }
             }
             if arg_value(sides[0]) == "null" { for place in into { if place != NOWHERE { g.put_into(place, NOTHING) } } }
         } else if step.text.contains(" = load ptr, ") && defined_value(step.text) is .Some(name) && (flow.zero.contains(name) || flow.compared(name)) {
@@ -498,6 +505,12 @@ priv fn Graph.define(mut g: Graph, id: u64, move f: Function) {
             if !g.functions[id].calls.any({ known => known.to == call.to }) { g.functions[id].calls.push(call) }
         }
     } else { g.functions[id] = move f }
+}
+
+fn Graph.note_putter(mut g: Graph, place: str, id: u64) {
+    let known = g.putters.remove(place) ?? []
+    if !known.contains(id) { known.push(id) }
+    g.putters.insert(place.clone(), move known)
 }
 
 /// Records what a call says beyond "it calls this".

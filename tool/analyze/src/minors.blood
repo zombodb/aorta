@@ -99,6 +99,7 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     if k.since == "" { k.since = a.since.clone() }
     if k.until == "" { k.until = a.until.clone() }
     // What the caller must allow for: it raises, it answers NULL. What the caller must have: a transaction, a snapshot.
+    k.raises_if = both_raise(a, b)
     k.throws = either(a.throws, b.throws, ["error", "unknown", "indirect", "no"])
     if a.throws == "no" && b.throws != "no" { differ.push("only the newer can raise") }
     if a.throws != "no" && b.throws == "no" { differ.push("only the older can raise") }
@@ -156,6 +157,18 @@ priv fn same_list(a: Vec<str>, b: Vec<str>) -> bool { a.all({ x => b.contains(x)
 
 priv fn only(version: str, c: rules.Claim) -> rules.Contracts { rules.Contracts { version: version.clone(), claims: [c.clone()], callbacks: [], modes: Map.new() } }
 
+/// When a function raises that may be that of either server.
+priv fn both_raise(a: rules.Claim, b: rules.Claim) -> Vec<Vec<str>> {
+    if a.throws == "no" { return b.raises_if.clone() }
+    if b.throws == "no" { return a.raises_if.clone() }
+    // One that can raise for no reason that a caller sees does so in either server.
+    if a.raises_if.is_empty() || b.raises_if.is_empty() { return [] }
+    let out = b.raises_if.clone()
+    for x in a.raises_if { if !out.contains(x) { out.push(x.clone()) } }
+    out.sort_by { x, y => std.text.join(x, " ").cmp(std.text.join(y, " ")) }
+    out
+}
+
 /// What two servers do to the locks. What either asks of the caller counts. What it holds afterwards is only sure if both say so.
 priv fn both_lock(a: Vec<rules.LockClaim>, b: Vec<rules.LockClaim>) -> Vec<rules.LockClaim> {
     let out: Vec<rules.LockClaim> = []
@@ -171,6 +184,17 @@ priv fn both_lock(a: Vec<rules.LockClaim>, b: Vec<rules.LockClaim>) -> Vec<rules
     }
     out.sort_by { x, y => "${x.lock} ${x.does} ${x.answer} ${x.mode} ${std.text.join(x.only_if, " ")}".cmp("${y.lock} ${y.does} ${y.answer} ${y.mode} ${std.text.join(y.only_if, " ")}") }
     out
+}
+
+test "an error of either server is an error of both" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int)", result: "void", state: "anytime", state_grade: "proved", throws: "error", raises_if: [["x == 1"]] }
+    let two = rules.Claim { raises_if: [["x == 2"]], ..one.clone() }
+    let never = rules.Claim { throws: "no", raises_if: [], ..one.clone() }
+    let always = rules.Claim { raises_if: [], ..one.clone() }
+    assert both_raise(one, two) == [["x == 1"], ["x == 2"]]
+    assert both_raise(one, one) == [["x == 1"]]
+    assert both_raise(one, never) == [["x == 1"]] && both_raise(never, one) == [["x == 1"]]
+    assert both_raise(one, always).is_empty() && both_raise(always, one).is_empty()
 }
 
 test "what holds for a major is safe on both of its minors" {

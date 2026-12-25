@@ -265,6 +265,8 @@ pub fn Terms.truth(mut t: Terms, x: u64) -> u64 { if x == UNNAMED || t.is_condit
 
 /// `width` is that of the numbers compared, 64 for addresses and 0 if it is not known, which matters to nothing but a sign.
 pub fn Terms.test(mut t: Terms, is: Is, a: u64, b: u64, width: u64) -> u64 {
+    // Two functions have two addresses.
+    if (is is .Eq | .Ne) && a != b && t.nodes[a] is .Code(_) && t.nodes[b] is .Code(_) { return if is == .Eq { FALSE } else { TRUE } }
     if a == UNNAMED || b == UNNAMED { return UNNAMED }
     if a == b { return if is == .Eq || is == .Sle || is == .Sge || is == .Ule || is == .Uge { TRUE } else { FALSE } }
     if t.nodes[a] is .Number(x) { if t.nodes[b] is .Number(y) { return if is.holds(x, y) { TRUE } else { FALSE } }; return t.test(is.turned(), b, a, width) }

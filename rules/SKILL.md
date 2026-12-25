@@ -59,7 +59,8 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `strict` | nothing is known, so this is the choice that can only refuse good code |
 
 - `open` lists questions. One about NULL, or about what the result is part of, keeps the function out of `pgapi`. `notes` lists questions that do not; they stand above the function as `OPEN`.
-- `throws` is `no` only if no path leads to a jump, a function pointer or an unknown function. A mere `WARNING` counts as an error. No answer can change it, and none has to.
+- `throws` is `no` only if no path that a call can take leads to a jump, an unknown function or a function pointer that can hold one of those. A mere `WARNING` counts as an error. No answer can change it, and none has to.
+- `raises_if` says when it can raise: all conditions of one of its lists hold. If it is missing, no argument shows when.
 - `since` and `until` name the minor that added or dropped what the caller links to.
 - **A line with nothing open is still not the whole contract.** What few callers show is missed, and nothing says so.
 - `asserts` is what must be true at the call so that no assertion of Postgres fails, there or below: `that`, `only_if` all of a list hold, and `by`, the function that asserts it. It follows from the code of that major. `asserts_open` says that there can be more, which nobody could follow. `pgapi` prints what the arguments decide, as "This must hold"; nothing checks it. With `index`, an index leaves its array otherwise, in every build.

@@ -69,6 +69,8 @@ pub struct Claim {
     pub state_grade: str
     @std.Json(omit_empty: true) pub snapshot: str = ""
     pub throws: str
+    /// It can only raise if all conditions of one of these lists hold, in C. Empty: nobody can say.
+    @std.Json(omit_empty: true) pub raises_if: Vec<Vec<str>> = []
     @std.Json(omit_empty: true) pub params: Vec<ParamClaim> = []
     /// For a function such as `LockBuffer`, which turns something on or off by a constant: the argument, the
     /// constant's argument, and the constants from off to most on.

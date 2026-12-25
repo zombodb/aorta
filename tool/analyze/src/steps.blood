@@ -10,7 +10,7 @@ pub enum Move {
     /// many are touched, 0 if that is not known.
     Load { to: u64, at: u64, width: u64, member: u64, from: u64, bytes: u64, of: Vec<u64> }
     /// `puts`: the same for what is stored.
-    Store { at: u64, is: u64, width: u64, bytes: u64, of: Vec<u64>, puts: Vec<u64> }
+    Store { at: u64, is: u64, width: u64, member: u64, bytes: u64, of: Vec<u64>, puts: Vec<u64> }
     /// Something else is written to the object at `at`: as many bytes as the formula `size` says, copied from `from` if that
     /// has a name.
     Fill { at: u64, from: u64, size: u64, of: Vec<u64>, from_of: Vec<u64> }
@@ -36,7 +36,11 @@ pub enum Exit {
 /// What a value is, for each block that control can come from.
 pub struct Join { pub to: u64, pub from: Vec<(u64, u64)> }
 
-pub struct Stretch { pub joins: Vec<Join> = [], pub moves: Vec<Move> = [], pub exit: Exit = .Stop }
+/// An `ereport` before the move `at`: its level, and `UNNAMED` if that has no name.
+@derive(Copy) pub struct Report { pub at: u64, pub level: u64, pub line: u64 }
+
+/// `pointers`: for each move that calls through a pointer, that pointer.
+pub struct Stretch { pub joins: Vec<Join> = [], pub moves: Vec<Move> = [], pub reports: Vec<Report> = [], pub pointers: Vec<(u64, u64)> = [], pub exit: Exit = .Stop }
 
 /// `returned` is where the result may come from. `hidden` are pointers that go where no step shows it.
 pub struct Steps { pub blocks: Vec<Stretch> = [], pub returned: Vec<u64> = [], pub hidden: Vec<u64> = [] }
@@ -445,7 +449,9 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 let width = width_in(args[0])
                 let is = if width == 0 { UNNAMED } else { g.operand(m, private, body, mut v, args[0]) }
                 for l in g.limits(m, private, body, mut v, to, m.line_of(text)) { block.moves.push(l.clone()) }
-                block.moves.push(.Store { at: g.operand(m, private, body, mut v, to), is, width, bytes: bytes_in(m, args[0]), of: named_in(from_where, to), puts: named_in(from_where, args[0]) })
+                let member = if m.accessed_member(text) is .Some((of, offset)) && of != "" { "m $of $offset" } else { "" }
+                let member = g.terms.text(member)
+                block.moves.push(.Store { at: g.operand(m, private, body, mut v, to), is, width, member, bytes: bytes_in(m, args[0]), of: named_in(from_where, to), puts: named_in(from_where, args[0]) })
             } else if exchanges(op) {
                 let args = rules.split_args(op)
                 let at = g.operand(m, private, body, mut v, args[0])
@@ -457,6 +463,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 let line = m.line_of(text)
                 let name = if call.callee is .Named(n) { n.clone() } else { "" }
                 if name == "ExceptionalCondition" { failed = .Some((g.terms.text(m.strings.lookup(arg_value(call.args[0])) ?? "?"), line)); continue }
+                if name == "errstart" || name == "errstart_cold" { block.reports.push(Report { at: block.moves.len(), level: g.operand(m, private, body, mut v, call.args[0]), line }) }
                 if name.starts_with("llvm.mem") {
                     let at = g.operand(m, private, body, mut v, call.args[0])
                     let from = if name.starts_with("llvm.memset") { UNNAMED } else { g.operand(m, private, body, mut v, call.args[1]) }
@@ -466,6 +473,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                 if !name.starts_with("llvm.") && (call.callee is .Assembly || reports.contains(name)) { for a in call.args { let _ = take_in(mut out.hidden, named_in(from_where, a)) } }
                 if name.starts_with("llvm.") || call.callee is .Assembly || reports.contains(name) { if to != NO_VALUE { block.moves.push(.Load { to, at: UNNAMED, width: 64, member: 0, from: UNNAMED, bytes: 0, of: [] }) }; continue }
                 let args = [g.operand(m, private, body, mut v, a) for a in call.args]
+                if name == "" { block.pointers.push((block.moves.len(), if call.through == "" { UNNAMED } else { g.operand(m, private, body, mut v, "ptr ${call.through}") })) }
                 block.moves.push(.Call { to, function: if name == "" { INDIRECT } else { g.resolve(private, name) }, args, names: copies.lookup(name) ?? [], line, site: i - 1, of: [named_in(from_where, a) for a in call.args] })
             } else if op.starts_with("br i1 ") {
                 let targets = labels(op)

@@ -311,6 +311,15 @@ priv fn Keeper.any_order(k: Keeper, mut t: Terms, id: u64, s: Steps, e: Effects)
     out
 }
 
+/// The value that a step makes, and the formula for it.
+priv fn given_by(mut t: Terms, e: Effects, m: Move) -> Option<(u64, u64)> {
+    match m {
+        .Load { to, at, width, member, .. } => .Some((to, t.load(at, width, member))),
+        .Call { to, function, args, .. } => if to == NO_VALUE { .None } else { .Some((to, if e.pure[function] && e.kinds[function] == .Inside { t.answer(function, args) } else { UNNAMED })) },
+        _ => .None,
+    }
+}
+
 /// The values that a function reads from places which none of its steps changes, as formulas: read twice, they are the same.
 priv fn steady(mut t: Terms, e: Effects, s: Steps) -> Map<u64, u64> {
     let out: Map<u64, u64> = Map.new()
@@ -412,11 +421,7 @@ priv fn Keeper.walk(k: Keeper, mut t: Terms, e: Effects, id: u64, s: Steps, orde
                     for a in args { given.push(if a == UNNAMED { UNNAMED } else { t.put(a, known) }) }
                     now = k.over_call(mut t, id, now, to, function, given)
                 }
-                let gives: Option<(u64, u64)> = match m {
-                    .Load { to, at, width, member, .. } => .Some((to, t.load(at, width, member))),
-                    .Call { to, function, args, .. } => if to == NO_VALUE { .None } else { .Some((to, if e.pure[function] && e.kinds[function] == .Inside { t.answer(function, args) } else { UNNAMED })) },
-                    _ => .None,
-                }
+                let gives = given_by(mut t, e, m)
                 if gives is .Some((to, is)) {
                     let rest: Vec<Token> = []
                     for x in now { put_in(mut rest, x.through(mut t, e, .Put(one(to, is)))) }

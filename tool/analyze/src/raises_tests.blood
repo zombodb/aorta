@@ -1,0 +1,346 @@
+namespace analyze
+
+/// A server that raises as Postgres does: `errstart` with a level, and a jump at the end.
+const ERRORS: str = """
+source_filename = "src/backend/a.c"
+@A = global ptr null, align 8
+declare i1 @errstart(i32, ptr)
+declare void @errfinish(ptr, i32, ptr)
+declare void @siglongjmp(ptr, i32)
+define void @missing(i32 %ok) {
+entry:
+  %is = icmp eq i32 %ok, 0
+  br i1 %is, label %bad, label %good
+bad:
+  %s = call zeroext i1 @errstart(i32 21, ptr null)
+  call void @errfinish(ptr null, i32 1, ptr null)
+  unreachable
+good:
+  ret void
+}
+"""
+
+/// When a function raises, a line for each way.
+priv fn raising(text: str, name: str) -> Vec<str> {
+    let g = Graph.new()
+    g.add(Module.parse("$ERRORS\n$text"), false)
+    g.find_demands()
+    [l.trim().clone() for l in g.escapes_in_words(g.find(name) ?? 0).lines()]
+}
+
+test "an error counts only if its condition can hold" {
+    let text = """
+define void @fine() {
+  call void @missing(i32 1)
+  ret void
+}
+define void @never_fine() {
+  call void @missing(i32 0)
+  ret void
+}
+define void @passes(i32 %x) {
+  call void @missing(i32 %x)
+  ret void
+}
+"""
+    assert raising(text, "missing") == ["can raise if ok == 0 [missing:0]"]
+    assert raising(text, "fine") == ["never raises"]
+    assert raising(text, "never_fine") == ["can raise [missing:0]"]
+    assert raising(text, "passes") == ["can raise if x == 0 [missing:0]"]
+}
+
+test "a report above ERROR ends the process, and one below can raise while it is made" {
+    let text = """
+define void @dies() {
+  %s = call zeroext i1 @errstart(i32 22, ptr null)
+  call void @errfinish(ptr null, i32 1, ptr null)
+  unreachable
+}
+define void @warns() {
+  %s = call zeroext i1 @errstart(i32 19, ptr null)
+  call void @errfinish(ptr null, i32 1, ptr null)
+  ret void
+}
+define void @says(i32 %level) {
+  %s = call zeroext i1 @errstart(i32 %level, ptr null)
+  call void @errfinish(ptr null, i32 1, ptr null)
+  ret void
+}
+"""
+    assert raising(text, "dies") == ["never raises"]
+    assert raising(text, "warns") == ["can raise [warns:0]"]
+    assert raising(text, "says") == ["can raise if level <= 21 [says:0]"]
+}
+
+test "an error on every way needs no condition" {
+    let text = """
+define void @both(i32 %x) {
+entry:
+  %is = icmp eq i32 %x, 7
+  br i1 %is, label %a, label %b
+a:
+  call void @missing(i32 0)
+  ret void
+b:
+  call void @missing(i32 0)
+  ret void
+}
+"""
+    assert raising(text, "both") == ["can raise [missing:0]"]
+}
+
+test "what an assertion says is no reason not to raise" {
+    let text = """
+declare void @ExceptionalCondition(ptr, ptr, i32)
+define void @sure(i32 %x) {
+entry:
+  %is = icmp eq i32 %x, 0
+  br i1 %is, label %fail, label %go
+fail:
+  call void @ExceptionalCondition(ptr null, ptr null, i32 1)
+  unreachable
+go:
+  call void @missing(i32 %x)
+  ret void
+}
+"""
+    // A server without assertions gets there with 0.
+    assert raising(text, "sure") == ["can raise if x == 0 [missing:0]"]
+}
+
+test "memory that something else may have changed decides nothing" {
+    let text = """
+declare void @other(ptr)
+define void @kept(ptr %p) {
+  store i32 1, ptr %p, align 4
+  %v = load i32, ptr %p, align 4
+  call void @missing(i32 %v)
+  ret void
+}
+define void @changed(ptr %p, i32 %n) {
+  store i32 1, ptr %p, align 4
+  store i32 %n, ptr %p, align 4
+  %v = load i32, ptr %p, align 4
+  call void @missing(i32 %v)
+  ret void
+}
+"""
+    assert raising(text, "kept") == ["never raises"]
+    assert raising(text, "changed") == ["can raise if n == 0 [missing:0]"]
+}
+
+test "a call through a pointer, a jump and an unknown function always raise" {
+    let text = """
+declare void @from_nowhere()
+define void @pointer(ptr %f) {
+  call void %f()
+  ret void
+}
+define void @jump() {
+  call void @siglongjmp(ptr null, i32 1)
+  unreachable
+}
+define void @unknown() {
+  call void @from_nowhere()
+  ret void
+}
+"""
+    for name in ["pointer", "jump", "unknown"] { assert raising(text, name).len() == 1 && raising(text, name)[0].starts_with("can raise ") }
+}
+
+test "functions that call each other settle, and an error in one counts for all" {
+    let text = """
+define void @even(i32 %n, i32 %ok) {
+entry:
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %done, label %go
+go:
+  %m = add nsw i32 %n, -1
+  call void @odd(i32 %m, i32 %ok)
+  br label %done
+done:
+  ret void
+}
+define void @odd(i32 %n, i32 %ok) {
+entry:
+  call void @missing(i32 %ok)
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %done, label %go
+go:
+  %m = add nsw i32 %n, -1
+  call void @even(i32 %m, i32 %ok)
+  br label %done
+done:
+  ret void
+}
+define void @calm(i32 %n) {
+  call void @even(i32 %n, i32 1)
+  ret void
+}
+"""
+    assert raising(text, "odd") == ["can raise if ok == 0 [missing:0]"]
+    assert raising(text, "even").len() == 1 && raising(text, "even")[0].contains("ok == 0")
+    assert raising(text, "calm") == ["never raises"]
+}
+
+/// Tables of functions, as Postgres makes them: `make` picks the function by its flags, and `use` calls it.
+const TABLES: str = """
+%struct.Table = type { ptr, ptr }
+%struct.Info = type { i64, ptr }
+@Quiet = internal global ptr null, align 8
+@Loud = internal global ptr null, align 8
+declare ptr @malloc(i64)
+define void @calm(ptr %x) {
+  ret void
+}
+define void @angry(ptr %x) {
+  call void @missing(i32 0)
+  ret void
+}
+define ptr @make(ptr %info, i32 %flags) {
+entry:
+  %t = call ptr @malloc(i64 16)
+  %own = and i32 %flags, 1
+  %is = icmp eq i32 %own, 0
+  %at = getelementptr inbounds i8, ptr %t, i64 8
+  br i1 %is, label %plain, label %given
+plain:
+  store ptr @calm, ptr %at, align 8, !tbaa !1
+  br label %done
+given:
+  %from = getelementptr inbounds i8, ptr %info, i64 8
+  %f = load ptr, ptr %from, align 8, !tbaa !5
+  store ptr %f, ptr %at, align 8, !tbaa !1
+  br label %done
+done:
+  ret ptr %t
+}
+define void @use(ptr %t) {
+  %at = getelementptr inbounds i8, ptr %t, i64 8
+  %f = load ptr, ptr %at, align 8, !tbaa !1
+  call void %f(ptr null)
+  ret void
+}
+define void @start() {
+  %info = alloca %struct.Info, align 8
+  %at = getelementptr inbounds i8, ptr %info, i64 8
+  store ptr @angry, ptr %at, align 8, !tbaa !5
+  %a = call ptr @make(ptr %info, i32 0)
+  store ptr %a, ptr @Quiet, align 8
+  %b = call ptr @make(ptr %info, i32 1)
+  store ptr %b, ptr @Loud, align 8
+  ret void
+}
+define void @quiet() {
+  %t = load ptr, ptr @Quiet, align 8
+  call void @use(ptr %t)
+  ret void
+}
+define void @loud() {
+  %t = load ptr, ptr @Loud, align 8
+  call void @use(ptr %t)
+  ret void
+}
+!1 = !{!2, !3, i64 8}
+!2 = !{!"Table", !3, i64 0, !3, i64 8}
+!3 = !{!"any pointer", !4, i64 0}
+!4 = !{!"omnipotent char", !9, i64 0}
+!5 = !{!6, !3, i64 8}
+!6 = !{!"Info", !7, i64 0, !3, i64 8}
+!7 = !{!"long", !4, i64 0}
+!9 = !{!"Simple C/C++ TBAA"}
+"""
+
+/// The same, once the places that hold functions are linked.
+priv fn raising_linked(text: str, name: str) -> Vec<str> {
+    let g = Graph.new()
+    g.add(Module.parse("$ERRORS\n$TABLES\n$text"), false)
+    g.link(Map.new())
+    g.find_demands()
+    [l.trim().clone() for l in g.escapes_in_words(g.find(name) ?? 0).lines()]
+}
+
+test "a table that one call made calls only the functions that this call put there" {
+    assert raising_linked("", "quiet") == ["never raises"]
+    assert raising_linked("", "loud") == ["can raise [angry:0]"]
+    assert raising_linked("", "use").len() == 1 && raising_linked("", "use")[0].starts_with("can raise")
+}
+
+test "a table that somebody else can change says nothing" {
+    let again = """
+define void @replace(ptr %t) {
+  store ptr %t, ptr @Quiet, align 8
+  ret void
+}
+"""
+    assert raising_linked(again, "quiet") != ["never raises"]
+    let patched = """
+define void @patch(ptr %t, ptr %f) {
+  %at = getelementptr inbounds i8, ptr %t, i64 8
+  store ptr %f, ptr %at, align 8, !tbaa !1
+  ret void
+}
+define void @start_and_patch(ptr %f) {
+  %t = load ptr, ptr @Quiet, align 8
+  call void @patch(ptr %t, ptr %f)
+  ret void
+}
+"""
+    assert raising_linked(patched, "quiet") != ["never raises"]
+}
+
+test "a function that is passed on is known where it is passed" {
+    let text = """
+declare void @qsort(ptr, i64, i64, ptr)
+define void @each(ptr %x, ptr %f) {
+  call void %f(ptr %x)
+  ret void
+}
+define void @each_calm(ptr %x) {
+  call void @each(ptr %x, ptr @calm)
+  ret void
+}
+define void @each_angry(ptr %x) {
+  call void @each(ptr %x, ptr @angry)
+  ret void
+}
+define void @sorts(ptr %x) {
+  call void @qsort(ptr %x, i64 1, i64 1, ptr @calm)
+  ret void
+}
+define void @sorts_angry(ptr %x) {
+  call void @qsort(ptr %x, i64 1, i64 1, ptr @angry)
+  ret void
+}
+"""
+    assert raising_linked(text, "each") == ["can raise through f [(function pointer):0]"]
+    assert raising_linked(text, "each_calm") == ["never raises"]
+    assert raising_linked(text, "each_angry") == ["can raise [angry:0]"]
+    assert raising_linked(text, "sorts") == ["never raises"]
+    assert raising_linked(text, "sorts_angry") == ["can raise [angry:0]"]
+}
+
+test "an error while the process ends is no error for the caller" {
+    let text = """
+@proc_exit_inprogress = global i8 0, align 1
+define void @ends() {
+  store i8 1, ptr @proc_exit_inprogress, align 1
+  call void @missing(i32 0)
+  ret void
+}
+define void @fatal() {
+  %s = call zeroext i1 @errstart(i32 22, ptr null)
+  call void @missing(i32 0)
+  call void @errfinish(ptr null, i32 1, ptr null)
+  unreachable
+}
+define void @before() {
+  call void @missing(i32 0)
+  store i8 1, ptr @proc_exit_inprogress, align 1
+  ret void
+}
+"""
+    assert raising(text, "ends") == ["never raises"]
+    assert raising(text, "fatal") == ["never raises"]
+    assert raising(text, "before") == ["can raise [missing:0]"]
+}

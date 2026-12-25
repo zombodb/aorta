@@ -40,13 +40,26 @@ It exits with 1 if a file of the server could not be compiled or a file was left
 
 `open` lists what a person still has to decide. `notes` lists questions that do not keep the function out of `pgapi`; they stand above it as `OPEN`. **A claim with nothing open is still not the whole contract**: a demand that few callers show is missed, and nothing says so. Section 4.3 of the rules document has the measurements.
 
-`throws` is `"no"` only if no path leads to a jump, to a function pointer, or to a function whose behavior is unknown. Its limits:
+`throws` is `"no"` only if no path leads to a jump, to an unknown function, or to a function pointer that can hold one of those, or if no such path can be taken: each function is walked backwards, and the conditions on the way are kept. `errstart` raises if its level is `ERROR`; what goes wrong in a report above that ends the process, and so does every error once `proc_exit_inprogress` is set.
+
+`raises_if` says when it can raise: all conditions of one of these lists hold, such as `typmod >= 0`. A list can say too little, never too much. If it is missing and `throws` is not `"no"`, it can raise for reasons that no argument shows. Conditions never come from an assertion, because a server without assertions goes on there.
+
+What a call through a pointer reaches is known in three cases:
+
+| The pointer | What it can be |
+|---|---|
+| is an argument | what each caller passes: `qsort` with a comparison that never raises does not raise |
+| is in a table that is `const` | the functions in that table |
+| is a member of an object in a variable, as in the hash tables | what the function that made the object puts there for these arguments, if nobody else stores into that member or that variable |
+
+Its limits:
 
 | Limit | Effect |
 |---|---|
-| A function pointer counts as able to throw, whatever it can point at | `pfree` is `"indirect"` |
-| A `WARNING` goes through `errfinish`, as an `ERROR` does | a function that only warns is `"error"` |
+| Any other function pointer counts as able to raise | `pfree` is `"indirect"` |
+| To write a `WARNING` can fail | a function that only warns is `"error"` |
 | An error caught by `PG_TRY` still counts | the same |
+| Tables in shared memory are not followed through `ShmemInitHash` | `BufTableLookup` is `"error"` |
 | Code behind an option that this build lacks is not seen | analyze a build that has the ones that matter |
 
 For a callback, `"not seen"` for a lock means that only the nearest callers were searched.
