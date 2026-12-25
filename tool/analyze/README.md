@@ -62,6 +62,18 @@ For a callback, `"not seen"` for a lock means that only the nearest callers were
 | Two addresses that start from different parameters count as different, unless they reach the same member | An alias between them is not seen |
 | A write counts only if it surely happens or the function does it itself | A condition can be demanded although some callee may have made it true |
 
+### How far a call goes behind a pointer
+
+`reads` and `writes` of a parameter say how many bytes from the pointer on are touched: `natts * 8`, or up to a zero. A size that the type of the pointer says already is left out. `measured` is true if that is all, in the function and everything below it. Without `measured`, it may go further, however much is listed. A size is never too small, but it can be too large: a condition that has no name in C is left out, and `maybe` says so.
+
+| Limit | Effect |
+|---|---|
+| Only memory reached from the pointer itself counts, not what a pointer found there points at | `char **` is measured by its elements, not by the strings |
+| The pointer is kept, or handed to a function pointer, to assembler or to a function without source | Not `measured` |
+| The size is read from memory that may have changed since the call | Not `measured` |
+| `bsearch` calls its comparison with one element at a time | What the comparison reads beyond that is not seen |
+| A `Datum` can be a pointer | It has no size here |
+
 ## How it works
 
 | File | Does |
@@ -76,6 +88,7 @@ For a callback, `"not seen"` for a lock means that only the nearest callers were
 | `habits.blood` | Finds functions that switch a lock on and off, what must be locked or filled, and what runs without a transaction. |
 | `terms.blood`, `steps.blood` | Say what each value is, as a formula over parameters and memory, in as many bits as C has there. |
 | `demands.blood` | Walks each function backwards from its assertions to what must be true at the call, and through all callers. |
+| `sizes.blood` | Walks each function backwards from what it touches in memory to how far that is behind a parameter. |
 | `types.blood`, `said.blood` | Say such a condition in C, with the names of the headers. |
 | `pairs.blood` | Finds functions that begin something and those that end it, from what each does to global memory and from what callers do between. |
 | `check.blood` | Holds claims against every call in core, and withdraws guesses that it contradicts. |

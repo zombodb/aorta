@@ -242,3 +242,61 @@ test "a function that is not looked into is open" {
     g.find_demands()
     assert g.sizes.open[id] == [0]
 }
+
+test "a contract has the sizes that the type does not say, and is measured only if nothing is missing" {
+    let text = """
+$SUM
+define void @fixed(ptr %p, i32 %n) {
+  %a = load i32, ptr %p, align 4
+  %at = getelementptr inbounds i8, ptr %p, i64 12
+  store i32 %n, ptr %at, align 4
+  ret void
+}
+define void @keeps(ptr %p) {
+  store ptr %p, ptr @State, align 8
+  ret void
+}
+"""
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/a.c\"\n@State = global ptr null, align 8\n$text"), false)
+    g.find_demands()
+    let a = rules.ParamClaim { name: "a", c_type: "int *" }
+    g.claim_sizes(g.find("sum") ?? 0, mut a)
+    assert a.measured == .Some(true) && a.writes.is_empty() && a.reads.len() == 1
+    assert a.reads[0].bytes == "n * 4" && a.reads[0].zero == "" && a.reads[0].by == "sum"
+    // The four bytes that it reads are the `int` itself. It writes behind that.
+    let p = rules.ParamClaim { name: "p", c_type: "int *" }
+    g.claim_sizes(g.find("fixed") ?? 0, mut p)
+    assert p.measured == .Some(true) && p.reads.is_empty() && [x.bytes.clone() for x in p.writes] == ["16"]
+    let nothing = rules.ParamClaim { name: "p", c_type: "void *" }
+    g.claim_sizes(g.find("fixed") ?? 0, mut nothing)
+    assert [x.bytes.clone() for x in nothing.reads] == ["4"]
+    let kept = rules.ParamClaim { name: "p", c_type: "void *" }
+    g.claim_sizes(g.find("keeps") ?? 0, mut kept)
+    assert kept.measured is .None
+}
+
+test "a struct that comes by value has no size" {
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/a.c\"\n$SUM"), false)
+    g.find_demands()
+    let a = rules.ParamClaim { name: "a", c_type: "Wide" }
+    g.claim_sizes(g.find("sum") ?? 0, mut a)
+    assert a.reads.is_empty() && a.measured is .None
+}
+
+test "a size that a larger one covers is left out" {
+    let t = Terms.new()
+    let n = t.param(1)
+    let guard = t.test(.Sgt, n, ZERO, 32)
+    let less = t.offset(n, -4)
+    let some = t.list([guard])
+    let none = t.list([])
+    let whole = Extent { param: 0, write: false, size: n, zero: false, stops: false, guards: none, weak: false, shaky: false, by: 0 }
+    let part = Extent { size: less, guards: some, ..whole }
+    assert shortest(mut t, [part, whole]) == [whole]
+    assert shortest(mut t, [Extent { guards: some, ..whole }, whole]) == [whole]
+    // The larger one is touched only sometimes, or is not to be relied on.
+    assert shortest(mut t, [Extent { guards: none, ..part }, Extent { guards: some, ..whole }]).len() == 2
+    assert shortest(mut t, [part, Extent { shaky: true, ..whole }]).len() == 2
+}

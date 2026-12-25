@@ -7,8 +7,8 @@
 namespace analyze
 
 /// `size` is how many bytes from the parameter on are touched if all of `guards` hold, a list in `Terms.lists`. With `zero`
-/// it is where a string begins, which is touched up to its end. `stops`: a zero before that ends it too, as in `strncpy`. `weak`: something without a name decides too. `shaky`: the
-/// size is read from memory that may have changed since the call. `by` is the function that has the access.
+/// it is where a string begins, which is touched up to its end. `stops`: a zero before that ends it too, as in `strncpy`.
+/// `weak`: something without a name decides too. `shaky`: the size is read from memory that may have changed since the call. `by` is the function that has the access.
 @derive(std.Eq, Copy) pub struct Extent { pub param: u64, pub write: bool, pub size: u64, pub zero: bool, pub stops: bool, pub guards: u64, pub weak: bool, pub shaky: bool, pub by: u64 }
 
 pub struct Sizes {
@@ -25,8 +25,8 @@ const MOST_CONDITIONS: u64 = 4
 const MOST_ROUNDS: u64 = 8
 
 /// What functions of the C library touch, which has no source here: the argument, whether it is read or written, and how
-/// much: `z` up to a zero, a number for the argument that has the count, the product of two, or `?` if nothing says it. A `z` after the number: it stops at a zero before that. `>` stands before the
-/// argument that the result points into.
+/// much: `z` up to a zero, a number for the argument that has the count, the product of two, or `?` if nothing says it. A `z` after the number: it stops at a zero before that.
+/// `>` stands before the argument that the result points into.
 const LIBRARY: str = """
 strlen 0rz;strcmp 0rz 1rz;strcasecmp 0rz 1rz;strcoll 0rz 1rz;strchr 0rz >0;strrchr 0rz >0;strstr 0rz 1rz >0;strpbrk 0rz 1rz >0;strspn 0rz 1rz;strcspn 0rz 1rz
 strdup 0rz;strlcpy 0w2 1rz;strlcat 0w2 1rz;strncpy 0w2 1r2z >0;strcpy 0w? 1rz >0;strcat 0w? 1rz >0;bsearch 0r? 1r2*3 >1;strnlen 0r1z;strncmp 0r2z 1r2z;strncasecmp 0r2z 1r2z;memcmp 0r2 1r2;bcmp 0r2 1r2;memchr 0r2 >0;atoi 0rz;atol 0rz;atof 0rz
@@ -635,6 +635,9 @@ priv fn shortest(mut t: Terms, all: Vec<Extent>) -> Vec<Extent> {
         for j in 0..all.len() {
             let y = all[j]
             if i == j || covered || x.param != y.param || x.write != y.write || x.zero || y.zero || y.stops { continue }
+            // The same count and a bit less, or the same in fewer cases.
+            let less = t.nodes[x.size] is .Offset { of, by } && of == y.size && by < 0
+            if (less || x.size == y.size && !x.stops && (j < i || t.lists[x.guards].len() > t.lists[y.guards].len())) && (x.shaky || !y.shaky) && within(t.lists[y.guards].clone(), t.lists[x.guards]) { covered = true; continue }
             let .Number(n) = t.nodes[x.size] else { continue }
             let guards = t.lists[y.guards].clone()
             if t.nodes[y.size] is .Number(m) { covered = (m > n || m == n && j < i) && within(guards, t.lists[x.guards]); continue }
@@ -699,4 +702,63 @@ pub fn Graph.sizes_in_words(g: Graph, id: u64) -> str {
     }
     for p in g.sizes.open[id] { if p < f.params.len() && f.pointers[p] { out.push("  may go further behind ${f.params[p]}\n") } }
     out
+}
+
+/// The largest that `x` can be, if it is a number, or a choice of numbers.
+priv fn Terms.at_most(t: Terms, x: u64) -> Option<i64> {
+    match t.nodes[x] {
+        .Number(n) => .Some(n),
+        .Offset { of, by } => .Some(t.at_most(of)? + by),
+        .Choice { yes, no, .. } => { let (a, b) = (t.at_most(yes)?, t.at_most(no)?); .Some(if a > b { a } else { b }) },
+        _ => .None,
+    }
+}
+
+/// Says of a parameter of `id` how far the function goes behind it. Of the fixed sizes only the largest is told, and only if
+/// the type of the pointer does not say as much.
+pub fn Graph.claim_sizes(g: Graph, id: u64, mut p: rules.ParamClaim) {
+    if id >= g.sizes.extents.len() { return }
+    let f = g.functions[id]
+    let .Some(n) = f.params.find_index({ x => x == p.name }) else { return }
+    if n >= f.pointers.len() || !f.pointers[n] { return }
+    // A struct that is passed by value can come as a pointer. The caller does not see that.
+    let plain = g.types.plain(p.c_type)
+    if plain != "" && !plain.ends_with("*") && !plain.contains("[") && !plain.contains("(") { return }
+    let below = g.types.below(p.c_type)
+    let known = g.types.size(below)
+    // Nobody but Postgres can make a struct that no header shows, so its size is no news to a caller.
+    let hidden = known == 0 && below != "" && below != "void"
+    let whole = !g.sizes.open[id].contains(n)
+    for write in [false, true] {
+        let out: Vec<rules.SizeClaim> = []
+        let (most, others): (Option<(u64, rules.SizeClaim)>, bool) = (.None, false)
+        for x in g.sizes.extents[id] {
+            if x.param != n || x.write != write { continue }
+            // What it is read from can be another number by the time it counts.
+            if x.shaky { whole = false }
+            let .Some(size) = g.said(id, x.size) else { whole = false; continue }
+            let guards = [g.said(id, y) ?? "" for y in g.terms.lists[x.guards]]
+            let maybe = x.weak || guards.contains("")
+            let only_if = [y.clone() for y in guards if y != ""]
+            only_if.sort()
+            let one = rules.SizeClaim { bytes: if x.zero && x.size == ZERO { "" } else { size }, zero: if x.zero { "from there" } else if x.stops { "at most" } else { "" }, only_if, maybe: if maybe { .Some(true) } else { .None }, by: g.functions[x.by].name.clone() }
+            if !x.zero && !x.stops && g.terms.at_most(x.size) is .Some(bytes) {
+                if !(g.terms.nodes[x.size] is .Number(_)) { others = true }
+                if bytes <= 0 || hidden || bytes.to_u64() <= known { continue }
+                if most is .Some(m) { others = true; if m.0 >= bytes.to_u64() { continue } }
+                most = .Some((bytes.to_u64(), move one))
+                continue
+            }
+            if !out.any({ y => y.bytes == one.bytes && y.zero == one.zero && y.only_if == one.only_if && y.maybe == one.maybe }) { out.push(move one) }
+        }
+        if most is .Some(m) {
+            let one = m.1.clone()
+            // The smaller ones happen in other cases.
+            if others { one.maybe = .Some(true); one.only_if = [] }
+            out.push(move one)
+        }
+        out.sort_by { a, b => "${a.bytes} ${a.zero} ${std.text.join(a.only_if, " ")}".cmp("${b.bytes} ${b.zero} ${std.text.join(b.only_if, " ")}") }
+        if write { p.writes = move out } else { p.reads = move out }
+    }
+    if whole { p.measured = .Some(true) }
 }

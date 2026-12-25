@@ -137,12 +137,18 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
         if p.written == "" { p.written = x.written.clone() }
         if p.filled == "" { p.filled = x.filled.clone() }
         if x.changes is .Some(true) { p.changes = .Some(true) }
+        with_sizes(mut p.reads, x.reads)
+        with_sizes(mut p.writes, x.writes)
+        if !(x.measured is .Some(true)) { p.measured = .None }
         k.params[i] = move p
     }
     let duties = [("what it locks", a.locks.clone(), b.locks.clone()), ("what it begins", "${a.begins} ${a.begins_if}", "${b.begins} ${b.begins_if}"), ("what it finishes", "${a.finishes} ${a.if_it_fails}", "${b.finishes} ${b.if_it_fails}"), ("what must have begun", a.during.clone(), b.during.clone())]
     for (what, x, y) in duties { if x != y { differ.push("$what: $x, $y"); k.open.push("$what: two servers differ") } }
     with_all(mut k.ended_by, a.ended_by)
     (move k, move differ)
+}
+priv fn with_sizes(mut into: Vec<rules.SizeClaim>, more: Vec<rules.SizeClaim>) {
+    for m in more { if !into.any({ x => x.bytes == m.bytes && x.zero == m.zero && x.only_if == m.only_if && x.maybe == m.maybe }) { into.push(m.clone()) } }
 }
 priv fn same_list(a: Vec<str>, b: Vec<str>) -> bool { a.all({ x => b.contains(x) }) && b.all({ x => a.contains(x) }) }
 
@@ -222,4 +228,16 @@ test "a major has the conditions of both of its minors, each once" {
     three.asserts_open = .Some(true)
     let (k, _) = safer(two, three)
     assert [a.that.clone() for a in k.asserts] == ["a > 0", "a < 9"] && k.asserts_open == .Some(true)
+}
+
+test "a parameter is measured if it is in both minors, and has the sizes of both" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int *, int)", result: "void", state: "anytime", state_grade: "proved", throws: "no", params: [rules.ParamClaim { name: "a", reads: [rules.SizeClaim { bytes: "n * 4", by: "f" }], measured: .Some(true) }] }
+    let two = one.clone()
+    two.params[0].reads = [rules.SizeClaim { bytes: "n * 8", by: "f" }]
+    let (k, _) = safer(one, two)
+    assert k.params[0].measured == .Some(true) && [x.bytes.clone() for x in k.params[0].reads] == ["n * 8", "n * 4"]
+    let (k, _) = safer(one, one)
+    assert k.params[0].reads.len() == 1
+    two.params[0].measured = .None
+    for (x, y) in [(one.clone(), two.clone()), (two.clone(), one.clone())] { let (k, _) = safer(x, y); assert k.params[0].measured is .None }
 }

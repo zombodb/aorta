@@ -53,6 +53,7 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
         for k in 0..claims[i].params.len() { if claims[i].params[k].null != "" && asserts.any({ a => a.only_if.is_empty() && a.that == "${claims[i].params[k].name} != NULL" }) { claims[i].params[k].null = "never"; claims[i].params[k].null_grade = "proved" } }
         claims[i].asserts = asserts
         if more { claims[i].asserts_open = .Some(true) }
+        for k in 0..claims[i].params.len() { r.graph.claim_sizes(id, mut claims[i].params[k]) }
     }
     let changes = r.graph.claim_changes(contracts, mut claims, ids)
     let known = rules.Contracts { version: r.version.clone(), claims, callbacks, modes: habits.mode_names.clone() }

@@ -23,6 +23,25 @@ pub struct ParamClaim {
     @std.Json(omit_empty: true) pub filled: str = ""
     /// The call may free, move or overwrite what an earlier result points at that is part of this argument.
     @std.Json(omit_empty: true) pub changes: Option<bool> = .None
+    /// How far the call goes behind the pointer. A fixed size that is no more than what the type says is left out.
+    @std.Json(omit_empty: true) pub reads: Vec<SizeClaim> = []
+    @std.Json(omit_empty: true) pub writes: Vec<SizeClaim> = []
+    /// True if `reads`, `writes` and the size of its type are all that the call touches there. If it is missing, nobody knows.
+    @std.Json(omit_empty: true) pub measured: Option<bool> = .None
+}
+
+/// How much is touched from the pointer on, if all of `only_if` hold.
+@derive(std.Json)
+pub struct SizeClaim {
+    /// A number, or C with the names of the parameters: `natts * 8`. "" is the same as 0.
+    @std.Json(omit_empty: true) pub bytes: str = ""
+    /// "from there": a string starts after `bytes`, and is touched up to its zero. "at most": a zero before `bytes` ends it.
+    @std.Json(omit_empty: true) pub zero: str = ""
+    @std.Json(omit_empty: true) pub only_if: Vec<str> = []
+    /// True if something decides too that has no name in C.
+    @std.Json(omit_empty: true) pub maybe: Option<bool> = .None
+    /// The function that touches it.
+    pub by: str
 }
 
 /// An open question that starts so keeps nobody from calling the function: its comment asks it.
