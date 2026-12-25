@@ -52,7 +52,8 @@ pub const FROM_CALL: u64 = 4294967296
 pub const NO_VALUE: u64 = 18446744073709551615
 
 /// Reads the values of one function.
-priv struct Values { given: Map<str, u64>, known: Map<str, u64>, numbers: Map<str, u64> }
+/// `wander` and `kept`: the variables whose address goes somewhere, see `Terms.wanders`.
+priv struct Values { given: Map<str, u64>, known: Map<str, u64>, numbers: Map<str, u64>, wander: Set<str>, kept: Set<str> }
 
 /// `i32` is 32 and `ptr` is 64. What is no single number has 0.
 priv fn width_of(c_type: str) -> u64 {
@@ -226,13 +227,13 @@ priv fn Graph.value(mut g: Graph, m: Module, private: Map<str, u64>, body: Body,
     if v.given.lookup(name) is .Some(x) { return x }
     if v.known.lookup(name) is .Some(x) { return x }
     // Whoever asks again on the way, which only an unused block can do, gets the number.
-    let number = v.numbers.lookup(name) ?? v.numbers.len()
+    let number = if v.numbers.lookup(name) is .Some(n) { n } else if body.definitions.lookup(name) is .Some(at) && op_of(body.instructions[at].text).starts_with("phi ptr") { g.terms.joins += 1; JOINED + g.terms.joins } else { v.numbers.len() }
     v.numbers.insert(name.clone(), number)
     let itself = g.terms.value(number)
     v.known.insert(name.clone(), itself)
     let .Some(at) = body.definitions.lookup(name) else { v.known.insert(name.clone(), UNNAMED); return UNNAMED }
     let out = g.computed_from(m, private, body, mut v, op_of(body.instructions[at].text).to_owned()) ?? itself
-    if g.terms.nodes[out] is .Local(_) { out = g.terms.local(number) }
+    if g.terms.nodes[out] is .Local(_) { out = g.terms.local(number + (if v.wander.contains(name) { WANDERS } else { 0 }) + (if v.kept.contains(name) { KEPT } else { 0 })) }
     if g.terms.depth[out] > DEEPEST + 3 { out = UNNAMED }
     v.known.insert(name.clone(), out)
     out
@@ -402,8 +403,41 @@ priv fn Graph.compared_in(mut g: Graph, m: Module, private: Map<str, u64>, body:
 }
 
 /// Reads a function whose instructions are in `body`.
+/// The variable whose address an operand is, or is a place in: the name as LLVM has it.
+priv fn variable_in(body: Body, operand: str) -> Option<str> {
+    let text = operand.trim()
+    for _ in 0..DEEPEST {
+        if std.text.find_sub_in(text, 0, text.len(), "getelementptr") is .Some(at) { let args = rules.split_args(plain_gep(text[at..text.len()])); if args.len() < 2 { return .None }; text = args[1].trim(); continue }
+        let name = arg_value(text)
+        if name.starts_with("@") { return .Some(name) }
+        let at = body.definitions.lookup(name)?
+        let op = op_of(body.instructions[at].text).to_owned()
+        if op.starts_with("alloca ") { return .Some(name) }
+        if !op.starts_with("getelementptr ") { return .None }
+        text = move op
+    }
+    .None
+}
+
+/// The variables whose address is one of several that a pointer can be, and those whose address is kept in memory.
+priv fn wandering(body: Body) -> (Set<str>, Set<str>) {
+    let (out, kept): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for i in body.instructions {
+        let op = op_of(i.text).to_owned()
+        let from: Vec<str> = []
+        if op.starts_with("phi ptr") { for (_, value) in phi_inputs(op) { from.push("ptr $value") } }
+        else if op.starts_with("select ") { let args = rules.split_args(op); for a in args { if a.trim().starts_with("ptr ") { from.push(a.clone()) } } }
+        else if op.starts_with("store ptr ") { from.push(rules.split_args(op)[0][6..rules.split_args(op)[0].len()].clone()) }
+        for a in from { if variable_in(body, a) is .Some(name) {
+            if !name.starts_with("@") { out.insert(name.clone()); if op.starts_with("store ") { kept.insert(name) } }
+        } }
+    }
+    (move out, move kept)
+}
+
 fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str, Vec<str>>, body: Body, reports: Vec<str>) -> Steps {
-    let v = Values { given: Map.new(), known: Map.new(), numbers: Map.new() }
+    let (wander, kept) = wandering(body)
+    let v = Values { given: Map.new(), known: Map.new(), numbers: Map.new(), wander: move wander, kept: move kept }
     body.parts.for_each { name, p => v.given.insert(name.clone(), if name.contains(".") { UNNAMED } else { g.terms.param(p) }) }
     if body.result != "" { v.given.insert(body.result.clone(), g.terms.local(NO_VALUE)) }
     let from_where = body.pointers()
@@ -429,6 +463,7 @@ fn Graph.steps(mut g: Graph, m: Module, private: Map<str, u64>, copies: Map<str,
                     let x = if width_in(kind) == 0 { UNNAMED } else { g.operand(m, private, body, mut v, "$kind $value") }
                     if names.lookup(label) is .Some(b) { from.push((b, x)) }
                 }
+                if width_in(kind) == 64 && kind == "ptr" { g.terms.joined.insert(g.terms.value(to), [x for (_, x) in from]) }
                 block.joins.push(Join { to, from: move from })
             } else if op.starts_with("load ") {
                 let args = rules.split_args(op)

@@ -175,39 +175,48 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
     for id in 0..count {
         let known: Map<u64, u64> = Map.new()
         acts[id] = [(Bits {}, []) for _ in all[id].blocks]
+        let several: Map<u64, Vec<u64>> = Map.new()
         let i = order[id].len()
         while i > 0 {
             i -= 1
             let b = order[id][i]
             for j in all[id].blocks[b].joins {
                 let is = UNNAMED
-                for (_, x) in j.from { if is == UNNAMED { is = t.put(x, known); if t.open[is] { is = UNNAMED } } }
+                let all: Vec<u64> = []
+                for (_, x) in j.from { for y in t.places(x, known, several) { if y != UNNAMED && !t.open[y] && !all.any({ z => t.source(z) == t.source(y) }) { all.push(y) } } }
+                if !all.is_empty() { is = all[0] }
                 known.insert(j.to, is)
+                if all.len() > 1 { several.insert(j.to, move all) }
             }
             let dead = all[id].blocks[b].exit is .Stop || all[id].blocks[b].exit is .Fail { .. }
             for m in all[id].blocks[b].moves {
                 match m {
                     .Within { .. } => {},
                     .Load { to, at, width, member, .. } => {
-                        let at = t.put(at, known)
-                        match t.nodes[t.source(at)] {
-                            .Global(name) => { let _ = reads[id].put(numbers.lookup(name) ?? 0) },
-                            .Param(p) => { let from = (p, t.reached(at)); if !peeks[id].contains(from) { peeks[id].push(from) } },
-                            _ => {},
+                        let found: Vec<u64> = []
+                        for at in t.places(at, known, several) {
+                            match t.nodes[t.source(at)] {
+                                .Global(name) => { let _ = reads[id].put(numbers.lookup(name) ?? 0) },
+                                .Param(p) => { let from = (p, t.reached(at)); if !peeks[id].contains(from) { peeks[id].push(from) } },
+                                _ => {},
+                            }
+                            // Where it starts from is enough, and a list has no end.
+                            let from = if t.depth[at] > DEEPEST { t.source(at) } else { at }
+                            found.push(t.load(from, width, member))
                         }
-                        // Where it starts from is enough, and a list has no end.
-                        if t.depth[at] > DEEPEST { at = t.source(at) }
-                        known.insert(to, t.load(at, width, member))
+                        known.insert(to, found[0])
+                        if found.len() > 1 { several.insert(to, move found) }
                     },
                     .Store { at, .. } | .Fill { at, .. } => {
                         if dead { continue }
-                        let at = t.put(at, known)
-                        let source = t.source(at)
-                        match t.nodes[source] {
-                            .Global(name) => { let n = numbers.lookup(name) ?? 0; let _ = writes[id].put(n); let _ = direct[id].put(n); let _ = acts[id][b].0.put(n) },
-                            .Param(p) => { let to = (p, t.reached(at)); if !through[id].contains(to) { through[id].push(to) } },
-                            .Local(_) => {},
-                            _ => dirty[id] = true,
+                        let all = t.places(at, known, several)
+                        for at in all {
+                            match t.nodes[t.source(at)] {
+                                .Global(name) => { let n = numbers.lookup(name) ?? 0; let _ = writes[id].put(n); let _ = direct[id].put(n); if all.len() == 1 { let _ = acts[id][b].0.put(n) } },
+                                .Param(p) => { let to = (p, t.reached(at)); if !through[id].contains(to) { through[id].push(to) } },
+                                .Local(_) => {},
+                                _ => dirty[id] = true,
+                            }
                         }
                     },
                     .Call { to, function, args, .. } => {
@@ -216,7 +225,12 @@ priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<
                         match kinds[function] {
                             .Aside => {},
                             .Outside => if !only_read.contains(function) { dirty[id] = true },
-                            .Inside => { sites[id].push((function, [t.put(a, known) for a in args])); acts[id][b].1.push(function) },
+                            .Inside => { 
+                                let given = [t.put(a, known) for a in args]
+                                // An argument that is one of several counts as each.
+                                for i in 0..args.len() { let all = t.places(args[i], known, several); if all.len() > 1 { for x in all { let these = given.clone(); these[i] = x; sites[id].push((function, move these)) } } }
+                                sites[id].push((function, move given))
+                                acts[id][b].1.push(function) },
                         }
                     },
                 }
@@ -343,7 +357,7 @@ priv fn before(mut t: Terms, e: Effects, x: u64, change: Change) -> u64 {
             if !t.looks[x] { return x }
             let object = t.object(at)
             t.change(x, { t, y => match t.nodes[y] {
-                .Load { at: from, .. } => if t.object(from) == object { .Lost } else { .Same },
+                .Load { at: from, .. } => if t.may_be(t.object(from), object) { .Lost } else { .Same },
                 .Answer { function, args } => if e.reads_from(t, function, at) || e.peeks_at(t, function, args, object, ANYWHERE) { .Lost } else { .Same },
                 _ => .Same,
             } })
@@ -356,7 +370,7 @@ priv fn before(mut t: Terms, e: Effects, x: u64, change: Change) -> u64 {
 /// Whether a function that nobody knows, and that gets these objects, can change what `x` itself reads or answers.
 priv fn Effects.lost_outside(e: Effects, t: Terms, x: u64, objects: Vec<u64>) -> bool {
     match t.nodes[x] {
-        .Load { at, .. } => objects.contains(t.object(at)),
+        .Load { at, .. } => objects.any({ o => t.may_be(t.object(at), o) }),
         .Answer { function, args } => objects.any({ o => e.peeks_at(t, function, args, o, ANYWHERE) }),
         _ => false,
     }
@@ -368,8 +382,11 @@ priv fn Effects.lost_over(e: Effects, t: Terms, x: u64, to: u64, hits: Vec<(u64,
         .Answer { function, args } => e.reads[function].meets(e.changes[to]) || hits.any({ h => e.peeks_at(t, function, args, h.0, h.1) }),
         .Load { at, .. } => {
             let source = t.source(at)
-            if t.nodes[source] is .Global(name) { return e.changes[to].has(e.numbers.lookup(name) ?? 0) }
             let object = t.object(at)
+            if t.nodes[source] is .Global(name) {
+                return e.changes[to].has(e.numbers.lookup(name) ?? 0) || hits.any({ h => h.0 == object && (h.1 == ANYWHERE || h.1 == t.off(at) || t.nodes[at] is .Index { .. }) || h.0 != object && t.may_be(object, h.0) })
+            }
+            if hits.any({ h => h.0 != object && t.may_be(object, h.0) }) { return true }
             hits.any({ h => h.0 == object && (h.1 == t.off(at) || t.nodes[at] is .Index { .. }) || object != source && h.0 == source && h.1 == ANYWHERE })
         },
         _ => false,
@@ -380,6 +397,54 @@ priv fn Effects.lost_over(e: Effects, t: Terms, x: u64, to: u64, hits: Vec<(u64,
 priv fn Effects.reads_from(e: Effects, t: Terms, function: u64, at: u64) -> bool { t.nodes[t.source(at)] is .Global(name) && e.reads[function].has(e.numbers.lookup(name) ?? 0) }
 
 priv fn Terms.is_variable(t: Terms, x: u64) -> bool { t.nodes[x] is .Local(_) || t.nodes[x] is .Global(_) }
+
+/// All that an address can be. `several`: the values that are one of several.
+priv fn Terms.places(mut t: Terms, x: u64, known: Map<u64, u64>, several: Map<u64, Vec<u64>>) -> Vec<u64> {
+    if x == UNNAMED { return [UNNAMED] }
+    if t.nodes[t.source(x)] is .Value(v) && several.lookup(v) is .Some(all) {
+        let out: Vec<u64> = []
+        for y in all { let z = t.put(x, one(v, y)); out.push(t.put(z, known)) }
+        return out
+    }
+    let is = t.put(x, known)
+    t.taken_apart(is)
+}
+priv fn Terms.taken_apart(mut t: Terms, x: u64) -> Vec<u64> {
+    if !(t.nodes[t.source(x)] is .Choice { .. }) { return [x] }
+    match t.nodes[x] {
+        .Choice { yes, no, .. } => { let out = t.taken_apart(yes); for y in t.taken_apart(no) { if !out.contains(y) { out.push(y) } }; out },
+        .Offset { of, by } => [t.offset(y, by) for y in t.taken_apart(of)],
+        .Index { of, by } => [t.index(y, by) for y in t.taken_apart(of)],
+        .Load { at, width, member } => [t.load(y, width, member) for y in t.taken_apart(at)],
+        _ => [x],
+    }
+}
+
+/// Whether an address that starts from something else can still be in the variable `v`. A pointer from memory is taken not to
+/// lead to a variable of the server, though tables hold the address of some.
+priv fn Terms.leads_to(t: Terms, at: u64, v: u64) -> bool {
+    if !t.is_variable(v) { return false }
+    let seen: Vec<u64> = []
+    let waiting: Vec<u64> = [at]
+    while (try waiting.pop()).ok() is .Some(x) {
+        // Nobody knows where it points.
+        if x == UNNAMED { if t.wanders(v) { return true }; continue }
+        let object = t.object(x)
+        if object == v { return true }
+        if seen.contains(object) { continue }
+        seen.push(object)
+        match t.nodes[object] {
+            .Choice { yes, no, .. } => { waiting.push(yes); waiting.push(no) },
+            .Value(_) => if t.joined.lookup(object) is .Some(all) { for y in all { waiting.push(y) } } else if t.is_kept(v) { return true },
+            .Load { .. } => if t.is_kept(v) { return true },
+            .Param(_) | .Local(_) | .Global(_) | .Code(_) | .Number(_) => {},
+            _ => if t.wanders(v) { return true },
+        }
+    }
+    false
+}
+/// Whether two objects can be one: what is read, and what somebody writes to.
+priv fn Terms.may_be(t: Terms, read: u64, written: u64) -> bool { read == written || t.leads_to(written, read) || t.leads_to(read, written) }
 fn Terms.off(t: Terms, x: u64) -> i64 { if t.nodes[x] is .Offset { by, .. } { by } else { 0 } }
 
 /// Whether what `function` answers for these arguments, a list in `Terms.lists`, depends on what is `off` bytes into `object`.
@@ -397,7 +462,7 @@ priv fn Effects.peeks_at(e: Effects, t: Terms, function: u64, args: u64, object:
 /// objects can be the same only for members in the same place and of the same size.
 priv fn Terms.may_meet(t: Terms, from: u64, size: u64, to: u64, width: u64) -> bool {
     let (a, b) = (t.source(from), t.source(to))
-    if a != b && (t.is_variable(a) || t.is_variable(b)) { return false }
+    if a != b && (t.is_variable(a) || t.is_variable(b)) { return t.leads_to(from, b) || t.leads_to(to, a) }
     let (x, y) = (t.off(from), t.off(to))
     if t.object(from) == t.object(to) && x != y && !(t.nodes[from] is .Index { .. }) && !(t.nodes[to] is .Index { .. }) { return false }
     size == width && x == y || a == b && t.nodes[a] is .Global(_)
@@ -989,6 +1054,8 @@ pub fn Graph.find_demands(mut g: Graph) {
     let (escapes, pointees) = g.find_escapes(mut t, e, all, order, groups, calls)
     let anytime = g.find_anytime(mut t, e, mut pointees, all, order, calls, k.returns)
     g.anytime = move anytime
+    let currents = g.find_currents(mut t, e, all, order, groups, calls)
+    g.currents = move currents
     g.escapes = move escapes
     g.terms = move t
     g.demands = Demands { clauses: k.clauses, returns: k.returns, carried: k.carried, lost, broken: k.broken }

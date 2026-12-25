@@ -54,6 +54,9 @@ pub struct Terms {
     pub about: Vec<bool>
     /// Whether it reads memory, itself or in what it says a function answers.
     pub looks: Vec<bool>
+    /// For each pointer that can be one of several, what those are. No two functions have such a `Value` in common.
+    pub joined: Map<u64, Vec<u64>>
+    pub joins: u64
 }
 
 pub const UNNAMED: u64 = 0
@@ -64,7 +67,7 @@ pub const ZERO: u64 = 3
 pub const DEEPEST: u64 = 9
 
 pub fn Terms.new() -> Terms {
-    let t = Terms { nodes: [], ids: Map.new(), texts: [""], text_ids: Map.new(), lists: [], list_ids: Map.new(), depth: [], open: [], about: [], looks: [] }
+    let t = Terms { nodes: [], ids: Map.new(), texts: [""], text_ids: Map.new(), lists: [], list_ids: Map.new(), depth: [], open: [], about: [], looks: [], joined: Map.new(), joins: 0 }
     for x in [Term.Unknown, .True, .False, .Number(0)] { let _ = t.keep(x) }
     t
 }
@@ -113,6 +116,15 @@ priv fn Terms.keep(mut t: Terms, x: Term) -> u64 {
 pub fn Terms.param(mut t: Terms, p: u64) -> u64 { t.keep(.Param(p)) }
 pub fn Terms.value(mut t: Terms, v: u64) -> u64 { t.keep(.Value(v)) }
 pub fn Terms.local(mut t: Terms, v: u64) -> u64 { t.keep(.Local(v)) }
+/// A variable of a function has this in its number if its address is one of several that a pointer can be, and this if it is
+/// kept in memory.
+pub const WANDERS: u64 = 1 << 32
+pub const KEPT: u64 = 1 << 33
+/// Whether memory can hold the address of `x`.
+pub fn Terms.is_kept(t: Terms, x: u64) -> bool { t.nodes[x] is .Local(v) && v != NO_VALUE && v & KEPT != 0 }
+pub fn Terms.wanders(t: Terms, x: u64) -> bool { t.nodes[x] is .Local(v) && v != NO_VALUE && v >= WANDERS }
+/// The number of a `Value` that is one of several starts here.
+pub const JOINED: u64 = 1 << 34
 pub fn Terms.global(mut t: Terms, name: str) -> u64 { let n = t.text(name); t.keep(.Global(n)) }
 pub fn Terms.code(mut t: Terms, name: str) -> u64 { let n = t.text(name); t.keep(.Code(n)) }
 pub fn Terms.number(mut t: Terms, n: i64, width: u64) -> u64 { t.keep(.Number(fitted(n, width))) }

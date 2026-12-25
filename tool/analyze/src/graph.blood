@@ -151,6 +151,8 @@ pub struct Graph {
     pub escapes: Escapes = Escapes {}
     /// Which functions need no transaction.
     pub anytime: Anytime = Anytime {}
+    /// Which memory context is current after each function.
+    pub currents: Currents = Currents {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }

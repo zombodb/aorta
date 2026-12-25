@@ -30,6 +30,15 @@ struct Pointees {
     members: Vec<u64> = []
     /// The functions whose pointers each function can settle: they were walked before it.
     before: Vec<Vec<u64>> = []
+    /// For `Goal.After` and `Goal.Result`: what is known of the variable after each function that changes it, and of the results.
+    after: Map<u64, Vec<Escape>> = Map.new()
+    gives: Map<u64, Vec<Escape>> = Map.new()
+    /// The functions whose result is never NULL.
+    never_null: Vec<bool> = []
+    /// By a member of a struct, the functions that leave in it what the variable held before them, and by function whether it
+    /// leaves the variable alone: then it also took back whatever it put into such a member.
+    saves: Map<u64, Set<u64>> = Map.new()
+    even: Vec<bool> = []
 }
 
 /// What a walk looks for.
@@ -43,6 +52,12 @@ enum Goal {
     /// Something that happens at these places of the function: the block, the move before which it is, and the line. The calls
     /// at these sites go through a pointer, but to nothing where it happens.
     Meets(Vec<(u64, u64, u64)>, Set<u64>)
+    /// What this variable holds when the function returns. With `false` no condition is looked at: more ways, but found at once.
+    After(u64, bool)
+    /// What the function returns, where that can be what this variable held.
+    Result(u64)
+    /// What this variable, or this formula if it is not `UNNAMED`, holds just before a move: the block and the move.
+    Then(u64, u64, u64, u64)
 }
 
 /// How far `ereport` goes that raises: anything above it ends the process, and to report less can raise too.
@@ -272,6 +287,7 @@ priv fn always_ends(t: Terms, ending: Vec<bool>, s: Steps, order: Vec<u64>) -> b
 priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<Vec<Escape>>, can: Vec<bool>, ending: Vec<bool>, id: u64, s: Steps, order: Vec<u64>, goal: Goal) -> Vec<Escape> {
     let none = t.list([])
     let raising = goal is .Raise
+    let variable = match goal { .After(v, _) => v, .Result(v) => v, .Then(v, _, _, _) => v, _ => UNNAMED }
     let calm: Set<u64> = if goal is .Meets(_, sites) { sites.clone() } else { Set.new() }
     let spreads = raising || goal is .Meets(_, _)
     let same_value = steady(mut t, e, s)
@@ -285,11 +301,13 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
         for b in order {
             let now: Vec<Escape> = []
             if goal is .Returned(member) && s.blocks[b].exit is .Return(x) && x != ZERO { now.push(Escape { guards: none, called: member_of(mut t, x, member), to: id, line: 0 }) }
+            if goal is .After(_, _) && s.blocks[b].exit is .Return(_) { let unnamed = t.text(""); now.push(Escape { guards: none, called: t.load(variable, 64, unnamed), to: id, line: 0 }) }
+            if goal is .Result(_) && s.blocks[b].exit is .Return(x) { now.push(Escape { guards: none, called: x, to: id, line: 0 }) }
             let next = s.blocks[b].exit.next()
             let asserted = next.any({ n => fails[n] })
             for n in next {
                 if starts[n].is_empty() { continue }
-                let on = if asserted { [] } else { s.asked(mut t, b, n) }
+                let on = if asserted || goal is .After(_, false) { [] } else { s.asked(mut t, b, n) }
                 let values: Map<u64, u64> = Map.new()
                 for j in s.blocks[n].joins { let is = UNNAMED; for f in j.from { if f.0 == b { is = f.1 } }; values.insert(j.to, is) }
                 for x in starts[n].clone() {
@@ -317,6 +335,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     now = few_escapes(mut t, kept)
                 }
                 if goal is .Meets(events, _) { for v in events { if v.0 == b && v.1 == i { now.push(Escape { guards: none, to: id, line: v.2 }) } } }
+                if goal is .Then(_, is, block, before_it) && b == block && i == before_it { let unnamed = t.text(""); now.push(Escape { guards: none, called: if is == UNNAMED { t.load(variable, 64, unnamed) } else { is }, to: id, line: 0 }) }
                 if i == 0 { break }
                 i -= 1
                 let m = s.blocks[b].moves[i].clone()
@@ -329,8 +348,40 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                 let change = changed_by(t, e, m)
                 for x in now {
                     let guards = t.lists[x.guards].clone()
+                    if variable != UNNAMED && m is .Call { to, function, .. } && to != NO_VALUE && function < p.never_null.len() && p.never_null[function] {
+                        let result = t.value(to)
+                        let null = t.test(.Eq, result, ZERO, 64)
+                        if guards.contains(null) { continue }
+                        let other = t.not(null)
+                        guards.retain({ y => y != other })
+                    }
                     if given is .Some((to, is)) { guards = [t.put(y, one(to, is)) for y in guards] }
                     if change is .Some(c) { guards = [if y == UNNAMED { UNNAMED } else { before(mut t, e, y, c) } for y in guards] }
+                    if variable != UNNAMED && m is .Call { to, function, args, .. } && x.called != UNNAMED {
+                        let unnamed = t.text("")
+                        let current = t.load(variable, 64, unnamed)
+                        let result = if to == NO_VALUE { UNNAMED } else { t.value(to) }
+                        // An error that is caught comes back here with another context.
+                        if x.called == current && RETURNS_TWICE.split_whitespace().contains(g.functions[function].name) {
+                            let first = t.lists[x.guards].any({ y => t.nodes[y] is .Test { is: .Eq, a, b, .. } && a == result && b == ZERO })
+                            changed.push(if first { x } else { Escape { called: UNNAMED, ..x } })
+                            continue
+                        }
+                        // Somebody put it back into a struct, or took it from there.
+                        if t.nodes[x.called] is .Load { member, .. } && p.saves.get_view(member) is .Some(savers) {
+                            if savers.contains(function) { if possible(mut t, guards) is .Some(z) { changed.push(Escape { guards: z, called: current, ..x }) }; continue }
+                            if p.even[function] { if possible(mut t, guards) is .Some(z) { changed.push(Escape { guards: z, ..x }) }; continue }
+                        }
+                        // The library and what is behind a pointer leave it alone.
+                        let known = if x.called == current { p.after.lookup(function) ?? [Escape { guards: none, called: current, ..x }] } else if x.called == result { p.gives.lookup(function) ?? [] } else { [] }
+                        if !known.is_empty() || x.called == current {
+                            for y in known {
+                                let called = if y.called == UNNAMED { UNNAMED } else { t.given(y.called, args) }
+                                if possible(mut t, guards) is .Some(z) { changed.push(Escape { guards: z, called, ..x }) }
+                            }
+                            continue
+                        }
+                    }
                     // What the call made is in what is known of its result.
                     if x.called != UNNAMED && m is .Call { to, function, args, .. } && to != NO_VALUE && t.nodes[x.called] is .Load { member, .. } && p.of_result.lookup((function, member)) is .Some(made) {
                         let result = t.value(to)

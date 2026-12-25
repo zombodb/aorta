@@ -441,7 +441,7 @@ priv fn add_keep(mut out: Vec<Keep>, param: u64, place: KeptIn) -> bool {
 }
 
 /// Whether each result can be NULL or zero.
-priv fn Graph.null_results(g: Graph) -> Vec<Null> {
+fn Graph.null_results(g: Graph) -> Vec<Null> {
     let out: Vec<Null> = [if f.defined { .Never } else { .Unknown } for f in g.functions]
     let fixed: Set<u64> = Set.new()
     for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() {

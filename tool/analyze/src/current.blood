@@ -1,0 +1,141 @@
+/// Which memory context is the current one after a call: the same as before, one that the caller gave, or nobody knows.
+///
+/// `CurrentMemoryContext` is a variable like any other, so nothing here knows of a function that switches it. Each function is
+/// walked backwards from its ends, as in `raises.blood`, with the question what the variable holds there, in terms of what it
+/// held at the call. A function that is called through a pointer counts as one that leaves it alone; `strays` lists those that do not.
+namespace analyze
+
+const CURRENT: str = "CurrentMemoryContext"
+
+pub struct Currents {
+    /// For each function what the variable can hold when it returns, as formulas over the state at the call. `UNNAMED`: anything.
+    pub after: Vec<Vec<u64>> = []
+    /// The formula for the variable at the call.
+    pub same: u64 = UNNAMED
+    /// Functions that something points at, and that may leave another context.
+    pub strays: Vec<u64> = []
+    /// Where nobody knows it, though it is known of all that the function calls.
+    pub sources: Vec<u64> = []
+    /// For the others the function that it comes from.
+    pub because: Vec<u64> = []
+}
+
+priv fn formulas(found: Vec<Escape>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in found { if !out.contains(x.called) { out.push(x.called) } }
+    if out.contains(UNNAMED) || out.len() > 4 { return [UNNAMED] }
+    out.sort()
+    out
+}
+
+fn Graph.find_currents(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> Currents {
+    let variable = t.global(CURRENT)
+    let unnamed = t.text("")
+    let same = t.load(variable, 64, unnamed)
+    let nothing: Vec<Vec<Escape>> = [[] for _ in all]
+    let out = Currents { after: [[same] for _ in all], same }
+    let nulls = g.null_results()
+    let p = Pointees { before: [[] for _ in all], never_null: [nulls[id] is .Never && g.functions[id].returns_pointer for id in 0..all.len()], even: [true for _ in all] }
+    let callers: Vec<Vec<u64>> = [[] for _ in all]
+    for id in 0..all.len() { for c in calls[id] { callers[c].push(id) } }
+    // Only these can change it, themselves or further down.
+    let touches = [false for _ in all]
+    let twice: Set<u64> = Set.new()
+    for name in RETURNS_TWICE.split_whitespace() { if g.find(name) is .Some(id) { twice.insert(id) } }
+    for group in groups {
+        // An error that is caught comes back with another context, though nothing here switches.
+        let any = group.any({ id => calls[id].any({ c => touches[c] }) || all[id].blocks.any({ b => b.moves.any({ m => match m { .Store { at, .. } => at == variable, .Call { function, .. } => twice.contains(function), _ => false } }) }) })
+        if any { for id in group { touches[id] = true } }
+    }
+    for group in groups {
+        if !touches[group[0]] { continue }
+        // What a function returns can be the context that was current.
+        for id in group {
+            if !g.functions[id].returns_pointer || order[id].is_empty() || !all[id].blocks.any({ b => b.moves.any({ m => if m is .Load { at, .. } { at == variable } else { false } }) }) { continue }
+            let found = [for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .Result(variable))]
+            if !found.is_empty() && !found.any({ x => x.called == UNNAMED }) { p.gives.insert(id, move found) }
+        }
+        // Whoever calls itself leaves it alone if it does so in every turn, provided that the calls in it do.
+        let turns: u64 = 0
+        let waiting = group.clone()
+        while !waiting.is_empty() {
+            turns += 1
+            let changed: Set<u64> = Set.new()
+            for id in waiting {
+                if order[id].is_empty() || out.after[id] == [UNNAMED] { continue }
+                // One that never returns leaves nothing.
+                let now: Vec<u64> = []
+                {
+                    now = formulas([for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .After(variable, false))])
+                    if !now.is_empty() && now != [same] {
+                        // A condition may rule some of it out: it switches back only if it switched.
+                        let closer = formulas([for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .After(variable, true))])
+                        if now.contains(UNNAMED) || !closer.contains(UNNAMED) { now = move closer }
+                    }
+                }
+                // What still changes by now gets a longer formula in every turn.
+                if turns > MOST_TURNS && now != out.after[id] { now = [UNNAMED] }
+                if now.contains(UNNAMED) && !out.after[id].contains(UNNAMED) && !calls[id].any({ c => out.after[c].contains(UNNAMED) }) { out.sources.push(id) }
+                p.even[id] = now == [same]
+                if now != out.after[id] { out.after[id] = now.clone(); p.after.insert(id, [Escape { guards: t.list([]), called: x, to: id, line: 0 } for x in now]); changed.insert(id) }
+            }
+            waiting = [id for id in group if calls[id].any({ c => changed.contains(c) })]
+        }
+        // What was current before may be in a struct now, for somebody who puts it back later.
+        for id in group {
+            if order[id].is_empty() || out.after[id] == [same] { continue }
+            let taken = always_taken(all[id], order[id])
+            let kept: Map<u64, bool> = Map.new()
+            for b in order[id] { for i in 0..all[id].blocks[b].moves.len() {
+                let members: Vec<u64> = []
+                let is = UNNAMED
+                match all[id].blocks[b].moves[i] {
+                    .Store { is: what, member, .. } => { if member == unnamed || what == UNNAMED || t.nodes[what] is .Number(_) { continue }; members.push(member); is = what },
+                    .Call { function, .. } => { p.saves.for_each { member, who => if who.contains(function) { members.push(member) } } },
+                    _ => {},
+                }
+                if members.is_empty() { continue }
+                let found = formulas([for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, all[id], order[id], .Then(variable, is, b, i))])
+                for member in members {
+                    // Another store there would win over it.
+                    let so_far = kept.lookup(member) ?? true
+                    if found == [same] && taken.contains(b) { kept.insert(member, so_far) } else if found != [same] || kept.contains(member) { kept.insert(member, false) }
+                }
+            } }
+            kept.for_each { member, sure => if sure { let who = p.saves.lookup(member) ?? Set.new<u64>(); who.insert(id); p.saves.insert(member, move who) } }
+        }
+    }
+    out.because = [INDIRECT for _ in all]
+    let queue = out.sources.clone()
+    let at: u64 = 0
+    while at < queue.len() { for c in callers[queue[at]] { if out.after[c].contains(UNNAMED) && out.because[c] == INDIRECT && !out.sources.contains(c) { out.because[c] = queue[at]; queue.push(c) } }; at += 1 }
+    let pointed: Set<u64> = Set.new()
+    for list in g.links_found.holds.values_view() { for id in list { pointed.insert(id) } }
+    for id in 0..all.len() { if pointed.contains(id) && g.functions[id].defined && !(out.after[id].is_empty() || out.after[id] == [same]) { out.strays.push(id) } }
+    out
+}
+
+/// What the current memory context is after a call, for `--evidence`.
+pub fn Graph.current_in_words(g: Graph, id: u64) -> str {
+    let c = g.currents
+    if id >= c.after.len() { return "" }
+    let list = c.after[id]
+    if list.is_empty() { return "  never returns\n" }
+    if list == [c.same] { return "  leaves the current memory context alone\n" }
+    let way = ""
+    let x = id
+    while c.because[x] != INDIRECT { x = c.because[x]; way.push(" < ${g.functions[x].name}") }
+    let words = [if x == UNNAMED { "nobody knows which" } else if x == c.same { "the one before" } else { g.said(id, x) ?? "one without a name in C" } for x in list]
+    "  the current memory context afterwards: ${std.text.join(words, ", or ")}$way\n"
+}
+
+/// How many functions leave it alone, for the summary of a run with `--evidence CurrentMemoryContext`.
+pub fn Graph.currents_in_words(g: Graph) -> str {
+    let c = g.currents
+    let (alone, never, named, open): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for id in 0..c.after.len() {
+        if !g.functions[id].defined { continue }
+        if c.after[id].is_empty() { never += 1 } else if c.after[id] == [c.same] { alone += 1 } else if c.after[id].contains(UNNAMED) { open += 1 } else { named += 1 }
+    }
+    "The current memory context: $alone functions leave it alone, $named switch to one that has a name, $open to one that nobody knows, $never do not return\n  do not return: ${std.text.join([g.functions[id].name.clone() for id in 0..c.after.len() if c.after[id].is_empty() && g.functions[id].defined], " ")}\n  called through a pointer, and may switch: ${std.text.join([g.functions[id].name.clone() for id in c.strays], " ")}\n  nobody knows because of: ${std.text.join([g.functions[id].name.clone() for id in c.sources], " ")}\n"
+}
