@@ -128,7 +128,8 @@ pub fn Graph.clause_in_words(g: Graph, id: u64, c: Clause) -> Option<str> {
 }
 
 /// What a function demands, for `--evidence`.
-pub fn Graph.demands_in_words(g: Graph, d: Demands, id: u64) -> str {
+pub fn Graph.demands_in_words(g: Graph, id: u64) -> str {
+    let d = g.demands
     let out = ""
     for c in d.clauses[id] { out.push("  asserts: ${g.clause_in_words(id, c) ?? "(something without a name in C)"} [${g.functions[c.why.by].name}:${c.why.line} ${g.terms.texts[c.why.said]}]\n") }
     for x in g.terms.lists[d.carried[id]] { if !d.clauses[id].any({ c => c.demand == x }) { out.push("  may assert: ${g.said(id, x) ?? "(something without a name in C)"}\n") } }
@@ -137,7 +138,8 @@ pub fn Graph.demands_in_words(g: Graph, d: Demands, id: u64) -> str {
 }
 
 /// What a function asserts, for its contract, and whether there can be more. What only may be asserted is left out.
-pub fn Graph.assert_claims(g: Graph, d: Demands, id: u64) -> (Vec<rules.AssertClaim>, bool) {
+pub fn Graph.assert_claims(g: Graph, id: u64) -> (Vec<rules.AssertClaim>, bool) {
+    let d = g.demands
     let out: Vec<rules.AssertClaim> = []
     let more = d.lost[id]
     for c in d.clauses[id] {

@@ -31,7 +31,8 @@ pub struct Function {
     pub returns_other: bool = false
     /// The calls whose result it may return.
     pub sources: Vec<u64> = []
-    pub asserts: Vec<str> = []
+    /// The functions that its own assertions ask, and whether each must say yes.
+    pub asked_by_asserts: Vec<(u64, bool)> = []
     pub raises: Vec<Raise> = []
     /// It belongs to a caller of the server, not to the server.
     pub outside: bool = false
@@ -135,6 +136,8 @@ pub struct Graph {
     pub pointer_free: Set<str> = Set.new()
     /// The formulas in the steps of all functions.
     pub terms: Terms = Terms.new()
+    /// What every function demands, once `find_demands` has run.
+    pub demands: Demands = Demands {}
     /// What the headers say about C's types, to name what the formulas read.
     pub types: Types = Types {}
 }
@@ -493,9 +496,7 @@ priv fn Graph.define(mut g: Graph, id: u64, move f: Function) {
 
 /// Records what a call says beyond "it calls this".
 priv fn Function.note_call(mut f: Function, m: Module, step: Instruction, call: Call, callee: str) {
-    if callee == "ExceptionalCondition" {
-        if m.strings.lookup(arg_value(call.args[0])) is .Some(condition) && !m.is_inlined(step.text) && !f.asserts.contains(condition) { f.asserts.push(condition.clone()) }
-    } else if callee == "errstart" || callee == "errstart_cold" {
+    if callee == "errstart" || callee == "errstart_cold" {
         let level = match arg_value(call.args[0]) { "21" => "ERROR", "22" => "FATAL", "23" => "PANIC", _ => "" }
         f.raises.push(Raise { level, sqlstate: "", message: "" })
     } else if !f.raises.is_empty() {

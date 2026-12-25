@@ -12,16 +12,15 @@ namespace analyze
 @derive(Copy) pub struct Clause { pub guards: u64, pub demand: u64, pub weak: bool, pub why: Why }
 
 pub struct Demands {
-    pub clauses: Vec<Vec<Clause>>
+    pub clauses: Vec<Vec<Clause>> = []
     /// What each function returns, or `UNNAMED`.
-    pub returns: Vec<u64>
+    pub returns: Vec<u64> = []
     /// Conditions on the state of the server that some path below asserts, as a list in `Terms.lists`.
-    pub carried: Vec<u64>
+    pub carried: Vec<u64> = []
     /// An assertion in it, or below it, speaks of something without a name, or it calls what nobody knows.
-    pub lost: Vec<bool>
+    pub lost: Vec<bool> = []
     /// Calls whose arguments alone break a demand: the caller, the line, and the clause of the called function.
-    pub broken: Vec<BrokenCall>
-    pub effects: Effects
+    pub broken: Vec<BrokenCall> = []
 }
 pub struct BrokenCall { pub by: u64, pub line: u64, pub to: u64, pub clause: Clause }
 
@@ -779,8 +778,48 @@ priv fn carry(mut t: Terms, e: Effects, mut k: Known, all: Vec<Steps>, order: Ve
     }
 }
 
-/// What every function demands. It takes the steps out of the graph, which nothing else needs.
-pub fn Graph.demands(mut g: Graph) -> Demands {
+/// The functions whose answers the function's own assertions ask for, and whether the answer must be yes.
+priv fn asked_by(t: Terms, s: Steps) -> Vec<(u64, bool)> {
+    let calls: Map<u64, u64> = Map.new()
+    for b in s.blocks { for m in b.moves { if m is .Call { to, function, .. } && to != NO_VALUE { calls.insert(to, function) } } }
+    let out: Vec<(u64, bool)> = []
+    for b in s.blocks {
+        let .Fork { on, yes, no } = b.exit else { continue }
+        if !(s.blocks[yes].exit is .Fail { .. }) && !(s.blocks[no].exit is .Fail { .. }) { continue }
+        let wanted = s.blocks[no].exit is .Fail { .. }
+        let parts: Vec<u64> = [on]
+        while (try parts.pop()).ok() is .Some(x) {
+            match t.nodes[x] {
+                .Both(a, b) | .Either(a, b) => { parts.push(a); parts.push(b) },
+                .Test { is, a, b: ZERO, .. } => if (is == .Eq || is == .Ne) && t.nodes[a] is .Value(v) && calls.lookup(v) is .Some(f) { let asks = (f, (is == .Ne) == wanted); if !out.contains(asks) { out.push(asks) } },
+                _ => {},
+            }
+        }
+    }
+    out
+}
+
+/// What each of these functions returns, if that is a condition on the state of the server alone: `ActiveSnapshot != NULL`.
+/// Whoever asserts it by itself demands the same as one who asks the function.
+fn Graph.yes_of(g: Graph, wanted: Vec<u64>) -> Vec<u64> { [g.demands.returns[f] for f in wanted if f < g.demands.returns.len() && (g.terms.nodes[g.demands.returns[f]] is .Test { .. }) && !g.terms.about[g.demands.returns[f]]] }
+
+/// Whether an assertion of the function itself wants a yes from one of these, or what that yes means.
+fn Graph.asserts_that(g: Graph, id: u64, wanted: Vec<u64>, yes: Vec<u64>) -> bool {
+    g.functions[id].asked_by_asserts.any({ a => a.1 && wanted.contains(a.0) }) || id < g.demands.clauses.len() && g.demands.clauses[id].any({ c => c.why.by == id && yes.contains(c.demand) })
+}
+
+/// The functions called `names`.
+fn Graph.named(g: Graph, names: str) -> Vec<u64> { let out: Vec<u64> = []; for n in names.split_whitespace() { if g.find(n) is .Some(id) { out.push(id) } }; out }
+
+/// Whether every call to `id` must find a yes from one of these, whatever the arguments are.
+fn Graph.always_demands(g: Graph, id: u64, wanted: Vec<u64>, yes: Vec<u64>) -> bool {
+    id < g.demands.clauses.len() && g.demands.clauses[id].any({ c => !c.weak && g.terms.lists[c.guards].is_empty() && (yes.contains(c.demand) || (if g.terms.nodes[c.demand] is .Test { is: .Ne, a, b: ZERO, .. } && g.terms.nodes[a] is .Answer { function, .. } { wanted.contains(function) } else { false })) })
+}
+
+/// Works out what every function demands. It takes the steps out of the graph, which nothing else needs.
+pub fn Graph.find_demands(mut g: Graph) {
+    if !g.demands.clauses.is_empty() { return }
+    for id in 0..g.functions.len() { g.functions[id].asked_by_asserts = asked_by(g.terms, g.functions[id].steps) }
     let t = std.mem.replace(mut g.terms, Terms.new())
     let count = g.functions.len()
     let kinds: Vec<Kind> = [if !g.functions[id].defined || !g.functions[id].places_called.is_empty() || id == INDIRECT { .Outside } else if g.functions[id].is_detour() { .Aside } else { .Inside } for id in 0..count]
@@ -828,5 +867,5 @@ pub fn Graph.demands(mut g: Graph) -> Demands {
         for group in groups { for id in group { if !lost[id] && calls[id].any({ to => lost[to] }) { lost[id] = true; changed = true } } }
     }
     g.terms = move t
-    Demands { clauses: k.clauses, returns: k.returns, carried: k.carried, lost, broken: k.broken, effects: e }
+    g.demands = Demands { clauses: k.clauses, returns: k.returns, carried: k.carried, lost, broken: k.broken }
 }

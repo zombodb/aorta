@@ -4,7 +4,8 @@ namespace analyze
 priv fn demanded(text: str, name: str) -> Vec<str> {
     let g = Graph.new()
     g.add(Module.parse("source_filename = \"src/backend/a.c\"\n@.str = private constant [4 x i8] c\"yes\\00\", align 1\n@State = global i32 0, align 4\n@Other = global i32 0, align 4\n$text\ndeclare void @ExceptionalCondition(ptr, ptr, i32)\n"), false)
-    let d = g.demands()
+    g.find_demands()
+    let d = g.demands
     let id = g.find(name) ?? 0
     let out = [g.clause_in_words(id, c) ?? "?" for c in d.clauses[id]]
     out.append_move(["may: ${g.said(id, x) ?? "?"}" for x in g.terms.lists[d.carried[id]] if !d.clauses[id].any({ c => c.demand == x })])
@@ -188,7 +189,8 @@ define void @wrong(ptr %q) {
 }
 declare void @ExceptionalCondition(ptr, ptr, i32)
 """), false)
-    let d = g.demands()
+    g.find_demands()
+    let d = g.demands
     assert [g.functions[x.to].name.clone() for x in d.broken] == ["checked"]
 }
 
@@ -230,4 +232,52 @@ define void @sets(ptr %p, i32 %n) {
     // It writes 8 bytes further on, which `is_set` does not read. No header says what `p` points at, so C has no name for it.
     assert demanded(text, "writes") == ["?"]
     assert demanded(text, "sets") == ["n == 5"]
+}
+
+test "who asserts what a function answers demands the same as one who asks it" {
+    let g = Graph.new()
+    g.add(Module.parse("""
+source_filename = "src/backend/a.c"
+@.str = private constant [4 x i8] c"yes\\00", align 1
+@Current = global ptr null, align 8
+define i1 @is_set() {
+  %v = load ptr, ptr @Current, align 8
+  %r = icmp ne ptr %v, null
+  ret i1 %r
+}
+define ptr @reads_it() {
+entry:
+  %v = load ptr, ptr @Current, align 8
+  %c = icmp eq ptr %v, null
+  br i1 %c, label %fail, label %done
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret ptr %v
+}
+define void @wants_none() {
+entry:
+  %c = tail call i1 @is_set()
+  br i1 %c, label %fail, label %done
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 4)
+  unreachable
+done:
+  ret void
+}
+define ptr @calls_it() {
+  %v = tail call ptr @reads_it()
+  ret ptr %v
+}
+declare void @ExceptionalCondition(ptr, ptr, i32)
+"""), false)
+    g.find_demands()
+    let asked = g.named("is_set")
+    let yes = g.yes_of(asked)
+    assert yes.len() == 1
+    let who = [f.clone() for f in ["reads_it", "wants_none", "calls_it"] if g.find(f) is .Some(id) && g.asserts_that(id, asked, yes)]
+    assert who == ["reads_it"]
+    let always = [f.clone() for f in ["reads_it", "wants_none", "calls_it"] if g.find(f) is .Some(id) && g.always_demands(id, asked, yes)]
+    assert always == ["reads_it", "calls_it"]
 }

@@ -90,6 +90,7 @@ pub struct Contracts {
 /// Works everything out. It first replaces what is only the result of a small helper, such as
 /// `PointerGetDatum(x)`, by what the helper was given.
 pub fn Graph.contracts(mut g: Graph) -> Contracts {
+    g.find_demands()
     let made = g.made()
     for id in 0..g.functions.len() {
         for i in 0..g.functions[id].sites.len() {
@@ -115,7 +116,7 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     g.cancel(mut disposals)
     let (keeps, shared, linked, inside) = g.keeps()
     let (homes, left) = g.homes()
-    let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(["IsTransactionState()"], true), steps: g.steps_to_need("IsTransactionState()", true), snapshot: g.need(["ActiveSnapshotSet()", "HaveRegisteredOrActiveSnapshot()"], false), snapshot_steps: g.steps_to_need("Snapshot", false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
+    let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
     c.uses = g.argument_uses()
     c.counts = g.count(c)
     c
@@ -617,17 +618,24 @@ priv fn Function.goes_from(f: Function, block: u64, step: u64, stops: (u64) -> b
     (calls, returns)
 }
 
-/// Who needs the state that one of `conditions` asserts. With `owner`, using `CurrentResourceOwner` counts too.
-fn Graph.need(g: Graph, conditions: Vec<str>, owner: bool) -> Vec<Need> {
+/// These say yes inside a transaction, and these while there is a snapshot.
+const IN_TRANSACTION: str = "IsTransactionState"
+const WITH_SNAPSHOT: str = "ActiveSnapshotSet HaveRegisteredOrActiveSnapshot"
+
+/// Who needs the state that one of `conditions` asks for, because it asserts a yes. With `owner`, using `CurrentResourceOwner` counts too.
+fn Graph.need(g: Graph, conditions: Vec<u64>, owner: bool) -> Vec<Need> {
     let out: Vec<Need> = [.Nothing for _ in g.functions]
     let own = g.starts()
+    let yes = g.yes_of(conditions)
     for id in 0..out.len() {
         let f = g.functions[id]
-        let asserted = f.asserts.any({ a => conditions.any({ c => a.contains(c) && !a.contains("!$c") }) })
+        let asserted = g.asserts_that(id, conditions, yes)
+        if g.always_demands(id, conditions, yes) { out[id] = .Always; continue }
+        if asserted { out[id] = .Sometimes }
         for i in 0..f.sites.len() {
             if own.own.contains((id, i)) { continue }
             let s = f.sites[i]
-            let asserts = asserted && conditions.any({ c => c.starts_with(g.functions[s.to].name) && c.len() == g.functions[s.to].name.len() + 2 })
+            let asserts = asserted && conditions.contains(s.to)
             let uses_owner = owner && g.functions[s.to].name.starts_with("ResourceOwner") && s.args.any({ a => a.made_of.any({ r => r.root == .Owner }) })
             if asserts || uses_owner { out[id] = if s.always || out[id] == .Always { .Always } else { .Sometimes } }
         }
@@ -649,17 +657,18 @@ fn Graph.need(g: Graph, conditions: Vec<str>, owner: bool) -> Vec<Need> {
     out
 }
 
-/// How many calls away each function is from an assertion with `condition` in it or, with `owner`, from the use of the
+/// How many calls away each function is from an assertion that one of `conditions` says yes or, with `owner`, from the use of the
 /// current resource owner.
-fn Graph.steps_to_need(g: Graph, condition: str, owner: bool) -> Vec<Option<u64>> {
+fn Graph.steps_to_need(g: Graph, conditions: Vec<u64>, owner: bool) -> Vec<Option<u64>> {
     let callers: Vec<Vec<u64>> = [[] for _ in g.functions]
     let out: Vec<Option<u64>> = [.None for _ in g.functions]
     let now: Vec<u64> = []
+    let yes = g.yes_of(conditions)
     for id in 0..out.len() {
         let f = g.functions[id]
         if f.is_detour() { continue }
         for s in f.sites { callers[s.to].push(id) }
-        if f.asserts.any({ a => a.contains(condition) && !a.contains("!$condition") }) || owner && f.sites.any({ s => g.functions[s.to].name.starts_with("ResourceOwner") && s.args.any({ a => a.made_of.any({ r => r.root == Root.Owner }) }) }) { now.push(id) }
+        if g.asserts_that(id, conditions, yes) || owner && f.sites.any({ s => g.functions[s.to].name.starts_with("ResourceOwner") && s.args.any({ a => a.made_of.any({ r => r.root == Root.Owner }) }) }) { now.push(id) }
     }
     let steps: u64 = 0
     while !now.is_empty() {
@@ -796,7 +805,7 @@ fn Graph.chain(g: Graph, id: u64, found: (u64) -> bool) -> str {
 pub fn Graph.evidence(g: Graph, c: Contracts, id: u64) -> str {
     let f = g.functions[id]
     let out = "${f.name}: ${c.counts[id].calls} calls\n"
-    if c.snapshot[id] != .Nothing { out.push("  needs a snapshot: ${g.chain(id, { x => g.functions[x].asserts.any({ a => a.contains("SnapshotSet()") || a.contains("OrActiveSnapshot()") }) })}\n") }
+    if c.snapshot[id] != .Nothing { out.push("  needs a snapshot: ${g.chain(id, { x => g.asserts_that(x, g.named(WITH_SNAPSHOT), g.yes_of(g.named(WITH_SNAPSHOT))) })}\n") }
     if c.transaction[id] != .Nothing { out.push("  needs a transaction: ${g.chain(id, { x => c.steps[x] == .Some(0) })}\n") }
     for d in c.disposals[id] { out.push("  ends ${f.params[d.param]}${if d.whole { "" } else { " (something it holds)" }}: ${match d.how { .Memory => "memory", .Context => "context", .Owner => "owner", .System => "system", .Pointer => "function pointer" }}\n") }
     for p in 0..f.params.len() { if c.uses.lookup((id, p)) is .Some(u) { out.push("  ${f.params[p]}: of ${u.passed} values passed, ${u.used_later} used later\n") } }
