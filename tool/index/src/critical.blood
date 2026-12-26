@@ -1,0 +1,386 @@
+/// What is in the author's `pgapi.critical() { => .. }` blocks: what an assertion of Postgres forbids there, a `catch` that
+/// never runs, and what could take the server down. All of it is read from the contracts. A call whose target
+/// is not certain, as that of a closure, is passed over.
+namespace index
+
+@derive(Copy, Eq, Show) pub enum Weight { Mistake, Warning, Note }
+/// Something about a block, at a place in the author's code. `more`: further lines.
+@derive(Eq, Show) pub struct Remark { pub weight: Weight, pub file: str, pub line: u64, pub col: u64, pub code: str, pub why: str, pub more: Vec<str> = [] }
+priv const FORBIDDEN: str = "PG0109"
+priv const NEVER_RUNS: str = "PG0110"
+
+/// A function with a body: tokens `from..to` of a file.
+@derive(Copy) priv struct Body { file: u64, from: u64, to: u64, line: u64 }
+/// What a call goes to: a C function, or one written in Blood. `sure`: it happens on every way through the body.
+@derive(Eq) priv enum Target { C(str), Blood(str) }
+@derive(Eq) priv struct Call { at: u64, name: str, to: Target, sure: bool }
+/// `why`: empty if nothing forbids it. `function`: whose contract says it.
+@derive(Eq) priv struct Stop { why: str = "", function: str = "", always: bool = false, sure: bool = false }
+
+pub struct Blocks {
+    files: Vec<source.Lexed> = [], authors: u64 = 0
+    bodies: Map<str, Body> = Map.new()
+    /// The author's functions, by their names.
+    own: Set<str> = Set.new()
+    methods: Map<str, Vec<str>> = Map.new()
+    names: Names, of_std: Set<str>
+    /// The files of `pgapi`, of which only what is called is read.
+    texts: Map<str, str>
+    contracts: Contracts, major: u32
+    claims: Map<str, Option<rules.Claim>> = Map.new()
+    calls: Map<str, Vec<Call>> = Map.new()
+    stops: Map<str, Stop> = Map.new()
+    raises: Map<str, bool> = Map.new()
+    /// The author gives a context leave, or uses one that has it. Which, nobody can tell from here.
+    leave: bool = false
+}
+/// Whether a file has a block at all. Nothing else has to be read if none has.
+pub fn has_blocks(text: str) -> bool { text.contains("critical") }
+
+/// `own`: the author's files, as Blood gets them. `bindings`: those of the bindings. `std_names`: what Blood's own library
+/// declares.
+pub fn blocks_in(own: Vec<(str, str)>, bindings: Vec<(str, str)>, std_names: Names, contracts: Contracts, major: u32) -> Vec<Remark> {
+    let runtime: Vec<(str, str)> = []
+    let names = Names {}
+    let texts: Map<str, str> = Map.new()
+    for (file, text) in bindings {
+        if text.contains("\nnamespace aorta\n") || text.starts_with("namespace aorta\n") { runtime.push((file.clone(), text.clone())) }
+        else if text.contains("namespace pgapi\n") { names.read(file, text, false); texts.insert(file.clone(), text.clone()) }
+    }
+    let b = Blocks { names: move names, of_std: Set.new(), texts: move texts, contracts: Contracts { inferred: contracts.inferred.clone(), reviewed: contracts.reviewed.clone() }, major }
+    for n in std_names.all { let _ = b.of_std.insert(n.last()) }
+    for (file, text) in own { b.read(file, text, true) }
+    b.authors = b.files.len()
+    for (file, text) in runtime { b.read(file, text, false) }
+    let out: Vec<Remark> = []
+    for f in 0..b.authors { if b.leaves(f) { b.leave = true } }
+    for f in 0..b.authors { for i in 0..b.files[f].tokens.len() { if b.block_at(f, i) is .Some((from, to)) { b.block(f, i, from, to, mut out) } } }
+    out
+}
+
+/// Every function of a file that has a body. One of a layer goes by the name of its service.
+priv fn Blocks.read(mut b: Blocks, file: str, text: str, own: bool) {
+    let l = source.lex(file, text) catch { _ => return }
+    let n = b.files.len()
+    let space = ""
+    let (service, until) = ("", 0u64)
+    let i: u64 = 0
+    while i < l.tokens.len() {
+        if i >= until { service = "" }
+        if l.is(i, "namespace") { space = l.word(i + 1) }
+        if l.is(i, "layer") && l.tokens[i].kind is .Word {
+            let at = i + 1
+            while at < l.tokens.len() && !l.is(at, ":") && !l.is(at, "for") && !l.is(at, "{") { at += 1 }
+            let body = body_after(l, at)
+            if !l.is(at, "{") && body < l.tokens.len() { service = l.word(at + 1); until = l.tokens[body].mate; i = body + 1; continue }
+        }
+        if !l.is(i, "fn") || !(l.tokens[i + 1].kind is .Word) { i += 1; continue }
+        let (name, after) = dotted(l, i + 1)
+        let open = body_after(l, after)
+        if open >= l.tokens.len() { i = after; continue }
+        let short = if service == "" { name } else { "$service.$name" }
+        let full = if space == "" { short.clone() } else { "$space.$short" }
+        b.bodies.insert(full.clone(), Body { file: n, from: open + 1, to: l.tokens[open].mate, line: l.text.line(l.tokens[i].lo) + 1 })
+        if own { let _ = b.own.insert(full.clone()) }
+        if short.contains(".") && service == "" { b.methods.push_entry<str, str>(last(short), full.clone()) }
+        i = l.tokens[open].mate + 1
+    }
+    b.files.push(move l)
+}
+/// The bracket that opens the body of the declaration in which `i` is, or the end if it has none.
+priv fn body_after(l: source.Lexed, i: u64) -> u64 {
+    let at = i
+    while at + 1 < l.tokens.len() {
+        if l.is(at, "{") { if !(["needs", "fails", "from"].any { w => l.is(at - 1, w) }) { return at } }
+        else if l.is(at, ";") || (at > i && ["fn", "pub", "priv", "struct", "enum", "service", "layer"].any({ w => l.is(at, w) })) || l.tokens[at].kind is .Close { return l.tokens.len() }
+        at = if l.tokens[at].kind is .Open { l.tokens[at].mate + 1 } else { at + 1 }
+    }
+    l.tokens.len()
+}
+/// `a.b.c` from `i` on, and the token after it.
+priv fn dotted(l: source.Lexed, i: u64) -> (str, u64) {
+    let (out, at) = (l.word(i), i + 1)
+    while l.is(at, ".") && l.tokens[at + 1].kind is .Word { out.push("."); out.push(l.word(at + 1)); at += 2 }
+    (out, at)
+}
+priv fn last(name: str) -> str { let at = name.rfind(".") ?? return name.clone()
+    name[at + 1..name.len()].clone() }
+
+/// Whether the file names something that has leave, or gives it.
+priv fn Blocks.leaves(mut b: Blocks, f: u64) -> bool {
+    let all: Set<str> = Set.new()
+    for i in 0..b.files[f].tokens.len() { if b.files[f].tokens[i].kind is .Word { let _ = all.insert(b.files[f].word(i)) } }
+    // The contract of whoever gives leave has the names of what has it.
+    let at: u64 = 0
+    loop {
+        let here = std.text.find_from(b.contracts.inferred, "\"allows\":", at) ?? return false
+        let line = b.contracts.inferred[here..(std.text.find_from(b.contracts.inferred, "\n", here) ?? b.contracts.inferred.len())].clone()
+        let from = here
+        while from > 0 && b.contracts.inferred.byte(from - 1) != '\n' { from -= 1 }
+        let c: rules.Claim = std.json.decode(b.contracts.inferred[from..here + line.len()].clone()) catch { _ => { at = here + 1; continue } }
+        if all.contains(c.function) { return true }
+        if c.critical is .Some(k) { for v in k.allowed { if all.contains(v) { return true } } }
+        at = here + 1
+    }
+}
+
+/// The tokens inside the block that begins at `i`: `pgapi.critical() { => .. }`, or `critical()` after a `use`.
+priv fn Blocks.block_at(b: Blocks, f: u64, i: u64) -> Option<(u64, u64)> {
+    let l = b.files[f]
+    if !l.is(i, "critical") || !l.is(i + 1, "(") || (i > 0 && (l.is(i - 1, "fn") || (l.is(i - 1, ".") && !l.is(i - 2, "pgapi")))) { return .None }
+    let open = if l.tokens[i + 1].mate == i + 2 { i + 3 } else { i + 2 }
+    if !l.is(open, "{") { return .None }
+    .Some((open + 1, l.tokens[open].mate))
+}
+
+/// The contract of a C function. An operation of `pgapi` can have a longer name than it: `LockBufferExclusive`.
+priv fn Blocks.claim(mut b: Blocks, name: str, exact: bool) -> Option<rules.Claim> {
+    if b.claims.lookup(name) is .Some(c) { return c.clone() }
+    let c = claim_for(b.contracts, name, b.major)
+    if c is .None && !exact {
+        let n = name.len()
+        while n > 3 && c is .None { n -= 1; if name.byte(n) == '_' || (name.byte(n) >= 'A' && name.byte(n) <= 'Z') { c = claim_for(b.contracts, name[0..n].clone(), b.major) } }
+    }
+    b.claims.insert(name.clone(), c.clone())
+    c
+}
+
+/// The calls in `from..to` of a file, those of its closures too.
+priv fn Blocks.calls_in(mut b: Blocks, f: u64, from: u64, to: u64, space: str) -> Vec<Call> {
+    let out: Vec<Call> = []
+    b.gather(f, from, to, space, true, mut out)
+    out
+}
+priv const QUESTION: str = "no_way_back"
+priv fn Blocks.gather(mut b: Blocks, f: u64, from: u64, to: u64, space: str, sure: bool, mut out: Vec<Call>) -> bool {
+    let sure = sure
+    let i = from
+    while i < to {
+        let l = b.files[f].tokens[i]
+        if b.files[f].is(i, "return") || b.files[f].is(i, "break") || b.files[f].is(i, "fail") { sure = false }
+        // aorta asks itself whether it is in a critical section, and then takes the other way.
+        if b.files[f].is(i, "if") && b.files[f].is(i + 1, QUESTION) && b.files[f].is(i + 4, "{") {
+            let end = b.files[f].tokens[i + 4].mate
+            let on = b.gather(f, i + 5, end, space, sure, mut out)
+            if b.leaves_early(f, i + 5, end) { return false }
+            sure = on
+            i = end + 1
+            if b.files[f].is(i, "else") { i = b.files[f].tokens[i + 1].mate + 1 }
+            continue
+        }
+        if ["&&", "||", "??", "and", "or"].any({ w => b.files[f].is(i, w) }) { let _ = b.gather(f, i + 1, to, space, false, mut out); return sure }
+        if l.kind is .Open {
+            let within = sure && (!b.files[f].is(i, "{") || (i > 0 && b.files[f].is(i - 1, "try")))
+            let on = b.gather(f, i + 1, l.mate, space, within, mut out)
+            if within && !on || !within && b.leaves_early(f, i + 1, l.mate) { sure = false }
+            i = l.mate + 1
+            continue
+        }
+        if l.kind is .Word && !(i > 0 && (b.files[f].is(i - 1, ".") || b.files[f].is(i - 1, "fn"))) {
+            let (name, after) = dotted(b.files[f], i)
+            let at = if b.files[f].is(after, "<") { b.type_end(f, after) } else { after }
+            if b.files[f].is(at, "(") { if b.target(name, space) is .Some(t) { out.push(Call { at: i, name: name.clone(), to: move t, sure }) } }
+            i = after
+            continue
+        }
+        // `f(x).g(y)`, and `f(x)?.g(y)`.
+        if b.files[f].is(i, ".") && b.files[f].is(i + 2, "(") && b.files[f].tokens[i + 1].kind is .Word {
+            let name = b.files[f].word(i + 1)
+            if b.method(name) is .Some(t) { out.push(Call { at: i + 1, name, to: move t, sure }) }
+        }
+        i += 1
+    }
+    sure
+}
+/// The lines of a declaration that begins on line `n`: up to the next one that is not indented.
+priv fn declaration(text: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 1..n { at = (std.text.find_from(text, "\n", at) ?? return "") + 1 }
+    let end = at
+    loop {
+        end = (std.text.find_from(text, "\n", end) ?? return text[at..text.len()].clone()) + 1
+        if end >= text.len() || (text.byte(end) != ' ' && text.byte(end) != '}' && text.byte(end) != '\n') { return text[at..end].clone() }
+    }
+}
+/// Whether something in these tokens can leave the function.
+priv fn Blocks.leaves_early(b: Blocks, f: u64, from: u64, to: u64) -> bool {
+    for i in from..to { if b.files[f].is(i, "return") || b.files[f].is(i, "break") { return true } }
+    false
+}
+/// The token after `<..>`, or `i` if that is a comparison.
+priv fn Blocks.type_end(b: Blocks, f: u64, i: u64) -> u64 {
+    let depth: u64 = 0
+    let at = i
+    while at < b.files[f].tokens.len() && at < i + 60 {
+        if b.files[f].is(at, "<") { depth += 1 }
+        if b.files[f].is(at, ">") { depth -= 1; if depth == 0 { return at + 1 } }
+        if b.files[f].is(at, ">>") { if depth <= 2 { return at + 1 }; depth -= 2 }
+        if ["{", ";", "=", "&&", "||"].any({ w => b.files[f].is(at, w) }) { return i }
+        at += 1
+    }
+    i
+}
+
+/// What the call `name(..)` in namespace `space` goes to.
+priv fn Blocks.target(mut b: Blocks, name: str, space: str) -> Option<Target> {
+    if name.starts_with("std.") { return .None }
+    if name.starts_with("pgsys.") { return if name.split(".").len() == 2 { .Some(.C(last(name))) } else { .None } }
+    for s in ["pgapi.Backend.", "pgapi.Transaction.", "pgapi.Chain."] { if name.starts_with(s) { return .Some(.C(last(name))) } }
+    for full in ["$space.$name", name.clone()] { if b.known(full) { return .Some(.Blood(full.clone())) } }
+    if !name.contains(".") { return .None }
+    b.method(last(name))
+}
+/// `x.name(..)`, where nobody says here what `x` is: only if there is one such method, and `std` has none.
+priv fn Blocks.method(mut b: Blocks, name: str) -> Option<Target> {
+    if b.of_std.contains(name) { return .None }
+    let all = b.methods.get_cloned(name) ?? []
+    let end = ".$name"
+    for n in b.names.all { if n.full.starts_with("pgapi.") && (n.kind is .Fn | .Method) && n.full.ends_with(end) && n.full.split(".").len() == 3 && !inner_part(n) { all.push(n.full.clone()) } }
+    if all.len() != 1 || !b.known(all[0]) { return .None }
+    .Some(.Blood(all[0].clone()))
+}
+/// Whether the body of this function can be read. What `pgapi` has beside the functions of Postgres is read when it is called.
+priv fn Blocks.known(mut b: Blocks, full: str) -> bool {
+    if b.bodies.contains(full) { return true }
+    if !full.starts_with("pgapi.") { return false }
+    let n = b.names.find(full) ?? return false
+    if !(n.kind is .Fn | .Method) || n.line == 0 { return false }
+    let text = declaration(b.texts.lookup(n.file) ?? "", n.line)
+    b.read(n.file, "namespace pgapi\n$text", false)
+    b.bodies.contains(full)
+}
+priv fn Blocks.calls_of(mut b: Blocks, full: str) -> Vec<Call> {
+    if b.calls.get_cloned(full) is .Some(c) { return c }
+    let at = b.bodies.lookup(full) ?? return []
+    let space = full[0..full.find(".") ?? 0].clone()
+    let c = b.calls_in(at.file, at.from, at.to, space)
+    b.calls.insert(full.clone(), c.clone())
+    c
+}
+
+/// Whether aorta asks in this function where it is. Then what it takes memory from depends on the answer.
+priv fn Blocks.asks_itself(b: Blocks, full: str) -> bool {
+    let at = b.bodies.lookup(full) ?? return false
+    for i in at.from..at.to { if b.files[at.file].is(i, QUESTION) { return true } }
+    false
+}
+/// What forbids a call in a critical section, itself or through what it calls.
+priv fn Blocks.stop(mut b: Blocks, to: Target) -> Stop {
+    match to {
+        .C(name) => {
+            let c = b.claim(name, false) ?? return Stop {}
+            let k = c.critical ?? return Stop {}
+            Stop { why: k.sentence(c.function), function: c.function.clone(), always: k.forbidden == "always", sure: true }
+        },
+        .Blood(full) => {
+            if b.stops.get_cloned(full) is .Some(s) { return s }
+            b.stops.insert(full.clone(), Stop {})       // for one that calls itself
+            let out = Stop {}
+            let asked = b.asks_itself(full)
+            for c in b.calls_of(full) {
+                let s = b.stop(c.to)
+                if s.why == "" || (asked && !s.always) || (out.why != "" && (out.sure || !(s.sure && c.sure))) { continue }
+                out = Stop { sure: s.sure && c.sure, ..s.clone() }
+            }
+            b.stops.insert(full.clone(), out.clone())
+            out
+        },
+    }
+}
+/// Whether an error of Postgres can come from a call.
+priv fn Blocks.can_raise(mut b: Blocks, to: Target) -> bool {
+    match to {
+        .C(name) => match b.claim(name, false) { .Some(c) => c.throws != "no", .None => false },
+        .Blood(full) => {
+            if b.raises.lookup(full) is .Some(r) { return r }
+            b.raises.insert(full.clone(), false)
+            let out = false
+            for c in b.calls_of(full) { if b.can_raise(c.to) { out = true; break } }
+            b.raises.insert(full.clone(), out)
+            out
+        },
+    }
+}
+
+/// What there is to say about the block whose name is token `i`.
+priv fn Blocks.block(mut b: Blocks, f: u64, i: u64, from: u64, to: u64, mut out: Vec<Remark>) {
+    let space = b.space_of(f)
+    let calls = b.calls_in(f, from, to, space)
+    let dangers: Vec<str> = []
+    for c in calls { b.at_call(f, c, "", mut Set.new(), mut out, mut dangers) }
+    for at in from..to {
+        if b.files[f].is(at, "fail") && b.files[f].tokens[at].kind is .Word { dangers.push("${b.place(f, at)}: `fail`") }
+        if b.files[f].is(at, "catch") || (b.files[f].is(at, "try") && !b.has_catch(f, at)) { if b.in_vain(f, from, at, space) {
+            out.push(b.remark(.Warning, f, at, NEVER_RUNS, "an error of Postgres is never caught here: in a critical section it takes the server down before that", []))
+        } }
+    }
+    if !dangers.is_empty() { out.push(b.remark(.Note, f, i, "", "a critical section. An error in it takes the server down, and these can raise one:", dangers)) }
+}
+priv fn Blocks.space_of(b: Blocks, f: u64) -> str { for i in 0..b.files[f].tokens.len() { if b.files[f].is(i, "namespace") { return b.files[f].word(i + 1) } }; "" }
+priv fn Blocks.place(b: Blocks, f: u64, at: u64) -> str { let s = b.files[f].text.span(b.files[f].tokens[at].lo, b.files[f].tokens[at].hi); "${s.file}:${s.line}" }
+priv fn Blocks.remark(b: Blocks, weight: Weight, f: u64, at: u64, code: str, why: str, more: Vec<str>) -> Remark {
+    let s = b.files[f].text.span(b.files[f].tokens[at].lo, b.files[f].tokens[at].hi)
+    Remark { weight, file: s.file.clone(), line: s.line, col: s.col, code: code.clone(), why: why.clone(), more: more.clone() }
+}
+/// One call, and what it calls if it is a function of the author. `within`: how the block gets to it, if it is not in it.
+priv fn Blocks.at_call(mut b: Blocks, f: u64, c: Call, within: str, mut seen: Set<str>, mut out: Vec<Remark>, mut dangers: Vec<str>) {
+    if c.to is .Blood(full) && b.own.contains(full) {
+        if !seen.insert(full.clone()) { return }
+        let body = b.bodies.lookup(full) ?? return
+        for d in b.calls_of(full) { b.at_call(body.file, d, "${b.place(f, c.at)} calls it through `${c.name}`", mut seen, mut out, mut dangers) }
+        for at in body.from..body.to { if b.files[body.file].is(at, "fail") && b.files[body.file].tokens[at].kind is .Word { dangers.push("${b.place(body.file, at)}: `fail`, in `${c.name}`") } }
+        return
+    }
+    let s = b.stop(c.to)
+    if s.why != "" && (s.always || !b.leave) {
+        let more: Vec<str> = []
+        if within != "" { more.push(within.clone()) }
+        let what = if c.to is .Blood(_) { "`${c.name}` ${if s.sure { "calls" } else { "can call" }} ${s.function}. ${s.why}" } else { s.why.clone() }
+        let r = b.remark(if s.sure { .Mistake } else { .Warning }, f, c.at, FORBIDDEN, what, more)
+        if !out.contains(r) { out.push(r) }
+    }
+    if !b.can_raise(c.to) { return }
+    let too = if c.to is .C(name) { match b.claim(name, false) { .Some(k) => (match k.critical { .Some(x) => x.used == .Some(true), .None => false }), .None => false } } else { false }
+    dangers.push("${b.place(f, c.at)}: ${c.name}${if too { ", which Postgres itself calls in critical sections" } else { "" }}")
+}
+/// Whether the `try` at `at` belongs to a `catch`, which says it all.
+priv fn Blocks.has_catch(b: Blocks, f: u64, at: u64) -> bool { b.files[f].is(at + 1, "{") && b.files[f].is(b.files[f].tokens[at + 1].mate + 1, "catch") }
+/// Whether what the `catch` or `try` at `at` looks at can only fail with an error of Postgres.
+priv fn Blocks.in_vain(mut b: Blocks, f: u64, from: u64, at: u64, space: str) -> bool {
+    let (lo, hi) = (at + 1, at + 1)
+    if b.files[f].is(at, "catch") {
+        // Back to where the expression begins.
+        lo = at
+        while lo > from {
+            let t = b.files[f].tokens[lo - 1]
+            if t.kind is .Close { lo = t.mate; if t.newline && lo < at - 1 && b.files[f].is(lo, "{") { break }; continue }
+            if t.kind is .Open || t.kind is .Doc || ["=", ";", ",", "=>", "return", "else", "{"].any({ w => b.files[f].is(lo - 1, w) }) { break }
+            lo -= 1
+            if t.newline { break }
+        }
+        hi = at
+    } else {
+        while hi < b.files[f].tokens.len() && !(b.files[f].tokens[hi].kind is .Close | .End) && !(hi > at + 1 && b.files[f].tokens[hi].newline && !b.files[f].is(hi, ".")) && !b.files[f].is(hi, ";") && !b.files[f].is(hi, ",") { hi = if b.files[f].tokens[hi].kind is .Open { b.files[f].tokens[hi].mate + 1 } else { hi + 1 } }
+    }
+    let any = false
+    for i in lo..hi { if b.files[f].is(i, "fail") { return false } }
+    for c in b.calls_in(f, lo, hi, space) {
+        // The author's functions have failures of their own, which are caught.
+        if c.to is .Blood(full) && b.own.contains(full) { return false }
+        if b.can_raise(c.to) { any = true }
+    }
+    // A call that goes nobody knows where can fail with anything.
+    any && b.all_known(f, lo, hi, space)
+}
+/// Whether every call in `lo..hi` whose failure goes on is one whose target is known.
+priv fn Blocks.all_known(mut b: Blocks, f: u64, lo: u64, hi: u64, space: str) -> bool {
+    let known = [c.at for c in b.calls_in(f, lo, hi, space)]
+    for i in lo..hi {
+        if !b.files[f].is(i, "?") { continue }
+        let open = b.files[f].tokens[i - 1].mate
+        let at = open
+        while at > lo && (b.files[f].tokens[at - 1].kind is .Word || b.files[f].is(at - 1, ".")) { at -= 1 }
+        if !known.any({ k => k >= at && k < open }) { return false }
+    }
+    true
+}

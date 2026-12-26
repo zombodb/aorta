@@ -1,0 +1,77 @@
+namespace index
+
+priv const RULES: str = """
+{"majors":[18],"function":"take","header":"","c_type":"","result":"","state":"","state_grade":"","throws":"yes","critical":{"forbidden":"unless allowed","asks":["Current"],"by":"alloc"}}
+{"majors":[18],"function":"make","header":"","c_type":"","result":"","state":"","state_grade":"","throws":"yes","critical":{"forbidden":"always","by":"make"}}
+{"majors":[18],"function":"allow","header":"","c_type":"","result":"","state":"","state_grade":"","throws":"no","critical":{"allows":"context","allowed":["Reports"]}}
+{"majors":[18],"function":"insert","header":"","c_type":"","result":"","state":"","state_grade":"","throws":"yes","critical":{"used":true}}
+{"majors":[18],"function":"dirty","header":"","c_type":"","result":"","state":"","state_grade":"","throws":"no"}
+
+"""
+priv const AORTA: str = """
+namespace aorta
+pub fn say(m: str) needs { Log } fails { Error } { Log.send(m)? }
+pub fn text(cx: C, s: str) fails { Error } {
+    if s.is_empty() { return }
+    copied(cx, s)?
+}
+priv fn copied(cx: C, s: str) fails { Error } { let _ = pgsys.take(cx, s.len())? }
+pub fn always(cx: C) fails { Error } { copied(cx, "x")? }
+pub layer Log.Live: Log needs { pgsys.Raw } {
+    fn send(m: str) fails { Error } {
+        let c = if no_way_back() { pgsys.Globals.Reports().read() } else { pgsys.make()? }
+        pgsys.insert(pgsys.take(c, 8)?)?
+    }
+}
+
+"""
+priv const PGAPI: str = """
+namespace pgapi
+pub struct Cell { p: u64 }
+pub fn put(cx: C, x: u64) -> Cell fails { aorta.Error } {
+    let p = pgsys.take(cx, 8)?
+    Cell { p }
+}
+pub fn after() { }
+
+"""
+/// What is said of a function with this body, in short: weight, line and what matters.
+priv fn told(body: str, more: str) -> Vec<str> {
+    let text = "namespace mine\n$more\npub fn f() {\n$body\n}\n"
+    let std_names = Names {}
+    std_names.read("s", "namespace std\npub fn Vec.push(x: i32) { }\n", false)
+    let first = more.split("\n").len() + 3
+    ["${match r.weight { .Mistake => "mistake", .Warning => "warning", .Note => "note" }} ${r.line.to_i64() - first.to_i64()} ${if r.weight == .Note { std.text.join([m[(m.find(":") ?? 0) + 1..m.len()].clone() for m in r.more], ";") } else { "${r.code} ${r.why.split(":")[0]}" }}" for r in blocks_in([("src/a.blood", text)], [("aorta.blood", AORTA.clone()), ("pgapi.blood", PGAPI.clone())], std_names, Contracts { inferred: RULES.clone() }, 18)]
+}
+priv fn in_block(inside: str, more: str) -> Vec<str> { told("pgapi.critical() { =>\n$inside\n}", more) }
+
+test "what an assertion forbids is a mistake in a block, and nowhere else" {
+    assert in_block("pgapi.Backend.make()?", "")[0].starts_with("mistake 1 PG0109 Not in a critical section")
+    assert in_block("pgapi.Backend.takeAll()?", "")[0].starts_with("mistake 1 PG0109 Not in a critical section, unless Current has leave")
+    assert in_block("if x { pgsys.make()? }", "")[0].starts_with("mistake 1 PG0109")
+    assert told("pgapi.Backend.make()?\npgapi.critical() { => pgapi.Backend.dirty() }\nlet x = pgapi.Backend.take()?", "") == []
+}
+test "through the author's functions and those of the bindings" {
+    assert in_block("deep(1)?", "fn deep(n: i32) { deeper(n)? }\nfn deeper(n: i32) { if n > 0 { pgsys.make()?; deep(n - 1)? } }")[0].contains("PG0109")
+    assert in_block("let c = pgapi.put(cx, 1)?", "")[0].starts_with("mistake 1 PG0109 `pgapi.put` calls take. Not in a critical section")
+    assert in_block("aorta.always(cx)?", "")[0].starts_with("mistake 1 PG0109")
+    // An empty text takes no memory.
+    assert in_block("aorta.text(cx, s)?", "")[0].starts_with("warning 1 PG0109 `aorta.text` can call take.")
+    // aorta takes another way there.
+    assert in_block("aorta.say(\"x\")?", "") == ["note 0 5: aorta.say"]
+}
+test "who gives leave is not told about contexts any more" {
+    assert in_block("pgapi.Backend.take()?", "fn g() { pgapi.Backend.allow(c, true) }") == ["note 0 5: pgapi.Backend.take"]
+    assert in_block("pgapi.Backend.make()?", "fn g() { pgapi.Backend.allow(c, true) }")[0].starts_with("mistake")
+}
+test "a catch of an error of Postgres never runs, and one of the author's own failures does" {
+    assert in_block("pgapi.Backend.insert()? catch { _ => {} }", "")[0].starts_with("warning 1 PG0110")
+    assert in_block("try { pgapi.Backend.insert()? } catch { _ => {} }", "")[0].starts_with("warning 1 PG0110")
+    assert in_block("let r = try pgapi.Backend.insert()", "")[0].starts_with("warning 1 PG0110")
+    assert in_block("own(1)? catch { _ => {} }", "fn own(n: i32) fails { Bad } { if n > 2 { fail .Bad } }") == ["note 0 2: `fail`, in `own`"]
+    assert !(in_block("try { other(1)?; pgapi.Backend.insert()? } catch { _ => {} }", "").any { r => r.contains("PG0110") })
+}
+test "what can take the server down is listed for each block" {
+    assert in_block("pgapi.Backend.insert()?\npgapi.Backend.dirty()\nif x { fail .Bad }", "") == ["note 0 5: pgapi.Backend.insert, which Postgres itself calls in critical sections;7: `fail`"]
+    assert told("pgapi.critical() { => n += 1 }", "") == []
+}
