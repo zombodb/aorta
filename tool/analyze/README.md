@@ -115,6 +115,16 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | A lock that a loop picks from many has no name | It is not listed, and `locking_open` is true |
 | Two locks without a common object may be one | Giving one back makes what is said of the other `maybe` |
 
+### What a critical section forbids
+
+`critical` says what an assertion of Postgres forbids in a critical section, in every call of the function: "always", or "unless allowed", if it asks an object for leave. Which member holds that leave comes from the assertions, and which function gives it from the code that writes the member. The one name built in is `CritSectionCount`.
+
+| Limit | Effect |
+|---|---|
+| The function does it only on some ways | Nothing is said |
+| Postgres itself calls the function in a critical section | It says `used`, and `forbidden` only if the function asserts it itself. `--check` prints a line `critical` for each of these |
+| The object has no name in C | `asks` is empty, and `kind` has its type |
+
 ## How it works
 
 | File | Does |
@@ -128,6 +138,7 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
 | `doubts.blood` | Which kinds of functions a person should read although nothing is open, and `ends_nothing`, which takes that back for those that can free, close or give back nothing. |
 | `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, fails because of it, or gives back what was noted down as the transaction's, such as a lock. It runs after the contracts of the callbacks, which say what a function that nobody knows may need. What is not proved is `transaction`. |
+| `critical.blood` | Says what stops a call in a critical section: it follows the assertions back through all ways of a function to its start, with the count of sections at one. |
 | `current.blood` | Finds which memory context is current after each function: the one before, one with a name, or nobody knows. `CurrentMemoryContext` is a variable like any other here. Code behind a pointer is taken to leave it alone; `--evidence MemoryContextSwitchTo` lists the functions called that way that may not. |
 | `nulls.blood` | Says what NULL in each argument leads to, and on what conditions. |
 | `homes.blood` | Says in which memory context the new memory in a result is: it follows the context back from the call that makes the memory to where the function starts. Contexts are known there as `estate->es_query_cxt`, say. |

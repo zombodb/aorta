@@ -143,3 +143,25 @@ pub fn ended_and_left(library: view pgapi.CString, function: view pgapi.CString,
     pgapi.Backend.DestroyParallelContext(move p)
     let _ = pgapi.Backend.makeStringInfo(cx)?
 }
+/// A change to a page and its record: from the first line to the last there is no way back. What the block gives is its last
+/// value, and it can lend from what is outside.
+pub fn a_critical_section(page: view pgapi.BufferExclusive, rmid: u8) -> pgsys.XLogRecPtr needs { pgapi.Backend } fails { aorta.Error } {
+    pgapi.critical() { =>
+        pgapi.Backend.MarkBufferDirty(page)?
+        let record = pgapi.Backend.XLogBeginInsert()?
+        { errdefer pgapi.Backend.XLogResetInsertion(move record)
+          pgapi.Backend.XLogRegisterBuffer(0, page, 0, mut record)? }
+        pgapi.Backend.XLogInsert(rmid, 0, move record)?
+    }?
+}
+/// One that cannot fail has no `?`, and `return` leaves only the block.
+pub fn a_section_that_cannot_fail(n: i32) -> i32 needs { pgapi.Backend } {
+    let m = pgapi.critical() { => if n > 3 { return 3 }
+        n }
+    m + 1
+}
+/// The call that `aorta show pgapi.critical` gives.
+pub fn the_call_shown() needs { pgapi.Backend } {
+    let r = pgapi.critical() { => () }
+    assert r == ()
+}

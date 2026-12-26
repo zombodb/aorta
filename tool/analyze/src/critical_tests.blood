@@ -1,0 +1,143 @@
+namespace analyze
+
+/// A server with contexts that need leave to give memory, and one that has it.
+const CONTEXTS: str = """
+source_filename = "src/backend/a.c"
+@.str = private constant [4 x i8] c"yes\\00", align 1
+@CritSectionCount = global i32 0, align 4
+@Current = global ptr null, align 8
+@Reports = global ptr null, align 8
+declare void @ExceptionalCondition(ptr, ptr, i32)
+declare void @write(ptr)
+declare ptr @other()
+define ptr @take(ptr %context, i64 %size) {
+entry:
+  %n = load volatile i32, ptr @CritSectionCount, align 4, !tbaa !9
+  %calm = icmp eq i32 %n, 0
+  br i1 %calm, label %done, label %ask
+ask:
+  %leave = getelementptr inbounds nuw i8, ptr %context, i64 4
+  %has = load i8, ptr %leave, align 4, !tbaa !1
+  %ok = icmp ne i8 %has, 0
+  br i1 %ok, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret ptr %context
+}
+define ptr @take_here(i64 %size) {
+  %c = load ptr, ptr @Current, align 8, !tbaa !7
+  %r = tail call ptr @take(ptr %c, i64 %size)
+  ret ptr %r
+}
+define void @make(ptr %parent) {
+entry:
+  %n = load volatile i32, ptr @CritSectionCount, align 4, !tbaa !9
+  %calm = icmp eq i32 %n, 0
+  br i1 %calm, label %done, label %fail
+fail:
+  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)
+  unreachable
+done:
+  ret void
+}
+define void @allow(ptr %context, i1 zeroext %yes) {
+  %b = zext i1 %yes to i8
+  %leave = getelementptr inbounds nuw i8, ptr %context, i64 4
+  store i8 %b, ptr %leave, align 4, !tbaa !1
+  ret void
+}
+define void @starts() {
+  %c = load ptr, ptr @Reports, align 8, !tbaa !7
+  tail call void @allow(ptr %c, i1 zeroext true)
+  ret void
+}
+define void @begin() {
+  %n = load volatile i32, ptr @CritSectionCount, align 4, !tbaa !9
+  %m = add i32 %n, 1
+  store volatile i32 %m, ptr @CritSectionCount, align 4, !tbaa !9
+  ret void
+}
+"""
+const TYPES: str = """
+!1 = !{!2, !4, i64 4}
+!2 = !{!"MemoryContextData", !3, i64 0, !4, i64 4}
+!3 = !{!"int", !5, i64 0}
+!4 = !{!"_Bool", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+!7 = !{!8, !8, i64 0}
+!8 = !{!"any pointer", !5, i64 0}
+!9 = !{!3, !3, i64 0}
+"""
+priv fn stops(more: str, names: str) -> str {
+    let g = Graph.new()
+    g.add(Module.parse("$CONTEXTS\n$more\n$TYPES\n"), false)
+    g.types.globals.insert("Current", "MemoryContextData *")
+    g.find_demands()
+    g.find_critical()
+    let out: Vec<str> = []
+    for name in names.split(" ") {
+        let id = g.find(name) ?? 0
+        let c = g.critical_claim(id) ?? rules.CriticalClaim {}
+        out.push("$name:${if c.forbidden == "" { "" } else { " ${c.forbidden} ${c.by}${std.text.join([" $a" for a in c.asks], "")}" }}${if c.turns == "" { "" } else { " ${c.turns}" }}${if c.allows == "" { "" } else { " allows ${std.text.join(c.allowed, " ")}" }}${if c.used is .Some(true) { " used" } else { "" }}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "what an assertion forbids in a critical section holds for whoever cannot help calling it" {
+    assert stops("""
+define void @both(i1 %c, ptr %a) {
+entry:
+  br i1 %c, label %yes, label %no
+yes:
+  %x = tail call ptr @take(ptr %a, i64 8)
+  br label %done
+no:
+  %y = tail call ptr @take_here(i64 8)
+  br label %done
+done:
+  ret void
+}
+define void @hidden(ptr %a) {
+  %b = tail call ptr @other()
+  %x = tail call ptr @take(ptr %b, i64 8)
+  %y = tail call ptr @take(ptr %a, i64 8)
+  ret void
+}
+define void @one(i1 %c, ptr %a) {
+entry:
+  br i1 %c, label %yes, label %done
+yes:
+  %x = tail call ptr @take(ptr %a, i64 8)
+  br label %done
+done:
+  ret void
+}
+define void @makes(ptr %a) {
+  tail call void @write(ptr %a)
+  tail call void @make(ptr %a)
+  ret void
+}
+""", "take take_here make both hidden one makes begin allow") == "take: unless allowed take context, take_here: unless allowed take Current, make: always make, both: unless allowed take Current a, hidden: unless allowed take, one:, makes: always make, begin: on, allow: allows Reports"
+}
+
+test "a context that Postgres gave leave is no obstacle, and neither is what Postgres does itself" {
+    assert stops("""
+define void @reports() {
+  %c = load ptr, ptr @Reports, align 8, !tbaa !7
+  %x = tail call ptr @take(ptr %c, i64 8)
+  ret void
+}
+define void @notes(ptr %a) {
+  %x = tail call ptr @take(ptr %a, i64 8)
+  ret void
+}
+define void @writes(ptr %a) {
+  tail call void @begin()
+  tail call void @notes(ptr %a)
+  ret void
+}
+""", "reports notes writes") == "reports:, notes: used, writes: on"
+}

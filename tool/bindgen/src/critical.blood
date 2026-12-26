@@ -1,0 +1,53 @@
+/// `pgapi.critical { .. }`: a critical section of Postgres as a block. Which functions begin and end one is what the
+/// contracts say, so no name of Postgres is here.
+namespace bindgen
+
+/// The function that begins a section and the one that ends it, and the operations of `pgapi` that call them.
+struct Section { begin: str = "", end: str = "", on: str = "", off: str = "", done: bool = false }
+/// Nothing, unless there is one of each, without arguments and results.
+fn Section.of(claims: Vec<rules.Claim>) -> Section {
+    let out = Section {}
+    for c in claims {
+        let .Some(k) = c.critical else { continue }
+        if k.turns == "" || !c.params.is_empty() || c.throws != "no" { continue }
+        if (if k.turns == "on" { out.begin } else { out.end }) != "" { return Section {} }
+        if k.turns == "on" { out.begin = c.function.clone() } else { out.end = c.function.clone() }
+    }
+    if out.begin == "" || out.end == "" { Section {} } else { out }
+}
+/// Whether `function` is one of the two. The block calls `operation` then, and an author has only the block.
+fn Section.takes(mut s: Section, function: str, operation: str) -> bool {
+    if s.begin == "" || function != s.begin && function != s.end { return false }
+    if function == s.begin { s.on = operation.clone() } else { s.off = operation.clone() }
+    true
+}
+/// Whether the block can be written now: once, in the service that has both.
+fn Section.whole(mut s: Section, state: str) -> bool {
+    if s.done || s.on == "" || s.off == "" || !s.on.starts_with("${state}_") || !s.off.starts_with("${state}_") { return false }
+    s.done = true
+    true
+}
+fn Section.failed(s: Section) -> (str, str) {
+    ("    fn critical_failed();\n", "    fn critical_failed() { aorta.give_up(\"code in a critical section failed\", \"What it had begun cannot be undone, so the server starts again from its write-ahead log.\") }\n")
+}
+/// `its` is the part of the service with `failed`.
+fn Section.block(s: Section, state: str, its: str) -> str {
+    """
+    /// A critical section of Postgres: `pgapi.critical() { => .. }`. From its first line on there is no way back. An error of
+    /// Postgres in it is a PANIC, and so is a failure or a trap of your own code: the server goes down, and recovery puts right
+    /// what is in the write-ahead log. No failure comes out of the block, though its type says that yours could.
+    /// `return` leaves the block, not the function around it, and the section ends.
+    /// Do before it whatever can fail: allocate, lock, read. Memory comes only from a context that has leave, and
+    /// `aorta check` tells what else is forbidden in it, and what could take the server down.
+    pub fn critical<T>(body: () -> T from { body } fails E) -> T from { body } needs { $state } fails { E } {
+        ${s.on}
+        errdefer { $its.critical_failed() }
+        let r = body()?
+        ${s.off}
+        r
+    }
+
+    """
+}
+/// The operation in the service, and what its layer does.
+fn Operation.plain(o: Operation, behind: Operation, body: str) -> (str, str) { ("    fn ${o.name}${behind.signature("", false)};\n", "    fn ${o.name}${behind.signature("", true)} {\n$body    }\n") }

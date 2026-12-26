@@ -1,0 +1,38 @@
+/// `pgapi.critical` where all goes well. What happens when something fails in it takes a server down, so that is in
+/// tool/testing/live.
+namespace bindgen_tests
+
+fn depth() -> u32 needs { pgsys.Raw } { pgsys.CritSectionCount() }
+
+@pg.test
+pub fn critical_is_a_section_of_postgres() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Backend } {
+        let (inside, deeper, back) = pgapi.critical() { =>
+            let deeper = pgapi.critical() { => depth() }
+            (depth(), deeper, 7i32)
+        }
+        assert inside == 1u32 && deeper == 2u32 && back == 7
+        assert depth() == 0u32
+    }
+}
+fn small(n: i32) -> str needs { pgapi.Backend } {
+    let said = pgapi.critical() { => if n < 10 { return "small" }
+        "large" }
+    "it is $said"
+}
+@pg.test
+pub fn return_leaves_only_the_critical_section() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Backend } { assert small(3) == "it is small" && small(30) == "it is large" }
+    assert depth() == 0u32
+}
+/// The server's assertions are on here, so nothing on the way of a message may take ordinary memory.
+@pg.test
+pub fn a_message_from_a_critical_section() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Backend, aorta.Log.Live } {
+        let r = aorta.Error.new(0, "höre: a message")
+        r.detail = "with a detail\0 and a zero"
+        r.hint = "and a hint"
+        pgapi.critical() { => aorta.log(.Log, r)? }?
+    }
+    assert depth() == 0u32
+}

@@ -150,6 +150,34 @@ fn load() -> Model fails { aorta.Error } { Model { words: ["a"] } }
 - A rollback does not undo it. After a trap it is gone, and the next `get` makes it again.
 - It is for one process. For memory that all sessions share, see the example for it in [the list](../examples/README.md).
 
+## When there is no way back
+
+A change to a page and its record in the write-ahead log belong together. If an error came between them, the page would be wrong, and nothing would put it right. Postgres has critical sections for that: an error there takes the server down, and recovery makes good pages from the log.
+
+For the pages of a table or an index that Postgres has no log record for, take `GenericXLogStart`, `GenericXLogRegisterBuffer` and `GenericXLogFinish`. You change a copy of the page, and Postgres does the rest, so an error before the last call does no harm. For what those cannot say, such as a record of your own, or shared memory that has to agree with a page, there is `pgapi.critical`:
+
+<!-- in:
+fn point_to(c: std.ffi.MutPtr<u64>, n: u64) needs { pgsys.Raw } { c.write(n) }
+pub fn moved(page: view pgapi.BufferExclusive, data: view pgapi.Pointer, len: u32, rmid: u8, shared: std.ffi.MutPtr<u64>) needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+HERE
+}
+-->
+```blood
+let at = pgapi.critical() { =>
+    point_to(shared, 7)
+    pgapi.Backend.MarkBufferDirty(page)?
+    let record = pgapi.Backend.XLogBeginInsert()?
+    { errdefer pgapi.Backend.XLogResetInsertion(move record)      // the compiler wants an end for this way too
+      pgapi.Backend.XLogRegisterBuffer(0, page, 0, mut record)? }
+    pgapi.Backend.XLogInsert(rmid, 0, move record)?
+}?
+```
+
+- **Nothing that fails comes out.** An error of Postgres is a `PANIC` in the block, and so are a failure of your own code and a trap. The `?` behind it is only for the type. If the log should say why your own code failed, say it with `aorta.warning` before you fail.
+- **`return` leaves the block**, not the function, and the section ends.
+- **Do before it whatever can fail:** take locks, read pages, allocate. An ordinary memory context gives no memory there. A Postgres with assertions stops at once, and one without them works until memory is short, and then goes down.
+- **`aorta check` reads the block**, also through the functions that you call from it. What an assertion of Postgres forbids there is a mistake. A `catch` for an error of Postgres gets a warning, because it never runs. And it lists the calls that can raise an error, so that you can see what could take the server down.
+
 ## Going on after an error
 
 `catch` gives you the error, but Postgres still counts it as raised: when your function returns, the statement ends with it. That is on purpose, because an error of Postgres can leave a transaction half done. To go on, do two things: undo what the failed call did, with a subtransaction, and say that you have dealt with the error:

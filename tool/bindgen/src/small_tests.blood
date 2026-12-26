@@ -20,7 +20,7 @@ extern int always_too(void);
 """
 priv const AORTA_H: str = "#include \"postgres.h\"\n#define AORTA_WRAP(...) __VA_ARGS__; return NULL\n"
 /// As much of `runtime/aorta` as generated code names.
-priv const AORTA_BLOOD: str = "namespace aorta\npub extern service Core { fn aorta_fault() = \"aorta_fault\"; @c_symbol(\"aorta_slot\") fn slot() -> std.ffi.MutPtr<u64>; }\npub fn waiting() -> std.ffi.MutPtr<()> { std.ffi.MutPtr.null() }\npub struct Error { }\npub fn ok(e: u64) fails { Error } { if e != 0 { fail Error {} } }\n"
+priv const AORTA_BLOOD: str = "namespace aorta\npub extern service Core { fn aorta_fault() = \"aorta_fault\"; @c_symbol(\"aorta_slot\") fn slot() -> std.ffi.MutPtr<u64>; }\npub fn waiting() -> std.ffi.MutPtr<()> { std.ffi.MutPtr.null() }\npub struct Error { }\npub fn ok(e: u64) fails { Error } { if e != 0 { fail Error {} } }\npub fn give_up(why: str, detail: str) { }\n"
 
 /// Bindings in DIR/out, as `bind` makes them. The result is its warnings.
 pub fn bind_small(dir: str, s: Small) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {

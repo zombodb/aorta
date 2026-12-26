@@ -293,6 +293,7 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
     let unseen: Vec<str> = []
     for (held, what) in [(k.critical.clone(), "in a critical section"), (k.interrupts_held.clone(), "with interrupts held"), (k.lwlocks_held.clone(), "with an LWLock held")] {
         if held == "yes" { notes.push("It is called $what.") }
+        if held == "yes" && what.contains("critical") { notes.push("So a trap in it, or an error of a function that it calls, takes the server down, and what a critical section forbids is forbidden here: see `critical`.") }
         if held == "not seen" { unseen.push(what.clone()) }
     }
     for n in notes { about.push("    /// $n\n") }

@@ -1,0 +1,29 @@
+/// What `aorta check` says about blocks of `pgapi.critical`.
+namespace aorta
+
+priv fn blocks_checked(j: Job, i: postgres.Install, b: project.Bindings) -> Vec<index.Remark> needs { std.sys.Fs, std.sys.Process } fails { base.Stop, std.sys.IoError } {
+    let own = [(file.clone(), text.clone()) for (file, text) in j.w.at(i.major.to_u64()) if file.ends_with(".blood") && file != "package.blood"]
+    if !own.any({ s => index.has_blocks(s.1) }) { return [] }
+    let dir = "${b.dir}/src"
+    let bindings: Vec<(str, str)> = []
+    for f in base.files_in(dir)? { bindings.push(("$dir/$f", base.read("$dir/$f")?)) }
+    let library = index.Names {}
+    library.read_map(index.library_map(dir, j.paths)?)
+    let rules_in = base.above(j.paths.rules)
+    let contracts = index.Contracts { inferred: base.read("$rules_in/contracts.jsonl")?, reviewed: base.read("$rules_in/reviewed.jsonl")? }
+    index.blocks_in(own, bindings, library, contracts, i.major)
+}
+priv fn fault_for(j: Job, r: index.Remark) -> project.Fault {
+    let f = project.fault(r.file, r.line, r.col, r.code, r.why, j.w.text(r.file))
+    f.more = r.more.clone()
+    f
+}
+/// Each once, however many majors it is about.
+priv fn show_remarks(j: Job, about: Vec<(u32, index.Remark)>, json: bool) needs { std.sys.Stdio } {
+    for (weight, event) in [(index.Weight.Warning, "warning"), (index.Weight.Note, "note")] {
+        for f in project.merged([(major, fault_for(j, r)) for (major, r) in about if r.weight == weight]) {
+            if json { say("${std.json.encode(FaultEvent { format: FORMAT, event: event.clone(), file: f.file.clone(), line: f.line, column: f.col, code: f.code.clone(), message: f.why.clone(), more: f.more.clone(), majors: f.majors.clone() })}\n"); continue }
+            note((project.Fault { why: "$event: ${f.why}", ..f.clone() }).show(j.installs.len()))
+        }
+    }
+}

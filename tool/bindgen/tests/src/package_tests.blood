@@ -80,3 +80,12 @@ test "the types refuse known mistakes, and accept correct programs" {
         assert wrong.is_empty()
     }
 }
+
+/// Every major has callbacks that Postgres calls in a critical section, and their comments say what that means.
+test "a callback in a critical section says that an error takes the server down" {
+    provide { std.sys.Host } {
+        let parts = module("pgsys/src")?.split("/// It is called in a critical section.\n")
+        assert parts.len() > 1
+        for p in parts[1..parts.len()] { assert p.trim_start().starts_with("/// So a trap in it, or an error of a function that it calls, takes the server down") }
+    }
+}

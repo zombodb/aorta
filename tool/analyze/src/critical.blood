@@ -1,0 +1,249 @@
+/// What a function does in a critical section, where an assertion of its own, or of something that it calls, forbids it.
+///
+/// Only what happens on every way through the function counts, so what is said here is true of each call. Two sorts of
+/// assertion are told apart: those that want no critical section at all, and those that ask an object for leave, as an
+/// allocation asks its memory context. Which member holds that leave, and which function gives it, comes from the assertions.
+namespace analyze
+
+/// What stops a call. `never`: nothing helps. Otherwise each of `ask` needs leave, or one of them if they are on different
+/// ways: formulas for the objects, and `UNNAMED` for one without a name.
+@derive(std.Eq) pub struct Forbidden { pub never: bool, pub ask: Vec<u64>, pub by: u64 }
+
+pub struct Critical {
+    /// By function: what stops every call to it.
+    pub stops: Vec<Option<Forbidden>> = []
+    /// By function: the parameter whose object it gives leave, and the parameter that says yes or no.
+    pub gives: Map<u64, (u64, u64)> = Map.new()
+    /// The type of the objects that are asked, if there is one: `MemoryContextData`.
+    pub kind: str = ""
+    /// The variables whose objects have leave.
+    pub free: Set<u64> = Set.new()
+    /// The functions that Postgres itself calls in a critical section, and where: function, caller and line.
+    pub used: Map<u64, (u64, u64)> = Map.new()
+    /// Of those: the ones that something seems to stop, and the function that would.
+    pub doubted: Map<u64, u64> = Map.new()
+    /// The functions that begin or end one, and leave it so: 1 or -1.
+    pub turns: Map<u64, i64> = Map.new()
+}
+/// A way that does not come back asks for nothing.
+priv enum Ahead { Gone, Fine, Stops(Forbidden) }
+
+/// `x` in a critical section.
+priv fn Terms.while_critical(mut t: Terms, x: u64) -> u64 {
+    let one_deep = t.number(1, 32)
+    t.change(x, { t, y => match t.nodes[y] { .Load { at, .. } => if t.nodes[at] is .Global(name) && t.texts[name] == CRITICAL { .New(one_deep) } else { .Same }, _ => .Same } })
+}
+/// The member and the object of `object->member != 0`.
+priv fn Terms.asked(t: Terms, x: u64) -> Option<(u64, u64)> {
+    let .Test { is: .Ne, a, b: ZERO, .. } = t.nodes[x] else { return .None }
+    let .Load { at, member, .. } = t.nodes[a] else { return .None }
+    if member == 0 { .None } else { .Some((member, t.object(at))) }
+}
+/// Both are on the way.
+priv fn Forbidden.and(f: Forbidden, o: Forbidden) -> Forbidden {
+    if f.never { return Forbidden { never: true, ask: [], by: f.by } }
+    if o.never { return Forbidden { never: true, ask: [], by: o.by } }
+    f.or(o)
+}
+/// Either is on the way.
+priv fn Forbidden.or(f: Forbidden, o: Forbidden) -> Forbidden {
+    if f.never && o.never { return Forbidden { never: true, ask: [], by: f.by } }
+    let first = if f.never { o } else { f }
+    let ask = first.ask.clone()
+    for x in o.ask { if !ask.contains(x) { ask.push(x) } }
+    ask.sort()
+    Forbidden { never: false, ask: if ask.len() > MOST_ASKED { [UNNAMED] } else { ask }, by: first.by }
+}
+priv const MOST_ASKED: u64 = 4
+
+/// What the function's own assertions forbid whenever it is called.
+priv fn Graph.own_stop(g: Graph, mut t: Terms, id: u64, mut leaves: Set<u64>) -> Option<Forbidden> {
+    let out: Option<Forbidden> = .None
+    for c in g.demands.clauses[id] {
+        if c.weak || c.why.by != id { continue }
+        let guards = [t.while_critical(x) for x in t.lists[c.guards].clone()]
+        if !guards.all({ x => x == TRUE }) { continue }
+        let left = t.while_critical(c.demand)
+        let about = left != c.demand || !t.lists[c.guards].is_empty()
+        if left == TRUE || !about { continue }
+        let one = if left == FALSE { Forbidden { never: true, ask: [], by: id } }
+            else if t.asked(left) is .Some((member, object)) { leaves.insert(member); Forbidden { never: false, ask: [object], by: id } }
+            else { continue }
+        out = .Some(if out is .Some(o) { o.and(one) } else { one })
+    }
+    out
+}
+
+/// The functions that store a parameter in one of these members of what another one points at.
+priv fn givers(t: Terms, all: Vec<Steps>, leaves: Set<u64>) -> Map<u64, (u64, u64)> {
+    let out: Map<u64, (u64, u64)> = Map.new()
+    for id in 0..all.len() { for b in all[id].blocks { for m in b.moves {
+        let .Store { at, is, member, .. } = m else { continue }
+        if member == 0 || !leaves.contains(member) { continue }
+        let value = is
+        loop { match t.nodes[value] { .Wide { of, .. } | .Low { of, .. } => value = of, _ => break } }
+        if t.nodes[t.object(at)] is .Param(object) && t.nodes[value] is .Param(yes) { out.insert(id, (object, yes)) }
+    } } }
+    out
+}
+
+/// The variables whose objects Postgres gives leave itself.
+priv fn freed(mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, gives: Map<u64, (u64, u64)>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for id in 0..all.len() {
+        if !all[id].blocks.any({ b => b.moves.any({ m => m is .Call { function, .. } && gives.contains(function) }) }) { continue }
+        let known: Map<u64, u64> = Map.new()
+        let (named, stored): (Vec<u64>, Vec<(u64, u64)>) = ([], [])
+        let i = order[id].len()
+        while i > 0 {
+            i -= 1
+            for m in all[id].blocks[order[id][i]].moves {
+                match m {
+                    .Load { to, at, width, member, .. } => { let place = before(mut t, e, at, .Put(known.clone())); let is = t.load(place, width, member); known.insert(to, is) },
+                    .Store { at, is, .. } => if t.nodes[at] is .Global(name) { stored.push((is, name)) },
+                    .Call { function, args, .. } => if gives.lookup(function) is .Some((object, yes)) && t.nodes[args[yes]] is .Number(n) && n != 0 { named.push(args[object]); let is = before(mut t, e, args[object], .Put(known.clone())); named.push(is) },
+                    _ => {},
+                }
+            }
+        }
+        for x in named { if x == UNNAMED { continue }
+            if t.nodes[x] is .Load { at, .. } && t.nodes[at] is .Global(name) { out.insert(name) }
+            for (is, name) in stored { if is == x { out.insert(name) } } }
+    }
+    out
+}
+
+/// What is left of `f` before `change`: nothing if an object turns out to have leave.
+priv fn Forbidden.before(f: Forbidden, mut t: Terms, e: Effects, change: Change, free: Set<u64>) -> Option<Forbidden> {
+    if f.never { return .Some(f.clone()) }
+    let ask: Vec<u64> = []
+    for x in f.ask { let y = if x == UNNAMED { UNNAMED } else { before(mut t, e, x, change) }; if t.is_free(y, free) { return .None }; if !ask.contains(y) { ask.push(y) } }
+    ask.sort()
+    .Some(Forbidden { never: false, ask: move ask, by: f.by })
+}
+priv fn Terms.is_free(t: Terms, x: u64, free: Set<u64>) -> bool { t.nodes[x] is .Load { at, .. } && t.nodes[at] is .Global(name) && free.contains(name) }
+
+/// Works out what stops each function in a critical section. It wants to be asked before `prove_anytime`, which takes the
+/// steps. `levels` says how deep in critical sections each call is, seen from the start of its caller.
+pub fn Graph.find_critical(mut g: Graph) {
+    let walker = std.mem.replace(mut g.walker, .None)
+    let .Some(w) = walker else { return }
+    let w = move w
+    let t = std.mem.replace(mut g.terms, Terms.new())
+    let leaves: Set<u64> = Set.new()
+    let out = Critical { stops: [if w.e.kinds[id] == .Inside && !w.order[id].is_empty() { g.own_stop(mut t, id, mut leaves) } else { .None } for id in 0..w.all.len()] }
+    if leaves.len() == 1 { for m in leaves.items_view() { let words = t.texts[m].split(" "); if words.len() == 3 { out.kind = words[1].clone() } } }
+    out.gives = givers(t, w.all, leaves)
+    out.free = freed(mut t, w.e, w.all, w.order, out.gives)
+    let callers: Vec<Vec<(u64, u64)>> = [[] for _ in g.functions]
+    for id in 0..g.functions.len() { for i in 0..g.functions[id].sites.len() { callers[g.functions[id].sites[i].to].push((id, i)) } }
+    let effects = g.effects_on(CRITICAL, callers)
+    for id in 0..effects.len() { if effects[id] == 1u64 << (GROUND + 1) { out.turns.insert(id, 1) } else if effects[id] == 1u64 << (GROUND - 1) { out.turns.insert(id, -1) } }
+    let levels = g.levels(CRITICAL, callers)
+    for id in 0..g.functions.len() { if !g.functions[id].is_detour() { for i in 0..g.functions[id].sites.len() {
+        let l = levels.lookup((id, i)) ?? 0
+        let to = g.functions[id].sites[i].to
+        if l != 0 && l & ((2u64 << GROUND) - 1) == 0 && !out.used.contains(to) { out.used.insert(to, (id, g.functions[id].sites[i].line)) }
+    } } }
+    for group in bottom_up(w.calls) { for id in group {
+        if w.order[id].is_empty() || w.e.kinds[id] != .Inside { continue }
+        let way = stop_of(mut t, w.e, w.all[id], w.order[id], out)
+        if way is .Some(f) {
+            if out.stops[id] is .Some(own) { out.stops[id] = .Some(own.and(f)) }
+            // What Postgres does itself in a critical section is right, so something here is not as it looks.
+            else if out.used.contains(id) { out.doubted.insert(id, f.by) }
+            else { out.stops[id] = .Some(f.clone()) }
+        }
+    } }
+    g.terms = move t
+    g.walker = .Some(move w)
+    g.critical = move out
+}
+
+/// What every way through these steps meets.
+priv fn stop_of(mut t: Terms, e: Effects, s: Steps, order: Vec<u64>, c: Critical) -> Option<Forbidden> {
+    let ahead: Vec<Ahead> = [.Gone for _ in s.blocks]
+    for b in order {
+        let now: Ahead = if s.blocks[b].exit is .Return(_) { .Fine } else { .Gone }
+        for n in s.blocks[b].exit.next() {
+            let there: Ahead = match ahead[n] { .Gone => .Gone, .Fine => .Fine, .Stops(f) => {
+                let values: Map<u64, u64> = Map.new()
+                for j in s.blocks[n].joins { let is = UNNAMED; for x in j.from { if x.0 == b { is = x.1 } }; values.insert(j.to, is) }
+                if f.before(mut t, e, .Put(values), c.free) is .Some(f) { .Stops(f.clone()) } else { .Fine }
+            } }
+            now = match (now, there) { (.Gone, x) => x, (x, .Gone) => x, (.Stops(f), .Stops(o)) => .Stops(f.or(o)), _ => .Fine }
+        }
+        let i = s.blocks[b].moves.len()
+        while i > 0 {
+            i -= 1
+            let change: Change = .Put(Map.new())
+            match s.blocks[b].moves[i] {
+                .Load { to, at, width, member, .. } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
+                .Store { at, is, width, .. } => change = if width == 0 { .Fill(at) } else { .Store { at, is, width } },
+                .Fill { at, .. } => change = .Fill(at),
+                .Within { .. } => {},
+                .Call { to, function, args, .. } => {
+                    if to != NO_VALUE && now is .Stops(f) { now = if f.before(mut t, e, .Put(one(to, UNNAMED)), c.free) is .Some(f) { .Stops(f.clone()) } else { .Fine } }
+                    if e.kinds[function] == .Outside { change = .Outside([t.object(a) for a in args if a != UNNAMED]) }
+                    else if e.kinds[function] == .Inside && !e.pure[function] {
+                        let hits: Vec<(u64, i64)> = []
+                        for (p, off) in e.through[function] { if p < args.len() && args[p] != UNNAMED { hits.push((t.object(args[p]), if off == ANYWHERE { ANYWHERE } else { off + t.off(args[p]) })) } }
+                        change = .Call { to: function, hits }
+                    }
+                },
+            }
+            if now is .Stops(f) { now = if f.before(mut t, e, change, c.free) is .Some(f) { .Stops(f.clone()) } else { .Fine } }
+            if s.blocks[b].moves[i] is .Call { function, args, .. } && !(now is .Gone) && c.stops[function] is .Some(f) {
+                let ask = [if x == UNNAMED { UNNAMED } else { t.given(x, args) } for x in f.ask]
+                if ask.any({ x => t.is_free(x, c.free) }) { continue }
+                let here = Forbidden { never: f.never, ask: move ask, by: f.by }
+                now = .Stops(if now is .Stops(after) { here.and(after) } else { here })
+            }
+        }
+        ahead[b] = move now
+    }
+    match ahead[0] {
+        .Stops(f) => .Some(Forbidden { never: f.never, ask: [if x != UNNAMED && t.is_private(x) { UNNAMED } else { x } for x in f.ask], by: f.by }),
+        _ => .None,
+    }
+}
+
+/// For the contract.
+pub fn Graph.critical_claim(g: Graph, id: u64) -> Option<rules.CriticalClaim> {
+    let c = g.critical
+    let out = rules.CriticalClaim { used: if c.used.contains(id) && c.stops[id] is .None { .Some(true) } else { .None } }
+    if c.turns.lookup(id) is .Some(n) { out.turns = if n > 0 { "on" } else { "off" } }
+    if c.gives.lookup(id) is .Some((object, _)) {
+        out.allows = g.functions[id].params[object].clone()
+        out.allowed = [g.terms.texts[name].split(" ")[0].clone() for name in c.free.items_view()]
+        out.allowed.sort()
+    }
+    if c.stops[id] is .Some(f) {
+        out.forbidden = if f.never { "always" } else { "unless allowed" }
+        out.by = g.functions[f.by].name.clone()
+        if !f.never { out.kind = c.kind.clone() }
+        // Some of the names alone would say that these are all.
+        for x in f.ask { if x != UNNAMED && g.said(id, x) is .Some(name) { out.asks.push(name.clone()) } else { out.asks = []; break } }
+        out.asks.sort()
+    }
+    if out == (rules.CriticalClaim {}) { .None } else { .Some(out) }
+}
+/// Where Postgres does what seems to be forbidden, one line each.
+pub fn Graph.critical_breaches(g: Graph) -> str {
+    let out = ""
+    for id in 0..g.functions.len() { if g.critical.used.lookup(id) is .Some((by, line)) {
+        let what = if g.critical.doubted.lookup(id) is .Some(f) { "not claimed\t${g.functions[f].name}" } else if g.critical.stops[id] is .Some(f) { "asserted\t${g.functions[f.by].name}" } else { continue }
+        out.push("critical\t${g.functions[id].name}\t$what\t${g.functions[by].name}:$line\n")
+    } }
+    out
+}
+/// For `--evidence`.
+pub fn Graph.critical_in_words(g: Graph, id: u64) -> str {
+    let c = g.critical
+    if id >= c.stops.len() { return "" }
+    let out = if c.stops[id] is .Some(f) { "  in a critical section: ${if f.never { "never" } else { "if allowed: ${std.text.join([g.said(id, x) ?? "?" for x in f.ask], ", ")}" }}, because of ${g.functions[f.by].name}\n" } else { "" }
+    if c.used.lookup(id) is .Some((by, line)) { out.push("  is called in a critical section: ${g.functions[by].name}:$line\n") }
+    if c.turns.lookup(id) is .Some(n) { out.push(if n > 0 { "  begins a critical section\n" } else { "  ends a critical section\n" }) }
+    if c.gives.contains(id) { out.push("  gives leave in a critical section\n") }
+    out
+}
