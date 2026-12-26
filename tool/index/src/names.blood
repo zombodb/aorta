@@ -215,16 +215,18 @@ pub fn names_in(dir: str, paths: base.Paths, library: bool) -> Names needs { std
     let x = Names {}
     if !std.sys.Fs.exists(dir)? { return x }
     for f in base.files_in(dir)? { x.read("$dir/$f", base.read("$dir/$f")?, false) }
-    if library { x.read_map(library_map(dir, paths)?) }
+    if library { x.read_map(library_map(paths)?) }
     x
 }
-/// What Blood's own library declares. `dir` is in some package, which Blood wants.
-pub fn library_map(dir: str, paths: base.Paths) -> str needs { std.sys.Fs, std.sys.Process } fails { base.Stop, std.sys.IoError } {
+/// What Blood's own library declares. An empty workspace keeps Blood from reading the bindings to list just `std`.
+pub fn library_map(paths: base.Paths) -> str needs { std.sys.Fs, std.sys.Process } fails { base.Stop, std.sys.IoError } {
     let version = base.output_of("blood --version", paths.run_blood(["--version"]), "")?
-    let kept = "${paths.shared}/names/${base.key_of([version])}.txt"
+    let dir = "${paths.shared}/names"
+    let kept = "$dir/${base.key_of([version])}.txt"
     if !std.sys.Fs.exists(kept)? {
-        std.sys.Fs.make_dir_all(base.above(kept))?
-        base.put(kept, base.output_of("blood map std", paths.run_blood(["map", "--sig", "std"]), base.above(dir))?)?
+        std.sys.Fs.make_dir_all(dir)?
+        base.put("$dir/workspace.blood", "Workspace { members: [] }\n")?
+        base.put(kept, base.output_of("blood map std", paths.run_blood(["map", "--sig", "std"]), dir)?)?
     }
     base.read(kept)?
 }

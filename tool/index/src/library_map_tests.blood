@@ -1,0 +1,25 @@
+namespace index
+
+/// For the map, report where Blood was run.
+priv layer MapDirectory: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let text = if cmd.args.contains("--version") { "v1" } else { cmd.cwd.clone() }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+test "only a missing library map needs an empty workspace" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        provide { MapDirectory } {
+            let paths = base.Paths { root: "", fixed: [], rules: "", testing: "", templates: "", shared: "/h", blood: "blood" }
+            let manifest = "/h/names/workspace.blood"
+            assert library_map(paths)? == "/h/names"
+            assert base.read(manifest)?.trim() == "Workspace { members: [] }"
+            std.sys.Fs.remove(manifest)?
+            std.sys.write_text("/h/names/${base.key_of(["v1"])}.txt", "saved")?
+            assert library_map(paths)? == "saved"
+            assert !std.sys.Fs.exists(manifest)?
+        }
+    }
+}
