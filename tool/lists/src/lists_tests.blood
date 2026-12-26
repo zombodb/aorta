@@ -46,7 +46,7 @@ const HEADER: str = """
     typedef struct Append { Plan plan; List *subplans; List *names pg_node_attr(ignore); } Append;
     typedef struct RelationData { int id; } RelationData;
     typedef struct RelationData *Relation;
-    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; List *holes; List *whole; List *firsts; List *cases; List *checked; List *named; List *states; List *sure; List *either; List *later; List *known; } Query;
+    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; List *holes; List *whole; List *firsts; List *cases; List *checked; List *named; List *states; List *sure; List *either; List *later; List *known; List *nested; } Query;
     extern List *names_of(Query *q, List *plans);
     extern List *rels_of(void);
     extern List *given(List *private);
@@ -97,6 +97,7 @@ const CODE: str = """
         if (!w) return;
         q->checked = lappend(q->checked, w); w = NULL; w = makeNode(Var); q->checked = lappend(q->checked, w); }
     void either(Query *q, Var *v) { Var *w = q->no ? v : NULL; q->either = lappend(q->either, q->no ? makeNode(Var) : NULL); q->later = lappend(q->later, w); }
+    void nested(Query *q) { q->nested = list_make2(NIL, makeNode(Var)); }
     void known(Query *q) { foreach(lc, q->known) { Var *v = lfirst_node(Var, lc); int n = v ? v->varno : 0; } }
     Plan *state_of(Var *v, int flags) { if (v == NULL) return NULL; return makeNode(Plan); }
     void states(Query *q) { foreach(lc, q->gaps) { Var *v = lfirst(lc); Plan *p; p = state_of(v, 0); q->states = lappend(q->states, p); } }
@@ -211,6 +212,8 @@ test "NULL among the elements" {
     assert (all.lookup("Query.either") ?? "none").ends_with(" or NULL")
     assert (all.lookup("Query.later") ?? "none").ends_with(" or NULL")
     assert (all.lookup("Query.known") ?? "none").ends_with(" or NULL")
+    // An empty list in a list.
+    assert (all.lookup("Query.nested") ?? "none").ends_with(" or NULL")
     // A function that gives NULL for a NULL passes it on, and not the type.
     assert all.lookup("Query.states") == .Some("Node * or NULL")
 }

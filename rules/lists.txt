@@ -11,7 +11,7 @@
 18 19	AddRelationNotNullConstraints(existing_constraints)	char *
 18 19	AddRelationNotNullConstraints(old_notnulls)	CookedConstraint *
 15 16 17 18 19	Agg.chain	Agg *
-15 16 17 18 19	Agg.groupingSets	List *
+15 16 17 18 19	Agg.groupingSets	List * or NULL
 16 17 18 19	AggInfo.aggrefs	Aggref *
 15 16 17 18 19	AggPath.groupClause	SortGroupClause *
 15 16 17 18 19	AggPath.qual	Node *
@@ -92,7 +92,7 @@
 15 16 17 18 19	ArrayExpr.elements	Node *
 15 16 17 18 19	BaseBackupCmd.options	DefElem *
 15 16 17 18 19	BeginCopyFrom(attnamelist)	Node *
-15 16 17 18 19	BeginCopyFrom(options)	DefElem *
+15 16 17 18 19	BeginCopyFrom(options)	DefElem * or NULL
 15 16 17 18 19	BeginCopyTo(attnamelist)	Node *
 15 16 17 18 19	BeginCopyTo(options)	DefElem *
 15 16 17 18 19	BitmapAnd.bitmapplans	Plan *
@@ -227,7 +227,7 @@
 15 16 17 18 19	CustomScan.custom_scan_tlist	Node *
 15 16 17 18 19	CustomScanState.custom_ps	PlanState *
 15 16 17 18 19	DeconstructQualifiedName(names)	String *
-15 16 17 18 19	DefineAggregate(args)	Node *
+15 16 17 18 19	DefineAggregate(args)	Node * or NULL
 15 16 17 18 19	DefineAggregate(name)	String *
 15 16 17 18 19	DefineAggregate(parameters)	DefElem *
 15 16 17 18 19	DefineCollation(names)	String *
@@ -236,7 +236,7 @@
 15 16 17 18 19	DefineOperator(names)	String *
 15 16 17 18 19	DefineOperator(parameters)	DefElem *
 15 16 17 18 19	DefineQueryRewrite(action)	Query *
-15 16 17 18 19	DefineStmt.args	Node *
+15 16 17 18 19	DefineStmt.args	Node * or NULL
 15 16 17 18 19	DefineStmt.definition	DefElem *
 15 16 17 18 19	DefineStmt.defnames	String *
 15 16 17 18 19	DefineTSConfiguration(names)	String *
@@ -364,7 +364,7 @@
 15 16 17 18 19	ForeignPath.fdw_private	Node *
 17 18 19	ForeignPath.fdw_restrictinfo	RestrictInfo *
 15 16 17 18 19	ForeignScan.fdw_exprs	Node *
-15 16 17 18 19	ForeignScan.fdw_private	Node *
+15 16 17 18 19	ForeignScan.fdw_private	Node * or NULL
 15 16 17 18 19	ForeignScan.fdw_recheck_quals	Expr *
 15 16 17 18 19	ForeignScan.fdw_scan_tlist	TargetEntry *
 15 16 17 18 19	ForeignServer.options	DefElem *
@@ -533,7 +533,7 @@
 15 16 17 18 19	MinMaxExpr.args	Node *
 15 16 17 18 19	ModifyTable.arbiterIndexes	Oid
 15 16 17 18 19	ModifyTable.exclRelTlist	TargetEntry *
-15 16 17 18 19	ModifyTable.fdwPrivLists	List *
+15 16 17 18 19	ModifyTable.fdwPrivLists	List * or NULL
 15 16 17 18 19	ModifyTable.mergeActionLists	List *
 17 18 19	ModifyTable.mergeJoinConditions	Node *
 15 16 17 18 19	ModifyTable.onConflictCols	int
@@ -660,7 +660,7 @@
 15 16 17 18 19	PlannerInfo.join_info_list	SpecialJoinInfo *
 15 16 17 18 19	PlannerInfo.join_rel_list	RelOptInfo *
 15 16 17 18 19	PlannerInfo.minmax_aggs	MinMaxAggInfo *
-15 16 17 18 19	PlannerInfo.multiexpr_params	List *
+15 16 17 18 19	PlannerInfo.multiexpr_params	List * or NULL
 18 19	PlannerInfo.partPruneInfos	PartitionPruneInfo *
 15 16 17 18 19	PlannerInfo.part_schemes	PartitionSchemeData *
 15 16 17 18 19	PlannerInfo.placeholder_list	PlaceHolderInfo *
@@ -681,7 +681,7 @@
 15 16 17 18 19	PrepareStmt.argtypes	TypeName *
 15 16 17 18 19	ProcedureCreate(parameterDefaults)	Node *
 18 19	ProcedureCreate(trfoids)	Oid
-15 16 17 18 19	ProcessCopyOptions(options)	DefElem *
+15 16 17 18 19	ProcessCopyOptions(options)	DefElem * or NULL
 15 16 17 18 19	PublicationRelInfo.columns	String *
 15 16 17 18 19	PublicationTable.columns	String *
 15 16 17 18 19	QualifiedNameGetCreationNamespace(names)	Node *
@@ -715,7 +715,7 @@
 15 16 17 18 19	RangeTblEntry.joinleftcols	int
 15 16 17 18 19	RangeTblEntry.joinrightcols	int
 15 16 17 18 19	RangeTblEntry.securityQuals	Node *
-15 16 17 18 19	RangeTblEntry.values_lists	List *
+15 16 17 18 19	RangeTblEntry.values_lists	List * or NULL
 15 16 17 18 19	RangeTblFunction.funccolcollations	Oid
 15 16 17 18 19	RangeTblFunction.funccolnames	String *
 15 16 17 18 19	RangeTblFunction.funccoltypes	Oid
@@ -771,7 +771,7 @@
 18 19	ReturningClause.options	ReturningOption *
 15 16 17 18 19	RewriteRule.actions	Query *
 15 16 17 18 19	RollupData.groupClause	SortGroupClause *
-15 16 17 18 19	RollupData.gsets	List *
+15 16 17 18 19	RollupData.gsets	List * or NULL
 15 16 17 18 19	RollupData.gsets_data	GroupingSetData *
 15 16 17 18 19	RowCompareExpr.inputcollids	Oid
 15 16 17 18 19	RowCompareExpr.largs	Node * or NULL
@@ -787,7 +787,7 @@
 15 16 17 18 19	SampleScanState.args	ExprState * or NULL
 15 16 17 18 19	ScalarArrayOpExpr.args	Node *
 17 18 19	SearchPathMatcher.schemas	Oid
-15 16 17 18 19	SelectStmt.distinctClause	Node *
+15 16 17 18 19	SelectStmt.distinctClause	Node * or NULL
 15 16 17 18 19	SelectStmt.fromClause	Node *
 15 16 17 18 19	SelectStmt.groupClause	Node *
 15 16 17 18 19	SelectStmt.lockingClause	LockingClause *
@@ -864,7 +864,7 @@
 15 16 17 18 19	VacuumRelation.va_cols	String *
 15 16 17 18 19	VacuumStmt.options	DefElem *
 15 16 17 18 19	VacuumStmt.rels	VacuumRelation *
-15 16 17 18 19	ValuesScan.values_lists	List *
+15 16 17 18 19	ValuesScan.values_lists	List * or NULL
 15 16 17 18 19	VariableSetStmt.args	Node *
 15 16 17 18 19	ViewStmt.aliases	String *
 15 16 17 18 19	ViewStmt.options	DefElem *
@@ -900,7 +900,7 @@
 15 16 17 18 19	addRangeTableEntryForValues(colcollations)	Oid
 15 16 17 18 19	addRangeTableEntryForValues(coltypes)	Oid
 15 16 17 18 19	addRangeTableEntryForValues(coltypmods)	int
-15 16 17 18 19	addRangeTableEntryForValues(exprs)	List *
+15 16 17 18 19	addRangeTableEntryForValues(exprs)	List * or NULL
 15 16 17 18 19	addTargetToSortList()	SortGroupClause *
 15 16 17 18 19	addTargetToSortList(sortlist)	SortGroupClause *
 15 16 17 18 19	addTargetToSortList(targetlist)	TargetEntry *
@@ -1185,7 +1185,7 @@
 15 16 17 18 19	initial_cost_mergejoin(outersortkeys)	PathKey *
 15 16 17 18 19	innerrel_is_unique(restrictlist)	RestrictInfo *
 18	innerrel_is_unique_ext(restrictlist)	RestrictInfo *
-15 16 17 18 19	interpret_function_parameter_list(parameters)	Node *
+15 16 17 18 19	interpret_function_parameter_list(parameters)	Node * or NULL
 15 16 17 18 19	is_redundant_derived_clause(clauselist)	RestrictInfo *
 15 16 17 18 19	is_redundant_with_indexclauses(indexclauses)	IndexClause *
 15 16 17 18 19	join_search_hook(#2)	RelOptInfo * or NULL
@@ -1341,7 +1341,7 @@
 15 16 17 18 19	makeVacuumRelation(va_cols)	String *
 18 19	make_SAOP_expr(exprs)	Node *
 15 16 17 18 19	make_agg(chain)	Node *
-15 16 17 18 19	make_agg(groupingSets)	List *
+15 16 17 18 19	make_agg(groupingSets)	List * or NULL
 15 16 17 18 19	make_agg(qual)	Node *
 15 16 17 18 19	make_agg(tlist)	TargetEntry *
 15 16 17 18 19	make_andclause(andclauses)	Node *
@@ -1483,7 +1483,7 @@
 15 16 17 18 19	transformDistinctClause()	SortGroupClause *
 15 16 17 18 19	transformDistinctClause(sortClause)	SortGroupClause *
 15 16 17 18 19	transformDistinctOnClause()	SortGroupClause *
-15 16 17 18 19	transformDistinctOnClause(distinctlist)	Node *
+15 16 17 18 19	transformDistinctOnClause(distinctlist)	Node * or NULL
 15 16 17 18 19	transformDistinctOnClause(sortClause)	SortGroupClause *
 15 16 17 18 19	transformExpressionList()	Node *
 15 16 17 18 19	transformExpressionList(exprlist)	Node * or NULL

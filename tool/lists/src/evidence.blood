@@ -359,7 +359,7 @@ priv fn Source.callback(s: Source, r: Reader, t: [Token], p: Part) -> str {
 priv fn Source.puts(s: Source, home: str, r: Reader, t: [Token], p: Part, mut e: Evidence) {
     let k = s.known(r, t, p)
     let q = unwrapped(t, p)
-    if q.to - q.from == 1 && t[q.from].text == "NULL" { e.may_be_null(home); return }
+    if is_null(t, q) { e.may_be_null(home); return }
     // `r->name ? makeString(r->name) : NULL`
     if choice(t, q) is .Some((yes, no)) { s.puts(home, r, t, yes, mut e); s.puts(home, r, t, no, mut e); return }
     // `lappend(result, ExecInitExpr(lfirst(l), parent))`: where the one list has a NULL, so has the other.
@@ -406,7 +406,8 @@ priv fn end_of_value(t: [Token], from: u64) -> u64 {
     while end < t.len() && t[end].text != ";" && t[end].text != "," { end = if t[end].text == "(" { past(t, end, t.len()) } else { end + 1 } }
     end
 }
-priv fn is_null(t: [Token], p: Part) -> bool { let p = unwrapped(t, p); p.to == p.from + 1 && t[p.from].text == "NULL" }
+/// An empty list is NULL, also as an element of another.
+priv fn is_null(t: [Token], p: Part) -> bool { let p = unwrapped(t, p); p.to == p.from + 1 && (t[p.from].text == "NULL" || t[p.from].text == "NIL") }
 /// The two sides of `c ? a : b`.
 priv fn choice(t: [Token], p: Part) -> Option<(Part, Part)> {
     let (i, asked, depth): (u64, u64, u64) = (p.from, 0, 0)

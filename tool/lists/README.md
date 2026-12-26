@@ -65,4 +65,4 @@ Of 25 others, picked at random with only their NULLs in mind, one was wrong: `Ta
 
 `or NULL` is often too careful. `OpExpr.args` has it though nothing puts a NULL there: one reader, in PL/pgSQL, looks out for it.
 
-It does not see what macros put into lists, and what comes out of a list that was cast to something else before. It finds a NULL only where somebody writes `NULL` or compares an element with it, and not what a function returns for reasons of its own.
+It does not see what macros put into lists, and what comes out of a list that was cast to something else before. It finds a NULL only where somebody writes `NULL` or `NIL` or compares an element with it, and not what a function returns for reasons of its own.
