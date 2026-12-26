@@ -43,7 +43,7 @@ fn same_place(a: view pgapi.HeapTuple, b: view pgapi.HeapTuple) -> bool needs { 
     x.ip_posid == y.ip_posid && x.ip_blkid.bi_lo == y.ip_blkid.bi_lo
 }
 fn is_cached(id: u32) -> bool needs { pgapi.Transaction } fails { aorta.Error } {
-    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgsys.RELOID.to_i64().to_i32(), number(id))? else { return false }
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgapi.RELOID, number(id))? else { return false }
     pgapi.Transaction.ReleaseSysCache(move t)
     true
 }
@@ -51,7 +51,7 @@ fn is_cached(id: u32) -> bool needs { pgapi.Transaction } fails { aorta.Error } 
 /// still open: it ends the process.
 struct Seen { rows: i32, in_table: bool, copied: bool }
 fn look(cx: view pgapi.MemoryContext) -> Option<Seen> needs { pgsys.Raw, pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
-    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgsys.RELOID.to_i64().to_i32(), number(PG_CLASS))? else { return .None }
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgapi.RELOID, number(PG_CLASS))? else { return .None }
     defer pgapi.Transaction.ReleaseSysCache(move t)
     let r = pgapi.table_open(pg_class(), pgapi.AccessShareLock {})?
     defer pgapi.table_close(move r, pgapi.AccessShareLock {})

@@ -43,7 +43,7 @@ pub fn a_record(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error
         errdefer pgapi.Backend.LockBufferUnlockExclusive(move locked)
         let record = pgapi.Backend.XLogBeginInsert()?
         { errdefer pgapi.Backend.XLogResetInsertion(move record)
-            pgapi.Backend.XLogRegisterBuffer(0, locked, 0, mut record)?
+            pgapi.Backend.XLogRegisterBuffer(0, locked, pgapi.REGBUF_STANDARD, mut record)?
             pgapi.Backend.XLogSetRecordFlags(1, record) }
         let _ = pgapi.Backend.XLogInsert(1, 0, move record)?
     }
@@ -57,18 +57,18 @@ pub fn only_if_it_got_the_lock(lock: view pgapi.LWLock) -> bool needs { pgapi.Ba
     pgapi.Backend.LWLockRelease(move held)?
     true
 }
-pub fn queries(sql: view pgapi.CString) -> i32 needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
+pub fn queries(sql: view pgapi.CString) -> bool needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let (_, spi) = pgapi.Transaction.SPI_connect()?
     defer pgapi.Backend.SPI_finish(move spi)?
-    pgapi.Transaction.SPI_execute(sql, true, 0, spi)? + pgapi.Transaction.SPI_execute_with_args(sql, 0, .None, .None, .None, true, 0, spi)?
+    pgapi.Transaction.SPI_execute(sql, true, 0, spi)? == pgapi.SPI_OK_SELECT && pgapi.Transaction.SPI_execute_with_args(sql, 0, .None, .None, .None, true, 0, spi)? == pgapi.SPI_OK_SELECT
 }
 /// A worker has no transaction until it starts one.
 pub fn a_worker(name: view pgapi.CString) needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
-    pgapi.Backend.BackgroundWorkerInitializeConnection(.Some(name), .None, 0)?
+    pgapi.Backend.BackgroundWorkerInitializeConnection(.Some(name), .None, pgapi.BgworkerBypassFlags.none())?
     let begun = pgapi.Backend.StartTransactionCommand()?
     pgapi.Backend.CommitTransactionCommand(move begun)?
 }
-pub fn waits(latch: pgapi.Lasting<pgapi.Latch>) -> i32 needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.WaitLatch(.Some(latch), 1, 0, 0)? }
+pub fn waits(latch: pgapi.Lasting<pgapi.Latch>) -> bool needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.WaitLatch(.Some(latch), pgapi.WL_LATCH_SET.or(pgapi.WL_EXIT_ON_PM_DEATH), 0, 0)?.has(pgapi.WL_LATCH_SET) }
 pub fn all_catalog_rows(oid: pgsys.Oid, cx: view pgapi.MemoryContext) -> i32 needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let r = pgapi.table_open(oid, pgapi.AccessShareLock {})?
     defer pgapi.table_close(move r, pgapi.AccessShareLock {})
@@ -142,4 +142,21 @@ pub fn ended_and_left(library: view pgapi.CString, function: view pgapi.CString,
     let p = pgapi.Transaction.CreateParallelContext(library, function, 2)?
     pgapi.Backend.DestroyParallelContext(move p)
     let _ = pgapi.Backend.makeStringInfo(cx)?
+}
+
+/// Flags of one kind together, and none.
+pub fn a_table_with_flags(name: view pgapi.CString, info: view pgapi.HASHCTL, strings: bool, cx: view pgapi.MemoryContext) -> bool needs { pgapi.Backend } fails { aorta.Error } {
+    let flags = pgapi.HASH_ELEM.or(if strings { pgapi.HASH_STRINGS } else { pgapi.HASH_BLOBS })
+    pgapi.Backend.hash_destroy(move pgapi.Backend.hash_create(name, 16, info, flags, cx)?)
+    flags.has(pgapi.HASH_STRINGS) && flags != pgapi.HashFlags.none()
+}
+/// A number of C as one of its names, with a way out for those without.
+pub fn which_way(d: pgapi.ScanDirection) -> i32 { match d.case() { .ForwardScanDirection => 1, .BackwardScanDirection => -1, _ => 0 } }
+/// Numbers that come from elsewhere: a member that C calls a `char`, and a lock mode.
+pub fn has_columns(kind: u8) -> bool { pgapi.Relkind.from_number(kind) is .Some(k) && (k == pgapi.RELKIND_RELATION || k == pgapi.RELKIND_VIEW) }
+pub fn locked_as_told(oid: pgsys.Oid, mode: i32) -> bool needs { pgapi.Transaction } fails { aorta.Error } {
+    let .Some(m) = pgapi.AnyLock.from_number(mode) else { return false }
+    pgapi.Transaction.LockRelationOid(oid, m)?
+    pgapi.Transaction.LockRelationOid(oid, pgapi.AccessShareLock {})?
+    m > pgapi.AnyLock.of(pgapi.AccessShareLock {})
 }
