@@ -87,6 +87,10 @@ test "what C has a wider type for does not go through a narrower parameter" {
     let all = found("typedef uint64 Right;\n#define RIGHT_READ 0x01\n#define RIGHT_WRITE 0x02\n", "void check(Right r) { }\nvoid may(Right r) { }\nvoid part(int n) { }\nvoid a(void) { check(RIGHT_READ); check(RIGHT_READ | RIGHT_WRITE); may(RIGHT_READ); may(RIGHT_WRITE | RIGHT_READ); part(RIGHT_READ); part(RIGHT_WRITE); }\n", "void check(Right)\nvoid may(Right)\nvoid part(int)", "alias\tRight\tuint64\n")
     assert all.any({ f => f.family == "Right" && f.used == ["check.0", "may.0"] && f.not_in == ["part.0"] })
 }
+test "constants that fit in with two groups go to the nearer one" {
+    let all = found("#define RE_FIRST 1\n#define RE_SECOND 2\n#define RE_THIRD 4\n#define RE_BAD 1\n#define RE_WORSE 2\n#define RE_WORST 3\n#define RE_NAME 101\n#define RE_NUMBER 102\n", "int start(int flags)\n{\n\tif (flags & RE_FIRST)\n\t\treturn 1;\n\treturn (flags & RE_SECOND) != 0;\n}\nvoid say(int code)\n{\n\tif (code == RE_NAME || code == RE_NUMBER)\n\t\tname();\n}\nvoid stop(int code)\n{\n\tif (code == RE_BAD || code == RE_WORSE)\n\t\tend();\n}\nvoid a(void) { start(RE_FIRST | RE_SECOND); start(RE_THIRD | RE_FIRST); stop(RE_BAD); stop(RE_WORSE); say(RE_NAME); say(RE_NUMBER); }\n", "int start(int)\nvoid say(int)\nvoid stop(int)")
+    assert told(all).contains("RE_BAD RE_WORSE RE_WORST RE_NAME RE_NUMBER: say.0 stop.0")
+}
 test "numbers in a row are no flags, whatever tests them as bits" {
     let all = found("#define STEP_A 1\n#define STEP_B 2\n#define STEP_C 3\n#define STEP_D 4\n#define STEP_E 5\n", "int start(int flags)\n{\n\tif (flags & STEP_A)\n\t\treturn 1;\n\treturn (flags & STEP_B) != 0;\n}\nvoid a(void) { start(STEP_A | STEP_B); }\n", "int start(int)")
     assert told(all) == ""

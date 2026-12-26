@@ -118,6 +118,13 @@ priv fn Finder.clash(f: Finder, members: Vec<u32>) -> bool {
     real.any({ m => !seen.insert(f.number(m)) })
 }
 
+/// How far apart the nearest two of these are in their block.
+priv fn Finder.distance(f: Finder, a: Vec<u32>, b: Vec<u32>) -> u64 {
+    let least = NONE - 1
+    for x in a { for y in b { let (p, q) = ((f.spot.lookup(x) ?? (0, 0)).1, (f.spot.lookup(y) ?? (0, 0)).1); let away = if p > q { p - q } else { q - p }; if away < least { least = away } } }
+    least
+}
+
 /// Puts constants together that go to the same places, and with them the rest of their block that has the same first words.
 priv fn Finder.cluster(mut f: Finder) {
     let up: Map<u32, u32> = Map.new()
@@ -153,18 +160,19 @@ priv fn Finder.cluster(mut f: Finder) {
             }
             here.push(Family { prefix, members, stretch: false })
         }
-        // Groups with the same first words are one, unless they have the same numbers.
+        // Groups with the same first words are one, unless they have the same numbers. Of two that it can go to, the nearer one gets it.
         here.sort_by { a, b => if a.prefix.len() != b.prefix.len() { a.prefix.len().cmp(b.prefix.len()) } else { b.members.len().cmp(a.members.len()) } }
         let kept: Vec<Family> = []
         for g in here {
-            let into: Option<u64> = .None
+            let (into, near): (Option<u64>, u64) = (.None, NONE)
             for k in 0..kept.len() {
                 if kept[k].prefix.is_empty() || !starts_with(g.prefix, kept[k].prefix) { continue }
                 let both = kept[k].members.clone()
                 for m in g.members { put_new(mut both, m) }
-                if !f.clash(both) { into = .Some(k); kept[k].members = move both; break }
+                let away = f.distance(kept[k].members, g.members)
+                if !f.clash(both) && away < near { into = .Some(k); near = away }
             }
-            if into is .None { kept.push(g.clone()) }
+            if into is .Some(k) { for m in g.members { put_new(mut kept[k].members, m) } } else { kept.push(g.clone()) }
         }
         for k in 0..kept.len() {
             let g = kept[k].clone()
@@ -453,7 +461,8 @@ priv fn Finder.report(f: Finder, flags: Set<u64>, wanted: Set<u64>, named: Set<s
                     used.push(place)
                     if at < f.s.written[w].params.len() { let name = f.s.words.text(f.s.written[w].params[at]); params.insert(name.clone(), (params.lookup(name) ?? 0) + 1) }
                 },
-                .Called(name) => if at != RESULT { used.push("@${f.s.words.text(name)}.$at") },
+                // For what has a type in C, a callback says so itself.
+                .Called(name) => if at != RESULT && by_type == "" { used.push("@${f.s.words.text(name)}.$at") },
                 .Member => {},
             }
         }
