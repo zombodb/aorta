@@ -15,6 +15,7 @@ typedef struct Sheet { int n; } Sheet;
 typedef struct Tree { int n; } Tree;
 typedef struct Pair { int n; } Pair;
 typedef struct Kit { int n; } Kit;
+typedef struct Stub { int n; } Stub;
 extern Rel *planner_rel(Planner *planner, int n);
 extern Item *rel_item(Rel *rel);
 extern void planner_grow(Planner *planner);
@@ -38,6 +39,8 @@ extern void kit_fill(Kit *kit);
 extern void pair_join(Pair *pair, Pair *other);
 extern void pair_swap(Pair *pair, Pair *other);
 extern void tree_grow(Tree *tree);
+extern Item *tree_item(Tree *tree);
+extern void stub_grow(Stub *stub);
 typedef void (*plan_hook_type)(Planner *planner, Rel *rel, Sheet *sheet, int n);
 extern plan_hook_type plan_hook;
 typedef struct Routine { int (*estimate)(Planner *planner, Rel *rel, Sheet *sheet); int (*pack)(Kit *kit); } Routine;
@@ -69,6 +72,8 @@ void kit_fill(Kit *kit) { }
 void pair_join(Pair *pair, Pair *other) { }
 void pair_swap(Pair *pair, Pair *other) { }
 void tree_grow(Tree *tree) { }
+Item *tree_item(Tree *tree) { return 0; }
+void stub_grow(Stub *stub) { }
 plan_hook_type plan_hook;
 """
 /// One contract. `more` are its fields after the usual ones.
@@ -111,6 +116,8 @@ test "what Postgres hands over comes by a handle if calls make its earlier resul
             rule("pair_join", "void (Pair *, Pair *)", "void", "${thing("pair", CHANGES)},${thing("other", "")}", "")
             rule("pair_swap", "void (Pair *, Pair *)", "void", "${thing("pair", CHANGES)},${thing("other", "")}", "")
             rule("tree_make", "Tree *(void)", "allocated", "", ",\"null\":\"never\"")
+            rule("tree_item", "Item *(Tree *)", "borrowed", thing("tree", ""), from("tree"))
+            rule("stub_grow", "void (Stub *)", "void", thing("stub", CHANGES), "")
             rule("tree_grow", "void (Tree *)", "void", thing("tree", CHANGES), "")
             std.json.encode(called)
             std.json.encode(member)
@@ -144,6 +151,8 @@ fn rel_perhaps(rel: Option<view Rel>);
 fn sheet_wipe(sheet: Sheet);
 pub fn Backend.sheet_first(planner: Planner) -> view Sheet from { planner } needs { Backend } {
 """) == []
+        // No function finds anything in a stub.
+        assert api.contains("fn stub_grow(stub: Stub);")
         // No function could take the handle of a pair, since the other argument can come from it.
         assert missing(api, """
 fn pair_join(pair: Pair, other: Pair);

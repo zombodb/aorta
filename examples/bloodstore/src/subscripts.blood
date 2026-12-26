@@ -27,8 +27,8 @@ fn wrong_at(p: std.ffi.MutPtr<pgsys.ParseState>, e: std.ffi.MutPtr<pgsys.Node>, 
 }
 
 pub layer Steps: pgapi.SubscriptExecSteps_calls needs { pgsys.Raw, aorta.Mem } {
-    fn sbs_fetch(state: pgapi.ExprState, mut op: pgapi.Exclusive<pgapi.ExprEvalStep>, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) fails { aorta.Error } {
-        let ((step, s), here) = (opened_step(op.it()), aorta.here())
+    fn sbs_fetch(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) fails { aorta.Error } {
+        let ((step, s), here) = (opened_step(op), aorta.here())
         let cx = here.cx()
         match value_of(cx, Store.stored_from_datum(cx, step.resvalue.read())?, aorta.Text.from_datum(cx, s.upperindex.read()).as_str()?)? {
             .Some(value) => step.resvalue.write(cx.text(value)?.datum())
@@ -39,8 +39,8 @@ pub layer Steps: pgapi.SubscriptExecSteps_calls needs { pgsys.Raw, aorta.Mem } {
 /// Postgres does without this one if it is not there.
 pub layer Check: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { pgsys.Raw, aorta.Mem } {
     /// Whether there is anything to do.
-    fn sbs_check_subscripts(state: pgapi.ExprState, mut op: pgapi.Exclusive<pgapi.ExprEvalStep>, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) -> bool fails { aorta.Error } {
-        let (step, s) = opened_step(op.it())
+    fn sbs_check_subscripts(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) -> bool fails { aorta.Error } {
+        let (step, s) = opened_step(op)
         if !s.upperindexnull.read() { return true }
         if s.isassignment { fail aorta.Error.new(pgsys.ERRCODE_NULL_VALUE_NOT_ALLOWED, "bloodstore subscript in assignment must not be null") }
         step.resnull.write(true)
@@ -49,8 +49,8 @@ pub layer Check: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { pgs
 }
 pub layer Assign: pgapi.SubscriptExecSteps_sbs_assign_calls needs { pgsys.Raw, aorta.Mem } {
     /// A map that is NULL becomes one with this pair.
-    fn sbs_assign(state: pgapi.ExprState, mut op: pgapi.Exclusive<pgapi.ExprEvalStep>, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) fails { aorta.Error } {
-        let ((step, s), here) = (opened_step(op.it()), aorta.here())
+    fn sbs_assign(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) fails { aorta.Error } {
+        let ((step, s), here) = (opened_step(op), aorta.here())
         let cx = here.cx()
         let value: Option<view str> = if s.replacenull { .None } else { .Some(aorta.Text.from_datum(cx, s.replacevalue).as_str()?) }
         let pair = Store.one(aorta.Text.from_datum(cx, s.upperindex.read()).as_str()?, value)

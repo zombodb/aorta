@@ -38,8 +38,8 @@ pub layer SixSubscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExe
 }
 priv fn state_of(op: pgsys.ExprEvalStep) -> pgsys.SubscriptingRefState needs { pgsys.Raw } { op.d.sbsref.state.read() }
 pub layer SixCheck: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { pgsys.Raw } {
-    fn sbs_check_subscripts(state: pgapi.ExprState, mut op: pgapi.Exclusive<pgapi.ExprEvalStep>, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) -> bool fails { aorta.Error } {
-        let step = op.it().raw().read()
+    fn sbs_check_subscripts(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) -> bool fails { aorta.Error } {
+        let step = op.raw().read()
         let s = state_of(step)
         let i = s.upperindex.read().v.to_u32().to_i32()
         if s.upperindexnull.read() { step.resnull.write(true); return false }
@@ -48,8 +48,8 @@ pub layer SixCheck: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { 
     }
 }
 pub layer SixFetch: pgapi.SubscriptExecSteps_calls needs { pgsys.Raw } {
-    fn sbs_fetch(state: pgapi.ExprState, mut op: pgapi.Exclusive<pgapi.ExprEvalStep>, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) {
-        let step = op.it().raw().read()
+    fn sbs_fetch(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) {
+        let step = op.raw().read()
         let i = state_of(step).upperindex.read().v
         let x = std.ffi.MutPtr.from_raw<i32>(step.resvalue.read().v).read_at(i - 1)
         step.resvalue.write(pgsys.Datum { v: x.to_i64().to_u64() })

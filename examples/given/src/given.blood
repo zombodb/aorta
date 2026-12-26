@@ -42,10 +42,10 @@ pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.R
         pgapi.ForeignScan.lent(cx, pgsys.make_foreignscan(list(tlist), tests, baserel.it().get().relid, none, none, none, none, std.ffi.MutPtr.null())?)
     }
     // ---- running
-    fn BeginForeignScan(mut node: pgapi.Exclusive<pgapi.ForeignScanState>, eflags: i32) fails { aorta.Error } {
+    fn BeginForeignScan(node: pgapi.ForeignScanState, eflags: i32) fails { aorta.Error } {
         if eflags & pgsys.EXEC_FLAG_EXPLAIN_ONLY != 0 { return }
         let here = aorta.here()
-        let table = node.it().get().ss.ss_currentRelation.read()
+        let table = node.get().ss.ss_currentRelation.read()
         let types = pgsys.TupleDescGetAttInMetadata(table.rd_att)?
         let columns: u64 = 0
         for i in 0..table.rd_att.read().natts { if !pgsys.TupleDescAttr(table.rd_att, i).read().attisdropped { columns += 1 } }
@@ -57,13 +57,13 @@ pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.R
             for v in values { let t = v.trim(); cells.push(if t.is_empty() { 0 } else { here.cx().c_string(t)?.raw().raw() }) }
         }
         let scan = here.cx().place(Scan { cells: here.cx().place_all(cells)?, rows: rows.len(), columns, next: 0, types })?
-        pgsys.ForeignScanState.fdw_state(node.it().raw()).write(std.ffi.MutPtr.from_raw(scan.raw()))
+        pgsys.ForeignScanState.fdw_state(node.raw()).write(std.ffi.MutPtr.from_raw(scan.raw()))
     }
     /// The next row in the slot of the scan, or an empty slot at the end.
-    fn IterateForeignScan(mut node: pgapi.Exclusive<pgapi.ForeignScanState>, cx: pgapi.MemoryContext) -> view pgapi.TupleTableSlot fails { aorta.Error } {
-        let slot = node.it().get().ss.ss_ScanTupleSlot
+    fn IterateForeignScan(node: pgapi.ForeignScanState, cx: pgapi.MemoryContext) -> view pgapi.TupleTableSlot fails { aorta.Error } {
+        let slot = node.get().ss.ss_ScanTupleSlot
         let _ = pgsys.ExecClearTuple(slot)?
-        let scan = state(node.it())
+        let scan = state(node)
         let s = scan.read()
         if s.next < s.rows {
             let (row, to, types) = (s.cells.add(s.next * s.columns), slot.read(), s.types.read())
@@ -85,9 +85,9 @@ pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.R
         pgapi.TupleTableSlot.lent(cx, slot)
     }
     /// From the first row again, as for the inner side of a nested loop.
-    fn ReScanForeignScan(mut node: pgapi.Exclusive<pgapi.ForeignScanState>) fails { aorta.Error } { let scan = state(node.it()); scan.write(Scan { next: 0, ..scan.read() }) }
+    fn ReScanForeignScan(node: pgapi.ForeignScanState) fails { aorta.Error } { let scan = state(node); scan.write(Scan { next: 0, ..scan.read() }) }
     /// All that a scan has is memory of the query, which Postgres frees.
-    fn EndForeignScan(mut node: pgapi.Exclusive<pgapi.ForeignScanState>) fails { aorta.Error } {}
+    fn EndForeignScan(node: pgapi.ForeignScanState) fails { aorta.Error } {}
 }
 fn state(node: pgapi.ForeignScanState) -> std.ffi.MutPtr<Scan> needs { pgapi.Fields, pgsys.Raw } { std.ffi.MutPtr.from_raw(node.get().fdw_state.raw()) }
 fn list(l: Option<view pgapi.List>) -> std.ffi.MutPtr<pgsys.List> needs { pgsys.Raw } { match l { .Some(l) => l.raw(), .None => std.ffi.MutPtr.null() } }

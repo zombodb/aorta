@@ -17,7 +17,8 @@ fn Stale.new() -> Stale { Stale { handed: Set.new(), lent: Set.new(), inside: Ma
 /// A handle has a price: whoever only looks at the thing writes `x.it()`, and `done` for a result. So a kind has one only if more
 /// functions change it than find one somewhere, and no fewer than make one. Most of those who get a `Page` or a `Node` read it, and
 /// only here and there a function rewrites one: that keeps the sentence in its comment. A handle that no
-/// function can take is no use either. Counted in all majors, so that all of them choose the same.
+/// function can take is no use either, nor one to a thing in which no function finds anything, as the state of a scan: nothing of it
+/// can be stale. Counted in all majors, so that all of them choose the same.
 fn stale(names: Names, all: Vec<rules.Contracts>, shapes: Map<str, Shape>) -> Stale {
     let out = Stale.new()
     let (changers, finders, makers): (Map<str, Set<str>>, Map<str, Set<str>>, Map<str, Set<str>>) = (Map.new(), Map.new(), Map.new())
@@ -35,7 +36,7 @@ fn stale(names: Names, all: Vec<rules.Contracts>, shapes: Map<str, Shape>) -> St
         let .Some(s) = shapes.get_view(kind) else { continue }
         let change = count(changers, kind)
         if s.single() || !taken.contains(kind) || change <= count(finders, kind) || change < count(makers, kind) { continue }
-        if s.groups.is_empty() && s.frees == "" { out.handed.insert(kind.clone()) }
+        if s.groups.is_empty() && s.frees == "" { if out.inside.contains(kind) { out.handed.insert(kind.clone()) } }
         // What is opened with a lock mode is shared, as a relation is, and what only the server makes is too.
         else if s.new && s.moded.is_empty() { out.lent.insert(kind.clone()) }
     }
