@@ -217,8 +217,8 @@ priv fn Graph.links(g: Graph, members: Map<str, Vec<str>>) -> Links {
 }
 
 /// Gives each call through a pointer a function that stands for all that core and contrib put there: it hands its
-/// arguments to each of them, and returns what one of them returns. For a variable or a parameter that is not all:
-/// those are for others to fill, so what they reach stays unknown.
+/// arguments to each of them, and returns what one of them returns. For a hook or a parameter that is not all: those are for
+/// others to fill, so what they reach stays unknown. A variable that is never empty is no hook: the server chooses there.
 pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
     g.owners = members.clone()
     let known: Set<str> = Set.new()
@@ -243,7 +243,8 @@ pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
         let shape = g.functions[id].shape.clone()
         let targets: Vec<u64> = []
         for place in g.functions[id].places_called {
-            if place.starts_with("m ") || place.starts_with("n ") || place.starts_with("f ") {
+            let chosen = g.filled.contains(place) && !g.unsure.contains(place) && !(links.into.lookup(place) ?? []).contains(NOTHING)
+            if chosen || place.starts_with("m ") || place.starts_with("n ") || place.starts_with("f ") {
                 for t in links.holds.lookup(place) ?? [] { if g.functions[t].shape == shape && !targets.contains(t) { targets.push(t) } }
             } else if !targets.contains(INDIRECT) { targets.push(INDIRECT) }
         }

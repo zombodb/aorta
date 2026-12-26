@@ -129,6 +129,8 @@ pub struct Graph {
     priv puts_into: Map<str, Vec<str>> = Map.new()
     /// Places into which something goes that nobody can name, such as a function from a library.
     pub unsure: Set<str> = Set.new()
+    /// The variables that start with a function in them. The server fills these itself; a hook starts empty.
+    pub filled: Set<str> = Set.new()
     /// The names of members, by place, as far as clang gives them away.
     pub member_names: Map<str, str> = Map.new()
     /// The structs that some access named.
@@ -252,6 +254,15 @@ pub fn Graph.add(mut g: Graph, m: Module, outside: bool) {
         table_entries(m, table, mut found)
         for e in found { if e.symbol == "null" { g.put_into("m ${e.of} ${e.offset}", NOTHING); continue }
             let id = g.resolve(private, plain_name(e.symbol, 0, e.symbol.len())); if m.functions.contains(e.symbol) { g.put_into("m ${e.of} ${e.offset}", "f $id") } }
+    }
+    for (name, value) in m.starts {
+        // Another file can have a variable of its own with the same name.
+        if m.own.contains(name) || !value.starts_with("ptr @") { continue }
+        let symbol = value[4..name_end(value, 4)].clone()
+        if !m.functions.contains(symbol) { continue }
+        let place = "v ${plain_name(name, 0, name.len())}"
+        g.put_into(place, "f ${g.resolve(private, plain_name(symbol, 0, symbol.len()))}")
+        g.filled.insert(place)
     }
     for i in 0..lines.len() {
         if lines[i].starts_with("define ") { start = i }
