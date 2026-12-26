@@ -1,0 +1,81 @@
+/// Which arguments a function turns into a `Datum`, on every way on which it comes back.
+///
+/// SQL has a flag of its own for NULL, so that a `Datum` made of a pointer always points at something. Only the declarations say
+/// what is a `Datum`: for the processor it is a number, as is an address that is being aligned.
+namespace analyze
+
+/// By function and argument, whether it always becomes a `Datum`. Where a test for NULL leads past that, it does not. Then by
+/// function, whether it does nothing but that. One that does so with any pointer takes NULL: it does no harm there, and clang works
+/// out what it gives for a constant, so that a server that calls `PointerGetDatum(NULL)` shows no such call.
+fn Graph.always_datums(g: Graph, declarations: Vec<Declaration>) -> (Vec<Vec<bool>>, Vec<bool>) {
+    let out: Vec<Vec<bool>> = [[false for _ in f.params] for f in g.functions]
+    let converts = [false for _ in g.functions]
+    let .Some(w) = g.walker else { return (out, converts) }
+    let takes: Set<(u64, u64)> = Set.new()
+    let gives: Set<u64> = Set.new()
+    for d in declarations {
+        // One without source here takes a `Datum` all the same.
+        let id = g.declared(d) ?? g.ids.lookup(d.name) ?? NO_VALUE
+        if id == NO_VALUE { continue }
+        let (result, types) = rules.split_type(d.c_type)
+        if result == "Datum" { gives.insert(id) }
+        for p in 0..types.len() { if types[p] == "Datum" { takes.insert((id, p)) } }
+    }
+    for group in bottom_up(w.calls) {
+        // Around a circle more can become known, and never less.
+        let changed = true
+        while changed {
+            changed = false
+            for id in group {
+                if id >= w.order.len() || w.order[id].is_empty() { continue }
+                if gives.contains(id) && !converts[id] && g.only_converts(w.all[id], w.order[id], converts, id) { converts[id] = true; changed = true }
+                for q in 0..out[id].len() {
+                    if out[id][q] || !g.functions[id].pointers[q] || !g.always_datum(w.all[id], w.order[id], out, takes, gives.contains(id), q) { continue }
+                    out[id][q] = true
+                    changed = true
+                }
+            }
+        }
+    }
+    (out, converts)
+}
+
+/// Whether a function hands back its only argument, a pointer, after no more than calls that do the same.
+priv fn Graph.only_converts(g: Graph, s: Steps, order: Vec<u64>, known: Vec<bool>, id: u64) -> bool {
+    if g.functions[id].params.len() != 1 || !g.functions[id].pointers[0] || order.len() != 1 { return false }
+    let result = NO_VALUE
+    for m in s.blocks[order[0]].moves {
+        let .Call { to, function, args, .. } = m else { return false }
+        if function >= known.len() || !known[function] || args.len() != 1 || !g.terms.is_param(args[0], 0) && !g.terms.is_value(args[0], result) { return false }
+        result = to
+    }
+    match s.blocks[order[0]].exit { .Return(x) => g.terms.is_param(x, 0) || g.terms.is_value(x, result), _ => false }
+}
+
+/// The same for the argument `q` of one function, if `known` says it of those that it calls.
+priv fn Graph.always_datum(g: Graph, s: Steps, order: Vec<u64>, known: Vec<Vec<bool>>, takes: Set<(u64, u64)>, gives: bool, q: u64) -> bool {
+    let here = [false for _ in s.blocks]
+    for b in order {
+        here[b] = gives && match s.blocks[b].exit { .Return(x) => g.terms.is_param(x, q), _ => false }
+        for m in s.blocks[b].moves {
+            let .Call { function, args, .. } = m else { continue }
+            for a in 0..args.len() { if g.terms.is_param(args[a], q) && (takes.contains((function, a)) || function < known.len() && a < known[function].len() && known[function][a]) { here[b] = true } }
+        }
+    }
+    if !order.any({ b => here[b] }) || !order.any({ b => s.blocks[b].exit is .Return(_) }) { return false }
+    // Until nothing changes: a way that comes back without it is found from its end.
+    let sure = [true for _ in s.blocks]
+    let changed = true
+    while changed {
+        changed = false
+        for b in order {
+            let now = here[b] || !(s.blocks[b].exit is .Return(_)) && s.blocks[b].exit.next().all({ n => sure[n] })
+            if sure[b] != now { sure[b] = now; changed = true }
+        }
+    }
+    sure[0]
+}
+
+priv fn Terms.is_param(t: Terms, x: u64, q: u64) -> bool { x != UNNAMED && match t.nodes[x] { .Param(p) => p == q, _ => false } }
+
+priv fn Terms.is_value(t: Terms, x: u64, v: u64) -> bool { x != UNNAMED && v != NO_VALUE && match t.nodes[x] { .Value(at) => at == v, _ => false } }

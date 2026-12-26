@@ -391,11 +391,11 @@ priv fn Finder.made_by(mut c: Finder, g: Graph, mut t: Terms, w: Walker, moves: 
         let .Call { args, .. } = w.all[id].blocks[b].moves[k] else { return [UNNAMED] }
         for home in news.lookup(to) ?? [UNNAMED] {
             // What takes the place of something in a variable is where that was, and what was there counts already.
-            if c.inside(t, home) is .Some(what) && t.nodes[t.source(what)] is .Param(p) && t.nodes[what] is .Load { .. } {
+            if c.inside(t, home) is .Some(what) && t.nodes[t.source(what)] is .Param(p) && t.nodes[what] is .Load { at: from, .. } {
                 let given = f.passed(i, p)
                 if !given.is_empty() && given.all({ x => x.loads == 0 && x.from is .Own(_) }) { continue }
                 // The same goes for an argument, but there something was before. What this function put there is new memory too.
-                if given.len() == 1 && given[0].loads == 0 && given[0].from is .Given(q) && q < moves[id].near.len() && moves[id].only_new_in(q) {
+                if given.len() == 1 && given[0].loads == 0 && given[0].from is .Given(q) && q < moves[id].near.len() && moves[id].only_new_in(q, !(t.nodes[t.object(from)] is .Param(_))) {
                     let is = t.param(q)
                     let there = [if a == p { is } else { UNNAMED } for a in 0..args.len()]
                     let x = t.given(home, there)

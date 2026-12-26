@@ -342,9 +342,10 @@ priv fn Graph.moves(g: Graph, id: u64, all: Vec<Moves>, outside: Set<u64>) -> Mo
 /// Whether the call at site `i` gets more arguments than its callee has names for.
 priv fn Function.gives_more(f: Function, i: u64, all: Vec<Moves>) -> bool { let count = all[f.sites[i].to].near.len(); f.sites[i].args.any({ a => a.at >= count }) }
 
-/// Whether a function puts nothing into argument `q` but new memory, constants and what was there.
-fn Moves.only_new_in(m: Moves, q: u64) -> bool {
-    m.near[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } }) && m.far[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } })
+/// Whether a function puts nothing into argument `q` but new memory, constants and what was there. With
+/// `deep` that goes for what it points at further down too: `buf->data` is in the argument, the text that it points at is not.
+fn Moves.only_new_in(m: Moves, q: u64, deep: bool) -> bool {
+    m.near[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } }) && (!deep || m.far[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } }))
 }
 
 priv fn Object.is_accounted(o: Object, located: bool, known: Vec<u64>) -> bool { match o { .Static => true, .New(_) => located, .Given { at, deep } => !deep && known.contains(at), _ => false } }
