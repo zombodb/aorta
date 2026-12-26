@@ -398,7 +398,7 @@ pub fn columns_after_release() needs { pgapi.Transaction } fails { aorta.Error }
 pub fn fork_and_mode_swapped(r: view pgapi.Relation) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ReleaseBuffer(move pgapi.Transaction.ReadBufferExtended(r, pgapi.RBM_NORMAL, 0, pgapi.MAIN_FORKNUM, .None)?) }
 // an integer where an enum goes: type_mismatch
 pub fn integer_as_a_catalog(key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } {
-    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgsys.RELOID.to_i32(), key)? else { return }
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(57i32, key)? else { return }
     pgapi.Transaction.ReleaseSysCache(move t)
 }
 // an integer where a lock mode goes: trait_impl

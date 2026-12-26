@@ -2,8 +2,8 @@
 /// in one version and against it in none.
 namespace families
 
-/// `places` has the versions that say so.
-struct Group { family: rules.Family, constants: Set<str>, places: Map<str, Vec<u64>>, not_in: Set<str>, macros: bool }
+/// `places` has the versions that say so, and `known` those that have the constants.
+struct Group { family: rules.Family, constants: Set<str>, known: Set<u64>, places: Map<str, Vec<u64>>, not_in: Set<str>, macros: bool }
 
 /// The part of a place that names the function or the callback.
 fn owner(place: str) -> str {
@@ -30,9 +30,10 @@ pub fn settle(mut all: Vec<rules.Contracts>) {
             if f.family == "" { continue }
             let is_enum = f.named_by == "enum"
             let at = groups.find_index({ g => is_enum && g.family.named_by == "enum" && g.family.family == f.family || !(is_enum && g.family.named_by == "enum") && f.constants.any({ c => g.constants.contains(c) }) }) ?? {
-                groups.push(Group { family: rules.Family { used: [], constants: [], not_in: [], ..f.clone() }, constants: Set.new(), places: Map.new(), not_in: Set.new(), macros: false })
+                groups.push(Group { family: rules.Family { used: [], constants: [], not_in: [], ..f.clone() }, constants: Set.new(), known: Set.new(), places: Map.new(), not_in: Set.new(), macros: false })
                 groups.len() - 1
             }
+            let _ = groups[at].known.insert(n)
             if f.flags is .Some(true) { groups[at].family.flags = .Some(true) }
             if !is_enum { groups[at].macros = true }
             if groups[at].family.named_by == "" { groups[at].family.family = if f.named_by == "" { groups[at].family.family.clone() } else { f.family.clone() }; groups[at].family.named_by = f.named_by.clone() }
@@ -57,15 +58,25 @@ pub fn settle(mut all: Vec<rules.Contracts>) {
         for v in 0..all.len() {
             // Another signature can have another parameter there. With the same one, a function is the same in every version, so a
             // place that is of two families is of none.
-            let used = [p.clone() for p in places if g.said(p, v, types) && !groups.any({ o => o.family.family != g.family.family && o.said(p, v, types) })]
+            let used = [p.clone() for p in places if g.said(p, v, types) && !groups.any({ o => o.family.family != g.family.family && o.claims(p, v, types) })]
             if !used.is_empty() { all[v].families.push(rules.Family { used, ..family.clone() }) }
         }
     }
 }
-priv fn Group.said(g: Group, p: str, v: u64, types: Vec<Map<str, str>>) -> bool {
+/// Whether a version in which the function has the same signature as in `v` says that this place is of the family.
+priv fn Group.claims(g: Group, p: str, v: u64, types: Vec<Map<str, str>>) -> bool {
     let by = g.places.lookup(p) ?? return false
     let .Some(t) = types[v].lookup(owner(p)) else { return false }
     by.any({ n => types[n].lookup(owner(p)) is .Some(x) && x == t })
+}
+priv fn Group.said(g: Group, p: str, v: u64, types: Vec<Map<str, str>>) -> bool {
+    if !g.claims(p, v, types) { return false }
+    let .Some(t) = types[v].lookup(owner(p)) else { return false }
+    // An enum of a later version has no constants before.
+    if g.family.named_by == "enum" && !g.macros {
+        for n in 0..types.len() { if !g.known.contains(n) && types[n].lookup(owner(p)) is .Some(x) && x == t { return false } }
+    }
+    true
 }
 
 /// What two minors of one major say, after `settle`.

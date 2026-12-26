@@ -139,6 +139,11 @@ test "a parameter that is of another family in the next version is of none, unle
     let other = all.clone()
     settle(mut other)
     assert told(other[0].families) == "" && told(other[1].families) == ""
+    // Also if the other one is an enum that this version does not have.
+    let other = all.clone()
+    other[1].families[0].named_by = "enum"
+    settle(mut other)
+    assert told(other[0].families) == "" && told(other[1].families) == ""
     all[1].claims[0].c_type = "int (long, int)"
     settle(mut all)
     assert told(all[0].families) == "Old: A_ONE A_TWO: f.0" && told(all[1].families) == "New: B_ONE B_TWO: f.0"
@@ -161,6 +166,17 @@ test "a name that something else has in one version is not used in any" {
     let all: Vec<rules.Contracts> = [version("15.1", "turn", move old), version("16.1", "turn", move new)]
     settle(mut all)
     assert told(all[0].families) == "SideKind: SIDE_LEFT SIDE_RIGHT: turn.0" && told(all[1].families) == told(all[0].families)
+}
+test "an enum that an older version does not have is not a type for a function that is the same there" {
+    let side = family("Side", "SIDE_LEFT SIDE_RIGHT", "f.0 g.0")
+    side.named_by = "enum"
+    let all: Vec<rules.Contracts> = [version("18.1", "f", []), version("19.0", "f g", [side.clone()])]
+    settle(mut all)
+    assert told(all[0].families) == "" && told(all[1].families) == "Side: : g.0"
+    // It has the enum there, and no use for it.
+    let all: Vec<rules.Contracts> = [version("18.1", "f", [rules.Family { used: [], ..side.clone() }]), version("19.0", "f g", [side])]
+    settle(mut all)
+    assert told(all[0].families) == "Side: : f.0" && told(all[1].families) == "Side: : f.0 g.0"
 }
 test "two minors have what either has" {
     assert told(both([family("A", "A_ONE", "f.0")], [family("A", "A_TWO", "g.0"), family("B", "B_ONE", "h.0")])) == "A: A_TWO A_ONE: f.0 g.0\nB: B_ONE: h.0"

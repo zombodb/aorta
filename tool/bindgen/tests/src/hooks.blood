@@ -130,7 +130,7 @@ pub layer OnExplainOneQuery: pgapi.ExplainOneQuery_hook needs { pgapi.Chain, pgs
         let (query, options, es) = (h.query.raw(), h.cursorOptions, h.es.raw())
         let text = match h.queryString { .Some(t) => t.raw(), .None => std.ffi.MutPtr.null() }
         if h.prev()? is .Some(done) { return done }
-        let plan = pgsys.pg_plan_query(query, text, options, std.ffi.MutPtr.null())?
+        let plan = pgsys.pg_plan_query(query, text, options.number(), std.ffi.MutPtr.null())?
         pgsys.ExplainOnePlan(plan, std.ffi.MutPtr.null(), es, text, std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null())?
         pgapi.Chained.by_hand()
     }

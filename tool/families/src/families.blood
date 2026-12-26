@@ -432,7 +432,8 @@ priv fn Finder.report(f: Finder, flags: Set<u64>, wanted: Set<u64>, named: Set<s
         // It is open if one place in ten takes more than the family. A constant that is there twice cannot be told apart.
         let n = against.lookup(x) ?? 0
         if !bits && (n * 10 >= (typed.lookup(x) ?? 0) + n && n > 0 || !is_enum && (f.clash(g.members) || wanted.contains(x))) {
-            if !not.is_empty() { out.push(rules.Family { family: "", constants: f.all_names(x, []), used: [], not_in: not }) }
+            if is_enum { out.push(rules.Family { family: f.s.enums[x].name.clone(), named_by: "enum", constants: [f.s.words.text(m) for m in g.members], used: [], not_in: not }) }
+            else if !not.is_empty() { out.push(rules.Family { family: "", constants: f.all_names(x, []), used: [], not_in: not }) }
             continue
         }
         let used: Vec<str> = []
@@ -456,8 +457,8 @@ priv fn Finder.report(f: Finder, flags: Set<u64>, wanted: Set<u64>, named: Set<s
                 .Member => {},
             }
         }
-        // Another version can have a use, and hears here where it must not.
-        if !used.any({ u => !u.starts_with("@") }) && not.is_empty() { continue }
+        // Another version can have a use, and hears here where it must not, and that this one has the enum.
+        if !used.any({ u => !u.starts_with("@") }) { if is_enum { used = [] } else if not.is_empty() { continue } }
         used.sort()
         used.dedup()
         let (family, named_by) = if is_enum { (f.s.enums[x].name.clone(), "enum") } else if places > 0 && (types.lookup(by_type) ?? 0) * 2 >= places { (by_type, "type") } else {
