@@ -79,24 +79,22 @@ pgapi.IndexBuildResult.lent(cx, pgapi.put(cx, pgsys.IndexBuildResult { heap_tupl
 Some functions change what you are given: they grow an array of the planner, or free a list. What you had from it before may then be gone. For the types where that is common, such as `PlannerInfo`, `RelOptInfo` and `LogicalDecodingContext`, you get no plain view but `pgapi.Exclusive<..>`, the only handle to the thing. A function that changes it takes it with `mut`, and then the compiler refuses to use what came from it before:
 
 ```blood
-pub layer Paths: pgapi.set_rel_pathlist_hook needs { pgapi.Chain, pgapi.Backend } {
-    fn call(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
-        let done = h.prev(move before)?
-        // Found before `prev`, `rel` could not be used here.
-        let rel = pgapi.Backend.find_base_rel(h.root.it(), 1)?
-        defer pgapi.done(move rel)
-        pgapi.Backend.mark_dummy_rel(mut rel)?
-        done
-    }
+/// `root` is `h.root` of a hook, or a parameter of a function in a table.
+fn without_the_first(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } {
+    pgapi.Backend.expand_planner_arrays(mut root, 1, cx)?
+    // Found before that call, `rel` could not be used here.
+    let rel = pgapi.Backend.find_base_rel(root.it(), 1)?
+    defer pgapi.done(move rel)
+    pgapi.Backend.mark_dummy_rel(mut rel)?
 }
 ```
 
-- **`x.it()` is the thing itself**, for reading and for functions that only look at it: `h.root.it().get()`.
+- **`x.it()` is the thing itself**, for reading and for functions that only look at it: `root.it().get()`.
 - **Functions give such handles too**, as `find_base_rel` does. Put one away with `pgapi.done(move rel)`, which does nothing to the relation. One that you forget does not compile.
 - **A helper of yours** takes `root: view pgapi.PlannerInfo` if it only reads, and `mut root: pgapi.Exclusive<pgapi.PlannerInfo>` if it changes something.
 - **One that may be missing** is an `Option`. `if pgapi.present(mut h.input_rel) is .Some(rel) { .. }` gives the handle in it, which ends with `done` as well.
 - **`h.prev(move before)` counts as a change** of every parameter that `h` has, since nobody knows what the other hooks do.
-- **It is not complete.** Two handles to the same thing, fetched one after the other, do not know of each other. And where a function takes the thing together with a part of it, or can take NULL for it, the comment of the function says that earlier results are gone, and the compiler does not check it.
+- **It is not complete.** Two handles to the same thing, fetched one after the other, do not know of each other. A parameter that is a plain view can be taken out before `prev`, with `let q = h.queryDesc`, and used afterwards. And where a function takes the thing together with a part of it, or can take NULL for it, the comment of the function says that earlier results are gone, and the compiler does not check it.
 
 ## A table of functions
 
