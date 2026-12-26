@@ -2579,6 +2579,9 @@ is_projection_capable_path	src/backend/optimizer/plan/createplan.c	is_projection
 join_clause_is_movable_to	src/backend/optimizer/util/restrictinfo.c	join_clause_is_movable_to	2a8b09afd9b1 15	eccb08288971 16 17 18 19
 json_errdetail	src/common/jsonapi.c	freeJsonLexContext	7bfca2254a24 17	9202838761fb 18 19
 json_errdetail	src/common/jsonapi.c	json_errdetail	31c6a618f051 15	729e3dd193aa 18 19	bb2a596bca99 16	f3587a6a2c6b 17
+json_parse_manifest_incremental_init	src/common/parse_manifest.c	json_parse_manifest_incremental_init	44f06821bbd7 19	972bd1012857 17 18
+json_parse_manifest_incremental_init	src/common/parse_manifest.c	json_parse_manifest_incremental_shutdown	25819ab5e8d5 17 18 19
+json_parse_manifest_incremental_init	src/common/parse_manifest.c	verify_manifest_checksum	bd85aa03f8e8 17 18 19
 json_populate_type	src/backend/utils/adt/jsonfuncs.c	json_populate_type	f5f5dfee5f5a 17 18 19
 json_populate_type	src/backend/utils/adt/jsonfuncs.c	populate_array	e5d3c3cf4cfe 19	f40e7ff94dc7 17 18
 json_populate_type	src/backend/utils/adt/jsonfuncs.c	populate_composite	740d2b17d0c8 17 18 19
@@ -2877,6 +2880,9 @@ pg_get_indexdef_columns_extended	src/backend/utils/adt/ruleutils.c	pg_get_indexd
 pg_get_shmem_pagesize	src/backend/storage/ipc/shmem.c	pg_get_shmem_pagesize	4893810ed810 18	a8a557185eff 18 19
 pg_getaddrinfo_all	src/common/ip.c	pg_freeaddrinfo_all	25f464c58df1 15	c5e8ea43705f 16 17 18 19
 pg_getaddrinfo_all	src/common/ip.c	pg_getaddrinfo_all	8038b323a4da 16 17 18 19	8c06260dd343 15
+pg_hmac_create	src/common/hmac.c	pg_hmac_create	46d20475ddb5 15 16 17 18 19
+pg_hmac_create	src/common/hmac_openssl.c	ResourceOwnerRememberHMAC	20429d964098 15 16	e0d45fbddd33 17 18 19
+pg_hmac_create	src/common/hmac_openssl.c	pg_hmac_create	1319184e5fd5 17	8e59dc1afc8d 18 19	f7202dcae49a 15 16
 pg_hton16	src/include/port/pg_bswap.h	pg_hton16	63a5ee6dbe68 15 16 17 18 19
 pg_hton32	src/include/port/pg_bswap.h	pg_hton32	aee7688af8e9 15 16 17 18 19
 pg_integer_constant_p	src/include/c.h	pg_integer_constant_p	c7d4b7e75323 19
