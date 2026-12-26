@@ -265,7 +265,7 @@
 15 16 17 18 19	EState.es_opened_result_relations	ResultRelInfo *
 18 19	EState.es_part_prune_infos	PartitionPruneInfo *
 18 19	EState.es_part_prune_results	Bitmapset *
-18 19	EState.es_part_prune_states	PartitionPruneState * or NULL
+18 19	EState.es_part_prune_states	PartitionPruneState *
 15 16 17 18 19	EState.es_range_table	RangeTblEntry *
 15	EState.es_resultrelinfo_extra	ResultRelInfoExtra *
 16 17 18 19	EState.es_rteperminfos	RTEPermissionInfo *
@@ -295,7 +295,7 @@
 15 16 17 18 19	ExecARUpdateTriggers(recheckIndexes)	Oid
 15 16 17 18 19	ExecBuildAuxRowMark(targetlist)	TargetEntry *
 18 19	ExecBuildHash32Expr(collations)	Oid
-18 19	ExecBuildHash32Expr(hash_exprs)	Expr * or NULL
+18 19	ExecBuildHash32Expr(hash_exprs)	Expr *
 15 16 17 18 19	ExecBuildParamSetEqual(param_exprs)	Node *
 15 16 17 18 19	ExecBuildProjectionInfo(targetList)	TargetEntry *
 15 16 17 18 19	ExecBuildUpdateProjection(targetColnos)	int
@@ -374,7 +374,7 @@
 15 16 17 18 19	FuncnameGetCandidates(names)	String *
 15 16 17 18 19	FunctionScan.functions	RangeTblFunction *
 15 16 17 18 19	GISTBuildBuffers.bufferEmptyingQueue	GISTNodeBuffer *
-15 16 17 18 19	GeqoPrivateData.initial_rels	RelOptInfo *
+15 16 17 18 19	GeqoPrivateData.initial_rels	RelOptInfo * or NULL
 19	GetAllPublicationRelations()	Oid
 15 16 17 18 19	GetAllSchemaPublicationRelations()	Oid
 15 16 17 18	GetAllTablesPublicationRelations()	Oid
@@ -414,10 +414,10 @@
 15 16 17 18 19	GroupingSetData.set	int
 15 16 17 18 19	GroupingSetsPath.qual	Node *
 15 16 17 18 19	GroupingSetsPath.rollups	RollupData *
-15 16 17 18 19	Hash.hashkeys	Node * or NULL
+15 16 17 18 19	Hash.hashkeys	Node *
 15 16 17 18 19	HashJoin.hashclauses	Node *
 15 16 17 18 19	HashJoin.hashcollations	Oid
-15 16 17 18 19	HashJoin.hashkeys	Node * or NULL
+15 16 17 18 19	HashJoin.hashkeys	Node *
 15 16 17 18 19	HashJoin.hashoperators	Oid
 15 16 17	HashJoinState.hj_Collations	Oid
 15 16 17	HashJoinState.hj_HashOperators	Oid
@@ -649,7 +649,7 @@
 19	PlannerInfo.group_expr_list	GroupingExprInfo *
 15 16 17 18 19	PlannerInfo.group_pathkeys	PathKey *
 15 16 17 18 19	PlannerInfo.init_plans	SubPlan *
-15 16 17 18 19	PlannerInfo.initial_rels	RelOptInfo *
+15 16 17 18 19	PlannerInfo.initial_rels	RelOptInfo * or NULL
 19	PlannerInfo.join_alias_phvs	PlaceHolderVar *
 16 17 18 19	PlannerInfo.join_domains	JoinDomain *
 15 16 17 18 19	PlannerInfo.join_info_list	SpecialJoinInfo *
@@ -780,7 +780,7 @@
 15 16 17 18 19	SPI_plan_get_plan_sources()	CachedPlanSource *
 17 18 19	SS_compute_initplan_cost(init_plans)	SubPlan *
 15 16 17 18 19	SampleScanState.args	ExprState *
-15 16 17 18 19	ScalarArrayOpExpr.args	Node * or NULL
+15 16 17 18 19	ScalarArrayOpExpr.args	Node *
 17 18 19	SearchPathMatcher.schemas	Oid
 15 16 17 18 19	SelectStmt.distinctClause	Node *
 15 16 17 18 19	SelectStmt.fromClause	Node *
@@ -810,10 +810,10 @@
 15 16 17 18 19	SubPlan.setParam	int
 15 16 17	SubPlanState.args	ExprState *
 15 16 17 18 19	SubscriptRoutines.transform(#1)	A_Indices *
-15 16 17 18 19	SubscriptingRef.reflowerindexpr	Node *
-15 16 17 18 19	SubscriptingRef.refupperindexpr	Node *
+15 16 17 18 19	SubscriptingRef.reflowerindexpr	Node * or NULL
+15 16 17 18 19	SubscriptingRef.refupperindexpr	Node * or NULL
 15 16 17 18 19	Subscription.publications	String *
-18 19	SupportRequestModifyInPlace.args	Node * or NULL
+18 19	SupportRequestModifyInPlace.args	Node *
 15 16 17 18 19	SupportRequestSelectivity.args	Node *
 15 16 17 18 19	SystemFuncName()	String *
 16 17 18 19	TS_execute_locations()	ExecPhraseData *
@@ -829,7 +829,7 @@
 17 18 19	TableFunc.passingvalexprs	Node *
 15 16 17 18 19	TableFuncScanState.coldefexprs	ExprState * or NULL
 15 16 17 18 19	TableFuncScanState.colexprs	ExprState * or NULL
-17 18 19	TableFuncScanState.colvalexprs	ExprState * or NULL
+17 18 19	TableFuncScanState.colvalexprs	ExprState *
 15 16 17 18 19	TableFuncScanState.ns_names	String *
 15 16 17 18 19	TableFuncScanState.ns_uris	ExprState *
 17 18 19	TableFuncScanState.passingvalexprs	ExprState *
@@ -1048,7 +1048,7 @@
 18 19	estimate_multivariate_bucketsize()	RestrictInfo *
 18 19	estimate_multivariate_bucketsize(hashclauses)	RestrictInfo *
 15 16 17 18 19	estimate_num_groups(groupExprs)	Node *
-15 16 17 18 19	examine_opclause_args(args)	Node * or NULL
+15 16 17 18 19	examine_opclause_args(args)	Node *
 15 16 17 18 19	expandNSItemAttrs()	TargetEntry *
 15 16 17 18 19	expandNSItemVars()	Node *
 15 16 17 18 19	expandTableLikeClause()	Node *
@@ -1094,7 +1094,7 @@
 15 16 17 18 19	generate_join_implied_equalities_for_ecs()	RestrictInfo *
 15 16 17 18 19	generate_join_implied_equalities_for_ecs(eclasses)	EquivalenceClass *
 15 16 17 18 19	generic_restriction_selectivity(args)	Node *
-15 16 17 18 19	geqo(initial_rels)	RelOptInfo *
+15 16 17 18 19	geqo(initial_rels)	RelOptInfo * or NULL
 15 16 17 18 19	getAutoExtensionsOfObject()	Oid
 15 16 17 18 19	getOwnedSequences()	Oid
 16 17 18 19	getRTEPermissionInfo(rteperminfos)	RTEPermissionInfo *
@@ -1180,7 +1180,7 @@
 15 16 17 18 19	interpret_function_parameter_list(parameters)	Node *
 15 16 17 18 19	is_redundant_derived_clause(clauselist)	RestrictInfo *
 15 16 17 18 19	is_redundant_with_indexclauses(indexclauses)	IndexClause *
-15 16 17 18 19	join_search_hook(#2)	RelOptInfo *
+15 16 17 18 19	join_search_hook(#2)	RelOptInfo * or NULL
 15 16 17 18 19	join_selectivity(args)	Node * or NULL
 19	joinrel_setup_hook(#5)	RestrictInfo *
 17 18 19	jspIsMutable(varexprs)	Node *
@@ -1448,7 +1448,7 @@
 15 16 17 18 19	shdepReassignOwned(roleids)	Oid
 15 16 17 18 19	spgadjustmembers(functions)	OpFamilyMember *
 15 16 17 18 19	spgadjustmembers(operators)	OpFamilyMember *
-15 16 17 18 19	standard_join_search(initial_rels)	RelOptInfo *
+15 16 17 18 19	standard_join_search(initial_rels)	RelOptInfo * or NULL
 15 16 17 18 19	statext_clauselist_selectivity(clauses)	Node *
 15 16 17 18 19	stringToQualifiedNameList()	String *
 15 16 17 18 19	strlist_to_textarray(list)	char * or NULL

@@ -123,7 +123,7 @@ priv fn Source.called(s: Source, r: Reader, t: [Token], p: Part) -> Known {
         let out = Known { typ: .Some(s.real(given)) }
         for g in groups.view_of() {
             if !g.slots.contains(RESULT) { continue }
-            for k in g.slots { if k < a.len() { let h = s.element_home(r, t, f, k, a[k]); if !h.is_empty() { if is_list(given) { out.list = h.clone() } else { out.within = h.clone() }; return out } } }
+            for k in lists_first(g.slots, s.params.lookup(f) ?? []) { if k < a.len() { let h = s.element_home(r, t, f, k, a[k]); if !h.is_empty() { if is_list(given) { out.list = h.clone() } else { out.within = h.clone() }; return out } } }
         }
         return out
     }
@@ -349,9 +349,18 @@ priv fn Source.puts(s: Source, home: str, r: Reader, t: [Token], p: Part, mut e:
     let k = s.known(r, t, p)
     let q = unwrapped(t, p)
     if q.to - q.from == 1 && t[q.from].text == "NULL" { e.may_be_null(home); return }
+    // `else x = NULL;`, and later `lappend(list, x)`.
+    if q.to - q.from == 1 { for j in 2..q.from {
+        if t[j].text != t[q.from].text || t[j + 1].text != "=" || t[j + 2].text != "NULL" { continue }
+        // Somebody has looked at it or changed it in between.
+        if t[j + 3..q.from].any({ x => x.text == t[j].text }) { continue }
+        let from = j - 1
+        while from > 1 && t[from].text != "{" && t[from].text != "}" && t[from].text != "else" { from -= 1 }
+        if t[from].text == "else" || t[from].text == "{" && t[from - 1].text == "else" { e.may_be_null(home) }
+    } }
     if !k.within.is_empty() { e.link(home, k.within) } else { e.say(home, pointer(k.typ), false) }
 }
-/// A variable that only ever has an element of a list, and that is compared with NULL.
+/// A variable that only ever has an element of a list, in a loop over that, and that is compared with NULL.
 priv fn Source.looks_out(s: Source, r: Reader, t: [Token], i: u64, mut e: Evidence) {
     if i + 3 >= t.len() || !t[i].is_name() || t[i + 1].text != "=" || r.given.lookup(t[i].text) != .Some(1) || t[i - 1].text == "->" || t[i - 1].text == "." { return }
     let end = i + 2
@@ -360,6 +369,8 @@ priv fn Source.looks_out(s: Source, r: Reader, t: [Token], i: u64, mut e: Eviden
     if t[from].text == "(" { let past_cast = past(t, from, end); if past_cast < end && cast_in(t, from, past_cast) is .Some(_) { from = past_cast } }
     let within = s.known(r, t, Part { from, to: end }).within
     if within.is_empty() { return }
+    // Whoever takes the first by `linitial` asks for something else: whether there is one.
+    if t[from].text != "lfirst" { return }
     let name = t[i].text.clone()
     let found = false
     for j in end..t.len() - 1 {
@@ -424,11 +435,11 @@ priv fn Source.call(s: Source, mut r: Reader, t: [Token], i: u64, sure: bool, wi
     if s.same.get_view(f) is .Some(groups) {
         for g in groups.view_of() {
             let homes: Vec<str> = []
-            for k in g.slots { if k < a.len() { let h = s.element_home(r, t, f, k, a[k]); if !h.is_empty() { homes.push(h) } } }
+            for k in lists_first(g.slots, params) { if k < a.len() { let h = s.element_home(r, t, f, k, a[k]); if !h.is_empty() { homes.push(h) } } }
             // `list = lappend(NIL, x)`
             if homes.is_empty() && g.slots.contains(RESULT) && !into.is_empty() && if s.results.lookup(f) is .Some(x) { is_list(x) } else { false } { homes.push(into.clone()) }
             if homes.is_empty() { continue }
-            for h in homes.view_of()[1..homes.len()] { e.link(homes[0], h); e.link(h, homes[0]) }
+            for h in homes.view_of()[1..homes.len()] { e.link(homes[0], h) }          // the first list gets what the others have
             if g.typ is .Some(x) { e.say(homes[0], .Some(x.clone()), true); continue }
             for k in g.slots { if k < a.len() && !is_list(params[k].typ) { s.puts(homes[0], r, t, a[k], mut e) } }
             if g.slots.contains(RESULT) && s.results.lookup(f) is .Some(x) && is_any(x) { e.say(homes[0], s.taken_as(r, t, i), true) }
@@ -516,4 +527,10 @@ priv fn condition(f: Function, at: u64) -> Option<u64> {
         if at < end { if f.params.find_index({ p => p.name == t[j + 2].text }) is .Some(p) { return .Some(p) } }
     }
     .None
+}
+/// The parameters that are lists, before those that are elements: `lcons(datum, list)`.
+priv fn lists_first(slots: Vec<u64>, params: Vec<Named>) -> Vec<u64> {
+    let out = [k for k in slots if k < params.len() && is_list(params[k].typ)]
+    for k in slots { if !out.contains(k) { out.push(k) } }
+    out
 }

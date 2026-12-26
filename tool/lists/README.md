@@ -61,6 +61,6 @@ So it can still be wrong for about one in 70 (95 % confidence).
 
 That was before the program looked at NULL, single nodes, callbacks and the grammar. Of the 241 lines that are new or different since, 34 picked at random were compared with the C code: 31 are the same, 3 say less, and none is wrong.
 
-`or NULL` is often too careful. `OpExpr.args` has it, since a row with a dropped column can get into the same variable, and one reader looks out for NULL.
+`or NULL` is often too careful. `OpExpr.args` has it though nothing puts a NULL there: one reader, in PL/pgSQL, looks out for it.
 
 It does not see what the grammar puts into lists, macros, and what comes out of a list that was cast to something else before. It finds a NULL only where somebody writes `NULL` or compares an element with it.

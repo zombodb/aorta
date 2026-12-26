@@ -52,9 +52,26 @@ pub fn Source.answers(s: Source, e: Evidence) -> Map<str, str> {
     }
     // A list keeps its NULLs wherever it goes. Where a reader looks out for them, the field or the parameter from which it has the list may hold some.
     let nulls = reached(e.nulls, { h => (e.goes.lookup(h) ?? Set.new()).items() })
-    for h in reached(e.looked, { h => if h.contains(":") { [x.clone() for x in (e.next.lookup(h) ?? Set.new()).items() if (e.goes.lookup(x) ?? Set.new()).contains(h)] } else { [] } }) { nulls.push(h.clone()) }
+    for h in reached(e.looked, { h => e.before(h) }) { nulls.push(h.clone()) }
     for h in nulls { if out.lookup(h) is .Some(a) && a.contains("*") && !a.ends_with(OR_NULL) { out.insert(h.clone(), "$a$OR_NULL") } }
     out
+}
+/// Where a variable has its list from.
+priv fn Evidence.before(e: Evidence, h: str) -> Vec<str> { if h.contains(":") { [x.clone() for x in (e.next.lookup(h) ?? Set.new()).items() if (e.goes.lookup(x) ?? Set.new()).contains(h)] } else { [] } }
+/// How a NULL gets from one of `from` to `home`, "" if it does not.
+priv fn way_of(from: Map<str, str>, home: str, next: str -> Vec<str>) -> str {
+    let (at, came): (Vec<str>, Map<str, str>) = ([h.clone() for h in from.keys_view()], Map.new())
+    let i: u64 = 0
+    while i < at.len() {
+        if at[i] == home {
+            let (way, h) = (home.clone(), home.clone())
+            while came.lookup(h) is .Some(x) { way = "$x > $way"; h = x.clone() }
+            return "$home: NULL comes by $way, from ${from.lookup(h) ?? ""}"
+        }
+        for h in next(at[i]) { if !came.contains(h) && !from.contains(h) { came.insert(h.clone(), at[i].clone()); at.push(h.clone()) } }
+        i += 1
+    }
+    ""
 }
 priv fn reached(from: Map<str, str>, next: str -> Vec<str>) -> Vec<str> {
     let (out, i): (Vec<str>, u64) = ([h.clone() for h in from.keys_view()], 0)
@@ -86,14 +103,9 @@ pub fn Source.why(s: Source, e: Evidence, home: str) -> Vec<str> {
         i += 1
     }
     // The way of a NULL to this list.
-    let (at, came): (Vec<str>, Map<str, str>) = ([h.clone() for h in e.nulls.keys_view()], Map.new())
-    i = 0
-    while i < at.len() {
-        if at[i] == home { let (way, h) = (home.clone(), home.clone()); while came.lookup(h) is .Some(x) { way = "$x > $way"; h = x.clone() }; out.push("NULL comes by $way, from ${e.nulls.lookup(h) ?? ""}"); break }
-        for h in (e.goes.lookup(at[i]) ?? Set.new()).items() { if !came.contains(h) && !e.nulls.contains(h) { came.insert(h.clone(), at[i].clone()); at.push(h.clone()) } }
-        i += 1
-    }
-    out
+    out.push(way_of(e.nulls, home, { h => (e.goes.lookup(h) ?? Set.new()).items() }))
+    out.push(way_of(e.looked, home, { h => e.before(h) }))
+    [l.clone() for l in out if l != ""]
 }
 /// What each field `Node *` points at, if that is one kind. A cast proves less here than for a list: the planner takes `Query.havingQual` for
 /// a `List`, and the parser had an expression there. So all that is ever put into it has to be of that kind, and some reader has to say it too.

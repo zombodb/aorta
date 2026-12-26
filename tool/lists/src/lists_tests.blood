@@ -46,7 +46,7 @@ const HEADER: str = """
     typedef struct Append { Plan plan; List *subplans; List *names pg_node_attr(ignore); } Append;
     typedef struct RelationData { int id; } RelationData;
     typedef struct RelationData *Relation;
-    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; } Query;
+    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; List *holes; List *whole; List *firsts; } Query;
     extern List *names_of(Query *q, List *plans);
     extern List *rels_of(void);
     extern List *given(List *private);
@@ -90,6 +90,8 @@ const CODE: str = """
     void user(List *vars) { foreach_node(Var, v, vars) use(v); }
     void setup(Routine *r, Query *q) { if (r) q->limit = NULL; else q->shared = lappend(NIL, makeNode(Var)); use_hook = user; r->walk = user; r->own = user; r->walk(q->rtable); (*use_hook) (q->rtable); }
     void gaps(Query *q) { foreach(lc, q->rtable) { Var *v = lfirst(lc); if (!v->no) lfirst(lc) = v; } q->gaps = lappend(q->gaps, NULL); q->gaps = lappend(q->gaps, makeNode(Var)); foreach_node(Var, v, q->gaps) use(v); }
+    void holes(Query *q) { Var *v; if (q->no) v = makeNode(Var); else v = NULL; q->holes = lappend(q->holes, v); q->holes = list_concat(q->holes, q->whole); foreach_node(Var, w, q->whole) use(w); }
+    void firsts(Query *q) { Var *v = (Var *) linitial(q->firsts); if (v == NULL) return; use(v); }
     void asker(List *vars) { foreach(lc, vars) { Var *v = (Var *) lfirst(lc); if (v == NULL) continue; } }
     void kinds(Query *q) {
         foreach(lc, q->asked) { Var *v = (Var *) lfirst(lc); if (!IsA(v, Var)) continue; }
@@ -146,6 +148,8 @@ test "a single node" {
 test "NULL among the elements" {
     let all = read()
     assert all.lookup("Query.gaps") == .Some("Var * or NULL") && all.lookup("asker(vars)") == .Some("Var * or NULL") && all.lookup("Query.rtable") == .Some("Var *")
+    // A NULL goes on with the list that it is in, and not back to where the others come from. Whoever asks if there is a first says nothing of NULLs.
+    assert all.lookup("Query.holes") == .Some("Var * or NULL") && all.lookup("Query.whole") == .Some("Var *") && all.lookup("Query.firsts") == .Some("Var *")
 }
 test "a callback gets what its caller has, whatever the function behind it makes of that" {
     let all = read()
