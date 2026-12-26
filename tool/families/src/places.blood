@@ -215,6 +215,7 @@ priv fn Reader.given(mut r: Reader, b: Body, from: u64, to: u64, at: u64, mut se
         return
     }
     if to - from == 2 && k == r.s.minus && r.t.words.counts(b.words[from + 1]) { out.bare = true; return }
+    if r.t.words.is(k, "sizeof") || r.t.words.is(k, "offsetof") { out.other = true; return }
     if to - from > 2 && r.t.words.names(k) && b.words[from + 1] == r.s.open && r.t.words.closing(b.words, from + 1, to) == to - 1 {
         out.from.push(if r.t.find(b.file, k) is .Some(f) { r.p.parameter(f, RESULT) } else { r.p.called(k, RESULT) })
         return

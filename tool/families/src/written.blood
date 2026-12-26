@@ -95,7 +95,8 @@ fn Words.read(mut w: Words, text: str) -> Vec<u32> {
 /// A function with a body, or a macro that takes arguments. `types` has "" where C says nothing or it is no plain name.
 pub struct Written { pub name: u32, pub file: u64, pub own: bool, pub params: Vec<u32>, pub types: Vec<str>, pub body: Vec<u32> }
 
-pub struct WrittenEnum { pub name: str, pub header: str, pub items: Vec<u32> }
+/// `part` says that it begins at a number that has its name elsewhere, so others can have more of the same numbers.
+pub struct WrittenEnum { pub name: str, pub header: str, pub items: Vec<u32>, pub part: bool = false }
 
 pub struct Source {
     pub words: Words = Words.new()
@@ -162,7 +163,7 @@ pub fn Source.add(mut s: Source, file: str, text: str) {
             let types: Vec<str> = ["" for _ in params]
             let body = s.words.read(rest[close + 1..rest.len()])
             s.put(Written { name, file: at, own: false, params, types, body })
-        } else if header {
+        } else if header && !s.words.is(name, "true") && !s.words.is(name, "false") {
             let body = s.words.read(rest[end..rest.len()])
             if body.is_empty() { continue }
             if !s.macros.contains(name) { s.macros.insert(name, move body) }
@@ -219,6 +220,7 @@ priv fn Source.read_enums(mut s: Source, header: str, words: Vec<u32>) {
             if from >= to || !s.words.names(words[from]) { continue }
             value = if from + 1 < to && s.words.is(words[from + 1], "=") { s.reckon(words[from + 2..to].to_vec(), 0) } else if value is .Some(v) { .Some(v + 1) } else { .None }
             if value is .Some(v) { s.items.insert(words[from], v) }
+            if e.items.is_empty() && to - from == 3 && s.words.names(words[from + 2]) { e.part = true }
             if !s.enum_of.contains(words[from]) { s.enum_of.insert(words[from], s.enums.len()) }
             e.items.push(words[from])
         }

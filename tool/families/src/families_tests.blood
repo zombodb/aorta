@@ -2,11 +2,11 @@
 namespace families
 
 /// The families in a header and a file. `functions` are the declarations, `int f(int)` a line.
-priv fn found(header: str, code: str, functions: str) -> Vec<rules.Family> {
+priv fn found(header: str, code: str, functions: str, types: str = "") -> Vec<rules.Family> {
     let s = Source.new()
     s.add("src/include/a.h", header)
     s.add("src/backend/a.c", code)
-    let index = ""
+    let index = types.clone()
     for line in functions.lines() {
         let open = line.find("(") ?? continue
         let words = line[0..open].split_whitespace()
@@ -16,7 +16,7 @@ priv fn found(header: str, code: str, functions: str) -> Vec<rules.Family> {
     find(mut s, index, ["NoLock", "ShareLock"])
 }
 priv fn told(all: Vec<rules.Family>) -> str {
-    let lines = ["${f.family}${if f.flags is .Some(true) { " flags" } else { "" }}: ${std.text.join(f.constants, " ")}: ${std.text.join(f.used, " ")}" for f in all]
+    let lines = ["${f.family}${if f.flags is .Some(true) { " flags" } else { "" }}: ${std.text.join(f.constants, " ")}: ${std.text.join(f.used, " ")}" for f in all if f.family != ""]
     lines.sort()
     std.text.join(lines, "\n")
 }
@@ -44,10 +44,15 @@ test "a parameter that also gets a number of its own is an integer" {
 test "a parameter that somebody reckons with is an integer" {
     assert !paints(COLORS, "void paint(int what, int color)\n{\n\tif (color == COLOR_RED || color == COLOR_BLUE)\n\t\tred(color * 2);\n}\nvoid a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); }\n")
 }
+test "a parameter that also gets a size is an integer" {
+    assert !paints(COLORS, "${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); paint(9, sizeof(char)); }\n")
+}
 test "a family is none if one parameter in ten takes more" {
     let roll = "void roll(int color) { if (color == COLOR_RED) red(); }\nvoid r(void) { roll(COLOR_RED); roll(COLOR_BLUE); }\n"
     assert told(found(COLORS, roll, "void roll(int)")) == "Color: COLOR_RED COLOR_BLUE COLOR_GREEN COLOR_BLACK COLOR_WHITE: roll.0"
     assert told(found(COLORS, "$roll${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, 17); }\n", "void roll(int)\nvoid paint(int, int)")) == ""
+    // Another version can have it, and hears where it must not.
+    assert found(COLORS, "$roll${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, 17); }\n", "void roll(int)\nvoid paint(int, int)")[0].not_in == ["paint.1"]
 }
 test "whoever only hands it on takes the same" {
     let all = found(COLORS, "${PAINT}void outer(int color) { paint(1, color); }\nvoid a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); outer(COLOR_RED); }\n", "void paint(int, int)\nvoid outer(int)")
@@ -57,13 +62,38 @@ test "bits that are combined and tested are flags" {
     let all = found("#define OPEN_READ 0x01\n#define OPEN_WRITE 0x02\n#define OPEN_WAIT (1 << 2)\n", "int start(int flags)\n{\n\tif (flags & OPEN_READ)\n\t\treturn 1;\n\treturn (flags & OPEN_WRITE) != 0;\n}\nvoid a(void) { start(OPEN_READ | OPEN_WRITE); }\n", "int start(int)")
     assert told(all) == "OpenFlags flags: OPEN_READ OPEN_WRITE OPEN_WAIT: start.0"
 }
+test "a flag that nobody was seen to give is none of them if another has its bit" {
+    let all = found("#define ROW_NULL 0x01\n#define ROW_LOCKED 0x02\n#define ROW_MOVED 0x04\n#define ROW_UPDATED 0x02\n", "int start(int flags)\n{\n\tif (flags & ROW_NULL)\n\t\treturn 1;\n\treturn (flags & ROW_LOCKED) != 0;\n}\nvoid a(void) { start(ROW_NULL | ROW_LOCKED); }\n", "int start(int)")
+    assert told(all) == "RowFlags flags: ROW_NULL ROW_LOCKED ROW_MOVED: start.0"
+}
+test "a family without a use says where it must not be" {
+    let all = found("#define ROW_NULL 0x01\n#define ROW_LOCKED 0x02\n\nextern int x;\n#define ROW_B_SKIP 0x10\n#define ROW_B_LAST 0x20\n", "void start(int flags) { use(flags); }\nstatic void own(int flags) { use(flags); }\nvoid a(void) { own(ROW_NULL | ROW_LOCKED); start(ROW_NULL); start(ROW_LOCKED | ROW_B_SKIP); start(ROW_B_LAST); }\n", "void start(int)")
+    assert all.any({ f => f.constants.contains("ROW_NULL") && f.used.is_empty() && f.not_in == ["start.0"] })
+}
+test "what is made of no flag, and nobody gives, is no flag" {
+    let all = found("#define OPEN_READ 0x01\n#define OPEN_WRITE 0x02\n#define OPEN_ALL 0x03\n#define OPEN_LENGTH 0x401\n#define OPEN_INVALID 0\n", "int start(int flags)\n{\n\tif (flags & OPEN_READ)\n\t\treturn 1;\n\treturn (flags & OPEN_WRITE) != 0;\n}\nvoid a(void) { start(OPEN_READ | OPEN_WRITE); }\n", "int start(int)")
+    assert told(all) == "OpenFlags flags: OPEN_READ OPEN_WRITE OPEN_ALL OPEN_INVALID: start.0"
+}
+priv fn turned(first: str) -> str { told(found("#define SIDES 256\ntypedef enum Side\n{\n\tSIDE_LEFT$first,\n\tSIDE_RIGHT\n} Side;\n", "void turn(int side)\n{\n\tif (side == SIDE_LEFT)\n\t\tleft();\n}\nvoid a(void) { turn(SIDE_LEFT); turn(SIDE_RIGHT); }\n", "void turn(int)")) }
+test "an enum that is a part of a longer list of numbers is no family for an integer" {
+    assert turned(" = SIDES") == ""
+    assert turned(" = 256") == "Side: SIDE_LEFT SIDE_RIGHT: turn.0"
+}
+test "a size that has the first word of the flags is none of them" {
+    let all = found("#define OPEN_TO_READ 0x01\n#define OPEN_TO_WRITE 0x02\n#define OPEN_NOW 0x04\n#define OPEN_LATER 0x08\n#define OPEN_ROOM 0x400\n", "int start(int flags)\n{\n\tif (flags & OPEN_TO_READ)\n\t\treturn 1;\n\treturn (flags & OPEN_TO_WRITE) != 0;\n}\nvoid room(size_t n) { }\nvoid later(int n) { }\nvoid more(size_t n) { }\nvoid most(size_t n) { }\nvoid a(void) { start(OPEN_TO_READ | OPEN_TO_WRITE); room(OPEN_ROOM); more(3); most(4); later(OPEN_LATER); }\n", "int start(int)\nvoid later(int)\nvoid room(size_t)\nvoid more(size_t)\nvoid most(size_t)", "alias\tsize_t\tunsigned long\n")
+    assert told(all) == "OpenFlags flags: OPEN_TO_READ OPEN_TO_WRITE OPEN_NOW OPEN_LATER: later.0 start.0"
+}
+test "what C has a wider type for does not go through a narrower parameter" {
+    let all = found("typedef uint64 Right;\n#define RIGHT_READ 0x01\n#define RIGHT_WRITE 0x02\n", "void check(Right r) { }\nvoid may(Right r) { }\nvoid part(int n) { }\nvoid a(void) { check(RIGHT_READ); check(RIGHT_READ | RIGHT_WRITE); may(RIGHT_READ); may(RIGHT_WRITE | RIGHT_READ); part(RIGHT_READ); part(RIGHT_WRITE); }\n", "void check(Right)\nvoid may(Right)\nvoid part(int)", "alias\tRight\tuint64\n")
+    assert all.any({ f => f.family == "Right" && f.used == ["check.0", "may.0"] && f.not_in == ["part.0"] })
+}
 test "numbers in a row are no flags, whatever tests them as bits" {
     let all = found("#define STEP_A 1\n#define STEP_B 2\n#define STEP_C 3\n#define STEP_D 4\n#define STEP_E 5\n", "int start(int flags)\n{\n\tif (flags & STEP_A)\n\t\treturn 1;\n\treturn (flags & STEP_B) != 0;\n}\nvoid a(void) { start(STEP_A | STEP_B); }\n", "int start(int)")
     assert told(all) == ""
 }
 test "an enum that a function takes as an integer" {
     let all = found("typedef enum Side\n{\n\tSIDE_LEFT,\n\tSIDE_RIGHT\n} Side;\n", "void turn(int side)\n{\n\tif (side == SIDE_LEFT)\n\t\tleft();\n}\nvoid a(void) { turn(SIDE_LEFT); turn(SIDE_RIGHT); }\n", "void turn(int)")
-    assert told(all) == "Side: : turn.0"
+    assert told(all) == "Side: SIDE_LEFT SIDE_RIGHT: turn.0"
     assert all[0].named_by.clone() == "enum"
 }
 test "a parameter that takes two families is an integer" {
@@ -84,14 +114,40 @@ priv fn family(name: str, constants: str, used: str, not_in: str = "") -> rules.
 
 test "versions agree on the name, the constants and the places" {
     let all: Vec<rules.Contracts> = [version("17.1", "f g h", [family("Old", "A_ONE A_TWO", "f.0 h.0")]), version("18.1", "f g", [family("New", "A_TWO A_THREE", "g.1", "h.0")])]
-    settle(mut all)
-    assert told(all[0].families) == "New: A_TWO A_THREE A_ONE: f.0 g.1"
     // The function has other parameters there.
     let other = all.clone()
     other[0].claims[1].c_type = "int (long, int)"
     settle(mut other)
+    settle(mut all)
+    assert told(all[0].families) == "New: A_TWO A_THREE A_ONE: f.0 g.1"
     assert told(other[0].families) == "New: A_TWO A_THREE A_ONE: f.0"
     assert told(all[1].families) == "New: A_TWO A_THREE A_ONE: f.0 g.1"
+}
+test "macros that become an enum have its name before, and C's name for a type comes first" {
+    let new = family("Side", "SIDE_LEFT SIDE_RIGHT SIDE_TOP", "g.0")
+    new.named_by = "enum"
+    let own = family("Mode", "M_ONE M_TWO", "f.1")
+    own.named_by = "type"
+    let all: Vec<rules.Contracts> = [version("18.1", "f g", [family("SideKind", "SIDE_LEFT SIDE_RIGHT", "f.0"), own]), version("19.0", "f g", [new, family("Modes", "M_ONE M_TWO", "f.1")])]
+    settle(mut all)
+    assert told(all[0].families) == "Mode: M_ONE M_TWO: f.1\nSide: SIDE_LEFT SIDE_RIGHT SIDE_TOP: f.0 g.0"
+    assert told(all[1].families) == told(all[0].families)
+    assert all[0].families[0].named_by == "enum" && all[0].families[1].named_by == "type"
+}
+test "a parameter that is of another family in the next version stays with each" {
+    let all: Vec<rules.Contracts> = [version("18.1", "f", [family("Old", "A_ONE A_TWO", "f.0")]), version("19.0", "f", [family("New", "B_ONE B_TWO", "f.0")])]
+    settle(mut all)
+    assert told(all[0].families) == "Old: A_ONE A_TWO: f.0" && told(all[1].families) == "New: B_ONE B_TWO: f.0"
+}
+test "a place that is against it in one version is against it in all, though that one has no use of it" {
+    let all: Vec<rules.Contracts> = [version("17.1", "f", [family("Row", "A_ONE A_TWO", "f.0")]), version("18.1", "f", [family("", "A_TWO A_WRONG", "", "f.0")])]
+    settle(mut all)
+    assert told(all[0].families) == "" && told(all[1].families) == ""
+}
+test "a family that is open in the newest version has its name from another" {
+    let all: Vec<rules.Contracts> = [version("17.1", "f g", [family("Row", "A_ONE A_TWO", "f.0 g.0")]), version("18.1", "f g", [family("", "A_TWO A_WRONG", "", "f.0")])]
+    settle(mut all)
+    assert told(all[0].families) == "Row: A_ONE A_TWO: g.0"
 }
 test "two minors have what either has" {
     assert told(both([family("A", "A_ONE", "f.0")], [family("A", "A_TWO", "g.0"), family("B", "B_ONE", "h.0")])) == "A: A_TWO A_ONE: f.0 g.0\nB: B_ONE: h.0"
