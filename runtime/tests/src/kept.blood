@@ -51,7 +51,7 @@ pub fn start() needs { pgsys.Raw, Entries } fails { aorta.Error } {
         try { let _ = pgsys.MemoryContextAlloc(c, 1 << 40)? } catch { e => early(k, e) }
         try { let _ = pgsys.DirectFunctionCall2Coll(std.ffi.CFn.from_raw(Entries.element().raw()), pgsys.Oid { v: 0 }, pgsys.Datum { v: 9 }, pgsys.Datum { v: k.raw() })? } catch { e => early(k, e) }
     }
-    pgsys.MemoryContextSetIdentifier(c, std.ffi.MutPtr.from_raw(k.raw()))?
+    pgsys.MemoryContextSetIdentifier(c, std.ffi.MutPtr.from_raw(k.raw()))
 }
 priv fn early(k: std.ffi.MutPtr<Kept>, move e: aorta.Error) needs { pgsys.Raw } {
     if e.state == aorta.INTERNAL_ERROR { k.write(Kept { early: k.read().early + 1, ..k.read() }) }

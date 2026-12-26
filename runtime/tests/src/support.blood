@@ -45,7 +45,7 @@ pub fn error_of(sql: str) -> aorta.Error needs { pgsys.Raw } fails { aorta.Error
 }
 
 /// The five characters of a packed SQLSTATE.
-pub fn state(e: aorta.Error) -> str needs { pgsys.Raw } fails { aorta.Error } { aorta.c_text(pgsys.unpack_sql_state(e.state)?.raw()) }
+pub fn state(e: aorta.Error) -> str needs { pgsys.Raw } fails { aorta.Error } { aorta.c_text(pgsys.unpack_sql_state(e.state).raw()) }
 
 /// A number that neither a trap nor a rollback undoes. SQL passes its address on to the functions under test.
 pub fn counter() -> i64 needs { pgsys.Raw } fails { aorta.Error } {

@@ -78,7 +78,7 @@ priv fn portal_named(s: view str) -> std.ffi.MutPtr<pgsys.PortalData> needs { pg
     let p: std.ffi.MutPtr<pgsys.PortalData> = std.ffi.MutPtr.null()
     if !s.is_empty() {
         let name = c_string(s)?
-        p = pgsys.SPI_cursor_find(name)?
+        p = pgsys.SPI_cursor_find(name)
         pgsys.pfree(std.ffi.MutPtr.from_raw(name.raw()))?
     }
     if p.is_null() { fail Error.new(pgsys.ERRCODE_UNDEFINED_CURSOR, "cursor \"$s\" does not exist") }
@@ -100,7 +100,7 @@ priv fn fetch_rows(mut c: Cursor, way: u32, n: i64) -> [Row] from { c } needs { 
     let _ = pgsys.SPI_connect()?
     pgsys.SPI_scroll_cursor_fetch(portal, way, n)?
     let table = pgsys.Globals.SPI_tuptable().read()
-    if !table.is_null() { pgsys.MemoryContextSetParent(table.read().tuptabcxt, batch)? }
+    if !table.is_null() { pgsys.MemoryContextSetParent(table.read().tuptabcxt, batch) }
     let _ = pgsys.SPI_finish()?
     all_rows(lend<Cursor, Context>(c, c.batch), table, sql)?
 }
@@ -121,7 +121,7 @@ priv fn close_cursor(move c: Cursor, ends: bool) -> str needs { pgsys.Raw } {
         let was = entered(at)
         defer left(was)
         try {
-            let portal = pgsys.SPI_cursor_find(c_string(name)?)?
+            let portal = pgsys.SPI_cursor_find(c_string(name)?)
             if !portal.is_null() { pgsys.SPI_cursor_close(portal)? }
         } catch { _ => {} }
     }

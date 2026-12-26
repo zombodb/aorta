@@ -482,9 +482,11 @@ BuildIndexValueDescription: 15 16 17 18 19
 BuildOnConflictExcludedTargetlist: 15 16 17 18 19
 BuildQueryCompletionString: 16 17 18 19
 BuildRelationExtStatistics: 15 16 17 18 19
+BuildRestoreCommand: 15 16 17 18 19
 BuildSpeculativeIndexInfo: 15 16 17 18 19
 BuildTupleFromCStrings: 15 16 17 18 19
 BuildTupleHashTable: 15 16 17 18 19
+BuildTupleHashTableExt: 15 16 17
 BumpCheck: 17 18 19
 BumpContextCreate: 17 18 19
 BumpDelete: 17 18 19
@@ -708,6 +710,7 @@ CreateCopyDestReceiver: 15 16 17 18 19
 CreateDataDirLockFile: 15 16 17 18 19
 CreateDecodingContext: 15 16 17 18 19
 CreateDestReceiver: 15 16 17 18 19
+CreateEmptyBlockRefTable: 17 18 19
 CreateEventTrigger: 15 16 17 18 19
 CreateExecutorState: 15 16 17 18 19
 CreateExplainSerializeDestReceiver: 17 18 19
@@ -935,6 +938,9 @@ DirectFunctionCall1: 15 16 17 18 19
 DirectFunctionCall1Coll: 15 16 17 18 19
 DirectFunctionCall2: 15 16 17 18 19
 DirectFunctionCall2Coll: 15 16 17 18 19
+DirectFunctionCall3Coll: 15 16 17 18 19
+DirectFunctionCall4Coll: 15 16 17 18 19
+DirectFunctionCall5Coll: 15 16 17 18 19
 DirectInputFunctionCallSafe: 16 17 18 19
 DisableLogicalDecoding: 19
 DisableLogicalDecodingIfNecessary: 19
@@ -1267,7 +1273,10 @@ ExecFreeExprContext: 15 16
 ExecGetAllNullSlot: 18 19
 ExecGetAncestorResultRels: 15 16 17 18 19
 ExecGetChildToRootMap: 15 16 17 18 19
+ExecGetCommonChildSlotOps: 18 19
+ExecGetCommonSlotOps: 18 19
 ExecGetExtraUpdatedCols: 15 16 17 18 19
+ExecGetInsertedCols: 15 16 17 18 19
 ExecGetJunkAttribute: 15 16 17 18 19
 ExecGetResultRelCheckAsUser: 16 17 18 19
 ExecGetResultSlotOps: 15 16 17 18 19
@@ -1361,6 +1370,7 @@ ExecInitResultTypeTL: 15 16 17 18 19
 ExecInitScanTupleSlot: 15 16 17 18 19
 ExecInitSetOp: 15 16 17 18 19
 ExecInitStoredGenerated: 15 16 17
+ExecInitSubPlan: 15 16 17 18 19
 ExecInitTableFuncScan: 15 16 17 18 19
 ExecInitTableFunctionResult: 15 16 17 18 19
 ExecInitValuesScan: 15 16 17 18 19
@@ -1393,6 +1403,7 @@ ExecParallelScanHashTableForUnmatched: 16 17 18 19
 ExecPartitionCheck: 15 16 17 18 19
 ExecPartitionCheckEmitError: 15 16 17 18 19
 ExecPrepHashTableForUnmatched: 15 16 17 18 19
+ExecPrepareCheck: 15 16 17 18 19
 ExecPrepareExpr: 15 16 17 18 19
 ExecPrepareExprList: 15 16 17 18 19
 ExecPrepareQual: 15 16 17 18 19
@@ -1596,6 +1607,8 @@ FetchPreparedStatement: 15 16 17 18 19
 FetchPreparedStatementResultDesc: 15 16 17 18 19
 FetchPreparedStatementTargetList: 15 16 17 18 19
 FetchRelationStates: 19
+FigureColname: 15 16 17 18 19
+FigureIndexColname: 15 16 17 18 19
 FileClose: 15 16 17 18 19
 FileFallocate: 16 17 18 19
 FileGetRawDesc: 15 16 17 18 19
@@ -1657,6 +1670,7 @@ FreeExecutorState: 15 16 17 18 19
 FreeExprContext: 15 16 17 18 19
 FreeFakeRelcacheEntry: 15 16 17 18 19
 FreeFile: 15 16 17 18 19
+FreePageManagerDump: 15 16 17 18 19
 FreePageManagerGet: 15 16 17 18 19
 FreePageManagerInitialize: 15 16 17 18 19
 FreePageManagerPut: 15 16 17 18 19
@@ -1684,6 +1698,7 @@ FullTransactionIdNewer: 15 16 17 18 19
 FullTransactionIdPrecedes: 15 16 17 18 19
 FullTransactionIdPrecedesOrEquals: 15 16 17 18 19
 FullTransactionIdRetreat: 15 16 17 18 19
+FunctionCall0Coll: 15 16 17 18 19
 FunctionCall1: 15 16 17 18 19
 FunctionCall1Coll: 15 16 17 18 19
 FunctionCall2: 15 16 17 18 19
@@ -1694,7 +1709,10 @@ FunctionCall4: 15 16 17 18 19
 FunctionCall4Coll: 15 16 17 18 19
 FunctionCall5Coll: 15 16 17 18 19
 FunctionCall6: 15 16 17 18 19
+FunctionCall6Coll: 15 16 17 18 19
 FunctionCall7Coll: 15 16 17 18 19
+FunctionCall8Coll: 15 16 17 18 19
+FunctionCall9Coll: 15 16 17 18 19
 FunctionCallInvoke: 15 16 17 18 19
 FunctionIsVisible: 15 16 17 18 19
 GBUF_INNER_PARITY: 15 16 17 18 19
@@ -1763,6 +1781,7 @@ GetColumnDefCollation: 15 16 17 18 19
 GetCommandLogLevel: 15 16 17 18 19
 GetCommandTagEnum: 15 16 17 18 19
 GetCommandTagName: 15 16 17 18 19
+GetCommandTagNameAndLen: 16 17 18 19
 GetComment: 15 16 17 18 19
 GetCompressionMethodName: 15 16 17 18 19
 GetConfFilesInDir: 16 17 18 19
@@ -1803,6 +1822,9 @@ GetExplainExtensionId: 18 19
 GetExplainExtensionState: 18 19
 GetExtensibleNodeMethods: 15 16 17 18 19
 GetFakeLSNForUnloggedRel: 15 16 17 18 19
+GetFdwRoutine: 15 16 17 18 19
+GetFdwRoutineByRelId: 15 16 17 18 19
+GetFdwRoutineByServerId: 15 16 17 18 19
 GetFdwRoutineForRelation: 15 16 17 18 19
 GetFlushRecPtr: 15 16 17 18 19
 GetForeignColumnOptions: 15 16 17 18 19
@@ -1835,6 +1857,7 @@ GetLocalBufferDescriptor: 15 16 17 18 19
 GetLocalPinLimit: 18 19
 GetLockConflicts: 15 16 17 18 19
 GetLockHoldersAndWaiters: 18 19
+GetLockNameFromTagType: 15 16 17 18 19
 GetLockmodeName: 15 16 17 18 19
 GetMaxSnapshotSubxidCount: 15 16 17 18 19
 GetMaxSnapshotXidCount: 15 16 17 18 19
@@ -1945,6 +1968,7 @@ GetSysCacheOid3: 15 16 17 18 19
 GetSysCacheOid4: 15 16 17 18 19
 GetSysCacheOid: 15 16 17 18 19
 GetSystemIdentifier: 15 16 17 18 19
+GetTableAmRoutine: 15 16 17 18 19
 GetTempNamespaceBackendId: 15 16
 GetTempNamespaceProcNumber: 17 18 19
 GetTempNamespaceState: 15 16 17 18 19
@@ -2527,6 +2551,7 @@ JsonContainerIsScalar: 15 16 17 18 19
 JsonContainerSize: 15 16 17 18 19
 JsonEncodeDateTime: 15 16 17 18 19
 JsonPathExists: 17 18 19
+JsonPathQuery: 17 18 19
 JsonbDeepContains: 15 16 17 18 19
 JsonbExtractScalar: 15 16 17 18 19
 JsonbHashScalarValue: 15 16 17 18 19
@@ -2785,6 +2810,7 @@ NISortAffixes: 15 16 17 18 19
 NISortDictionary: 15 16 17 18 19
 NIStartBuild: 15 16 17 18 19
 NameGetDatum: 15 16 17 18 19
+NameListToQuotedString: 15 16 17 18 19
 NameListToString: 15 16 17 18 19
 NameStr: 15 16 17 18 19
 NamespaceCreate: 15 16 17 18 19
@@ -2812,15 +2838,25 @@ OffsetNumberPrev: 15 16 17 18 19
 OffsetToPointer: 15 16 17 18 19
 OffsetVarNodes: 15 16 17 18 19
 OidFunctionCall0: 15 16 17 18 19
+OidFunctionCall0Coll: 15 16 17 18 19
 OidFunctionCall1: 15 16 17 18 19
 OidFunctionCall1Coll: 15 16 17 18 19
 OidFunctionCall2: 15 16 17 18 19
+OidFunctionCall2Coll: 15 16 17 18 19
 OidFunctionCall3: 15 16 17 18 19
+OidFunctionCall3Coll: 15 16 17 18 19
+OidFunctionCall4Coll: 15 16 17 18 19
+OidFunctionCall5Coll: 15 16 17 18 19
 OidFunctionCall6: 15 16 17 18 19
+OidFunctionCall6Coll: 15 16 17 18 19
+OidFunctionCall7Coll: 15 16 17 18 19
+OidFunctionCall8Coll: 15 16 17 18 19
+OidFunctionCall9Coll: 15 16 17 18 19
 OidInputFunctionCall: 15 16 17 18 19
 OidIsValid: 15 16 17 18 19
 OidOutputFunctionCall: 15 16 17 18 19
 OidReceiveFunctionCall: 15 16 17 18 19
+OidSendFunctionCall: 15 16 17 18 19
 OldSnapshotThresholdActive: 15 16
 OpclassIsVisible: 15 16 17 18 19
 OpclassnameGetOpcid: 15 16 17 18 19
@@ -3278,6 +3314,7 @@ RelationGetExclusionInfo: 15 16 17 18 19
 RelationGetFKeyList: 15 16 17 18 19
 RelationGetFillFactor: 15 16 17 18 19
 RelationGetForm: 15 16 17 18 19
+RelationGetIdentityKeyBitmap: 15 16 17 18 19
 RelationGetIndexAttOptions: 15 16 17 18 19
 RelationGetIndexAttrBitmap: 15 16 17 18 19
 RelationGetIndexExpressions: 15 16 17 18 19
@@ -3895,6 +3932,7 @@ SharedRecordTypmodRegistryEstimate: 15 16 17 18 19
 SharedRecordTypmodRegistryInit: 15 16 17 18 19
 ShmemAddrIsValid: 15 16 17 18 19
 ShmemAlloc: 15 16 17 18 19
+ShmemAllocNoError: 15 16 17 18 19
 ShmemAllocUnlocked: 15 16 17 18
 ShmemCallRequestCallbacks: 19
 ShmemGetRequestedSize: 19
@@ -3965,6 +4003,7 @@ SnapBuildCurrentState: 15 16 17 18 19
 SnapBuildExportSnapshot: 15 16 17 18 19
 SnapBuildGetOrBuildSnapshot: 15 16 17 18 19
 SnapBuildGetTwoPhaseAt: 15 16 17 18 19
+SnapBuildInitialSnapshot: 15 16 17 18 19
 SnapBuildProcessChange: 15 16 17 18 19
 SnapBuildProcessNewCid: 15 16 17 18 19
 SnapBuildProcessRunningXacts: 15 16 17 18 19
@@ -4058,6 +4097,7 @@ StorePreparedStatement: 15 16 17 18 19
 StoreSingleInheritance: 15 16 17 18 19
 StoreViewQuery: 15 16 17 18 19
 StrategyFreeBuffer: 15 16 17 18
+StrategyGetBuffer: 15 16 17 18
 StrategyInitialize: 15 16 17 18
 StrategyNotifyBgWriter: 15 16 17 18 19
 StrategyRejectBuffer: 15 16 17 18 19
@@ -4747,6 +4787,8 @@ add_new_column_to_pathtarget: 15 16 17 18 19
 add_new_columns_to_pathtarget: 15 16 17 18 19
 add_nulling_relids: 16 17 18 19
 add_other_rels_to_query: 15 16 17 18 19
+add_outer_joins_to_relids: 16 17 18 19
+add_outer_joins_to_relids_from_none: 16 17 18 19
 add_partial_path: 15 16 17 18 19
 add_partial_path_precheck: 15 16 17 18 19
 add_path: 15 16 17 18 19
@@ -4769,13 +4811,17 @@ add_vars_to_attr_needed: 18
 add_vars_to_targetlist: 15 16 17 18 19
 adjust_appendrel_attrs: 15 16 17 18 19
 adjust_appendrel_attrs_multilevel: 15 16 17 18 19
+adjust_child_relids: 15 16 17 18 19
+adjust_child_relids_multilevel: 16 17 18 19
 adjust_inherited_attnums: 15 16 17 18 19
 adjust_inherited_attnums_multilevel: 15 16 17 18 19
 adjust_limit_rows_costs: 15 16 17 18 19
+adjust_relid_set: 18
 adopt_catclist: 15 16 17 18 19
 adopt_dsm_segment: 15 16 17 18 19
 adopt_int: 15 16 17 18 19
 adopt_pg_cryptohash_ctx: 15 16 17 18 19
+adopt_pg_hmac_ctx: 15 16 17 18 19
 adopt_pg_tzenum: 15 16 17 18 19
 agg_args_support_sendreceive: 16 17 18 19
 aim: 15 16 17 18 19
@@ -4905,6 +4951,7 @@ attnameAttNum: 15 16 17 18 19
 attnumCollationId: 15 16 17 18 19
 attnumTypeId: 15 16 17 18 19
 attoptions_get_version: 15 16 17 18 19
+attoptions_set_version: 15 16 17 18 19
 attribute_is_analyzable: 19
 attribute_reloptions: 15 16 17 18 19
 autovac_init: 15 16 17 18 19
@@ -4937,6 +4984,7 @@ bloom_create: 15 16 17 18 19
 bloom_free: 15 16 17 18 19
 bloom_lacks_element: 15 16 17 18 19
 bloom_prop_bits_set: 15 16 17 18 19
+bmsToString: 15 16 17 18 19
 bms_add_member: 15 16 17 18 19
 bms_add_member_from_none: 15 16 17 18 19
 bms_add_members: 15 16 17 18 19
@@ -5005,6 +5053,7 @@ brin_form_placeholder_tuple: 15 16 17 18 19
 brin_form_tuple: 15 16 17 18 19
 brin_free_desc: 15 16 17 18 19
 brin_free_tuple: 15 16 17 18 19
+brin_identify: 15 16 17 18 19
 brin_mask: 15 16 17 18 19
 brin_memtuple_initialize: 15 16 17 18 19
 brin_metapage_init: 15 16 17 18 19
@@ -5045,6 +5094,7 @@ btoptions: 15 16 17 18 19
 btparallelrescan: 15 16 17 18 19
 btproperty: 15 16 17 18 19
 btree_desc: 15 16 17 18 19
+btree_identify: 15 16 17 18 19
 btree_mask: 15 16 17 18 19
 btree_redo: 15 16 17 18 19
 btree_xlog_cleanup: 15 16 17 18 19
@@ -5065,20 +5115,23 @@ build_attrmap_by_name_if_req: 15 16 17 18 19
 build_attrmap_by_position: 15 16 17 18 19
 build_backup_content: 16 17 18 19
 build_base_rel_tlists: 15 16 17 18 19
+build_child_join_rel: 15 16 17 18 19
 build_column_default: 15 16 17 18 19
 build_expression_pathkey: 15 16 17 18 19
 build_function_result_tupdesc_d: 15 16 17 18 19
 build_function_result_tupdesc_t: 15 16 17 18 19
 build_grouped_rel: 19
 build_guc_variables: 15 16 17 18 19
-build_implied_join_equality: 16 17 18 19
+build_implied_join_equality: 15 16 17 18 19
 build_index_pathkeys: 15 16 17 18 19
 build_indices: 15 16 17 18 19
 build_join_pathkeys: 15 16 17 18 19
+build_join_rel: 15
 build_local_reloptions: 15 16 17 18 19
 build_partition_pathkeys: 15 16 17 18 19
 build_physical_tlist: 15 16 17 18 19
 build_reloptions: 15 16 17 18 19
+build_simple_grouped_rel: 19
 build_simple_rel: 15 16 17 18 19
 build_simple_rel_hook_prev: 19
 build_sorted_items: 15 16 17 18 19
@@ -5243,6 +5296,7 @@ clause_selectivity_ext: 15 16 17 18 19
 clause_sides_match_join: 18 19
 clauselist_selectivity: 15 16 17 18 19
 clauselist_selectivity_ext: 15 16 17 18 19
+clean_NOT: 15 16 17 18 19
 clean_ipv6_addr: 15 16 17 18 19
 cleanup_path: 15 16 17 18 19
 cleanup_tsquery_stopwords: 15 16 17 18 19
@@ -5292,6 +5346,7 @@ compute_gather_rows: 18 19
 compute_parallel_worker: 15 16 17 18 19
 compute_partition_hash_value: 15 16 17 18 19
 compute_remaining_iovec: 17 18 19
+config_enum_get_options: 16 17 18 19
 config_enum_lookup_by_name: 15 16 17 18 19
 config_enum_lookup_by_value: 15 16 17 18 19
 construct_array: 15 16 17 18 19
@@ -5369,17 +5424,23 @@ createPostingTree: 15 16 17 18 19
 createTempGistContext: 15 16 17 18 19
 create_agg_path: 15 16 17 18 19
 create_append_path: 15 16 17 18 19
+create_bitmap_and_path: 15 16 17 18 19
+create_bitmap_heap_path: 15 16 17 18 19
+create_bitmap_or_path: 15 16 17 18 19
 create_ctescan_path: 15 16 17 18 19
 create_empty_pathtarget: 15 16 17 18 19
 create_foreign_join_path: 15 16 17 18 19
 create_foreign_upper_path: 15 16 17 18 19
 create_foreignscan_path: 15 16 17 18 19
 create_functionscan_path: 15 16 17 18 19
+create_gather_merge_path: 15 16 17 18 19
+create_gather_path: 15 16 17 18 19
 create_group_path: 15 16 17 18 19
 create_group_result_path: 15 16 17 18 19
-create_groupingsets_path: 16 17 18 19
+create_groupingsets_path: 15 16 17 18 19
 create_hashjoin_path: 15 16 17 18 19
 create_incremental_sort_path: 15 16 17 18 19
+create_index_path: 15 16 17 18 19
 create_index_paths: 15 16 17 18 19
 create_lateral_join_info: 15 16 17 18 19
 create_limit_path: 15 16 17 18 19
@@ -5389,7 +5450,7 @@ create_memoize_path: 15 16 17 18 19
 create_merge_append_path: 15 16 17 18 19
 create_mergejoin_path: 15 16 17 18 19
 create_minmaxagg_path: 15 16 17 18 19
-create_modifytable_path: 17 18 19
+create_modifytable_path: 15 16 17 18 19
 create_namedtuplestorescan_path: 15 16 17 18 19
 create_nestloop_path: 15 16 17 18 19
 create_partial_bitmap_paths: 15 16 17 18 19
@@ -5398,19 +5459,24 @@ create_plan: 15 16 17 18 19
 create_projection_path: 15 16 17 18 19
 create_queryEnv: 15 16 17 18 19
 create_recursiveunion_path: 15 16 17 18 19
+create_rel_agg_info: 19
 create_resultscan_path: 15 16 17 18 19
 create_samplescan_path: 15 16 17 18 19
 create_seqscan_path: 15 16 17 18 19
 create_set_projection_path: 15 16 17 18 19
 create_setop_path: 15 16 17 18 19
 create_sort_path: 15 16 17 18 19
+create_subqueryscan_path: 15 16 17 18 19
 create_tablefuncscan_path: 15 16 17 18 19
+create_tidrangescan_path: 15 16 17 18 19
+create_tidscan_path: 15 16 17 18 19
 create_tidscan_paths: 15 16 17 18 19
 create_unique_path: 15 16 17 18 19
+create_unique_paths: 19
 create_upper_paths_hook_prev: 15 16 17 18 19
 create_upper_unique_path: 15 16 17 18
 create_valuesscan_path: 15 16 17 18 19
-create_windowagg_path: 17 18 19
+create_windowagg_path: 15 16 17 18 19
 create_worktablescan_path: 15 16 17 18 19
 createdb: 15 16 17 18 19
 cstring_to_text: 15 16 17 18 19
@@ -5440,6 +5506,7 @@ datumTransfer: 15 16 17 18 19
 datum_image_eq: 15 16 17 18 19
 datum_image_hash: 15 16 17 18 19
 datum_to_json: 17 18 19
+datum_to_jsonb: 17 18 19
 dbase_desc: 15 16 17 18 19
 dbase_identify: 15 16 17 18 19
 dbase_redo: 15 16 17 18 19
@@ -5651,6 +5718,7 @@ errhidestmt: 15 16 17 18 19
 errorConflictingDefElem: 15 16 17 18 19
 errorMissingColumn: 15 16 17 18 19
 errorMissingRTE: 15 16 17 18 19
+error_severity: 15 16 17 18 19
 error_view_not_updatable: 17 18 19
 errposition: 15 16 17 18 19
 errsave_finish: 16 17 18 19
@@ -5664,6 +5732,7 @@ errtableconstraint: 15 16 17 18 19
 escape_json: 15 16 17 18 19
 escape_json_text: 18 19
 escape_json_with_len: 18 19
+escape_xml: 15 16 17 18 19
 estimateHyperLogLog: 15 16 17 18 19
 estimate_array_length: 15 16 17 18 19
 estimate_expression_value: 15 16 17 18 19
@@ -5682,6 +5751,7 @@ execTuplesHashPrepare: 15 16 17 18 19
 execTuplesMatchPrepare: 15 16 17 18 19
 exec_replication_command: 15 16 17 18 19
 exec_rt_fetch: 15 16 17 18 19
+execute_attr_map_cols: 15 16 17 18 19
 execute_attr_map_slot: 15 16 17 18 19
 execute_attr_map_tuple: 15 16 17 18 19
 executor_errposition: 15 16 17 18 19
@@ -5689,6 +5759,7 @@ existsTimeLineHistory: 15 16 17 18 19
 expandNSItemAttrs: 15 16 17 18 19
 expandNSItemVars: 15 16 17 18 19
 expandRTE: 15 16 17 18 19
+expandRecordVariable: 15 16 17 18 19
 expandTableLikeClause: 15 16 17 18 19
 expand_array: 15 16 17 18 19
 expand_function_arguments: 15 16 17 18 19
@@ -5774,6 +5845,7 @@ find_appinfos_by_relids: 15 16 17 18 19
 find_base_rel: 15 16 17 18 19
 find_base_rel_ignore_join: 16 17 18 19
 find_base_rel_noerr: 17 18 19
+find_childrel_parents: 15 16 17 18 19
 find_coercion_pathway: 15 16 17 18 19
 find_composite_type_dependencies: 15 16 17 18 19
 find_computable_ec_member: 15 16 17 18 19
@@ -5811,6 +5883,7 @@ fix_opfuncids: 15 16 17 18 19
 fix_placeholder_input_needed_levels: 15 16 17 18 19
 flatCopyTargetEntry: 15 16 17 18 19
 flatten_group_exprs: 18 19
+flatten_join_alias_for_parser: 19
 flatten_join_alias_vars: 15 16 17 18 19
 flatten_simple_union_all: 15 16 17 18 19
 float4_cmp_internal: 15 16 17 18 19
@@ -5869,11 +5942,17 @@ fmgr_symbol: 15 16 17 18 19
 fork_process: 15 16 17 18 19
 forkname_chars: 15 16 17 18 19
 forkname_to_number: 15 16 17 18 19
+format_node_dump: 15 16 17 18 19
 format_operator: 15 16 17 18 19
+format_operator_extended: 15 16 17 18 19
 format_operator_parts: 15 16 17 18 19
+format_operator_qualified: 15 16 17 18 19
 format_procedure: 15 16 17 18 19
+format_procedure_extended: 15 16 17 18 19
 format_procedure_parts: 15 16 17 18 19
+format_procedure_qualified: 15 16 17 18 19
 format_type_be: 15 16 17 18 19
+format_type_be_qualified: 15 16 17 18 19
 format_type_extended: 15 16 17 18 19
 format_type_with_typemod: 15 16 17 18 19
 fpm_largest: 15 16 17 18 19
@@ -5911,6 +5990,7 @@ func_strict: 15 16 17 18 19
 func_volatile: 15 16 17 18 19
 function_parse_error_transpose: 15 16 17 18 19
 function_selectivity: 15 16 17 18 19
+generateClonedIndexStmt: 15 16 17 18 19
 generateHeadline: 15 16 17 18 19
 generate_base_implied_equalities: 15 16 17 18 19
 generate_gather_paths: 15 16 17 18 19
@@ -5919,6 +5999,7 @@ generate_implied_equalities_for_column: 15 16 17 18 19
 generate_join_implied_equalities: 15 16 17 18 19
 generate_join_implied_equalities_for_ecs: 15 16 17 18 19
 generate_new_exec_param: 15 16 17 18 19
+generate_opclass_name: 15 16 17 18 19
 generate_operator_clause: 15 16 17 18 19
 generate_partitionwise_join_paths: 15 16 17 18 19
 generate_useful_gather_paths: 15 16 17 18 19
@@ -6022,6 +6103,7 @@ get_database_oid: 15 16 17 18 19
 get_dclist_head: 16 17 18 19
 get_default_oid_from_partdesc: 15 16 17 18 19
 get_default_partition_oid: 15 16 17 18 19
+get_dependent_generated_columns: 15 16 17 18 19
 get_dirent: 15 16 17 18 19
 get_dirent_type: 15 16 17 18 19
 get_dlist_head: 15 16 17 18 19
@@ -6030,7 +6112,9 @@ get_doc_path: 15 16 17 18 19
 get_domain_constraint_oid: 15 16 17 18 19
 get_dshash_parameters: 15 16 17 18 19
 get_dshash_seq_status: 15 16 17 18 19
+get_eclass_for_sort_expr: 15 16 17 18 19
 get_element_type: 15 16 17 18 19
+get_encoding_name_for_icu: 15 16 17 18 19
 get_equal_strategy_number_for_am: 17
 get_equality_op_for_ordering_op: 15 16 17 18 19
 get_etc_path: 15 16 17 18 19
@@ -6193,6 +6277,7 @@ get_pkginclude_path: 15 16 17 18 19
 get_pkglib_path: 15 16 17 18 19
 get_placeholder_nulling_relids: 18 19
 get_plan_rowmark: 15 16 17 18 19
+get_primary_key_attnos: 15 16 17 18 19
 get_proclist_head: 15 16 17 18 19
 get_progname: 15 16 17 18 19
 get_promoted_array_type: 15 16 17 18 19
@@ -6200,6 +6285,7 @@ get_ps_display: 15 16 17 18 19
 get_publication_name: 15 16 17 18 19
 get_publication_oid: 15 16 17 18 19
 get_qual_from_partbound: 15 16 17 18 19
+get_qualified_objname: 19
 get_quals_from_indexclauses: 15 16 17 18 19
 get_range_collation: 15 16 17 18 19
 get_range_multirange: 15 16 17 18 19
@@ -6215,6 +6301,7 @@ get_rel_relispartition: 15 16 17 18 19
 get_rel_relkind: 15 16 17 18 19
 get_rel_tablespace: 15 16 17 18 19
 get_rel_type_id: 15 16 17 18 19
+get_relation_constraint_attnos: 15 16 17 18 19
 get_relation_constraint_oid: 15 16 17 18 19
 get_relation_data_width: 15 16 17 18 19
 get_relation_idx_constraint_oid: 15 16 17 18 19
@@ -6223,6 +6310,8 @@ get_relation_info_hook_prev: 15 16 17 18
 get_relation_notnullatts: 19
 get_relation_policy_oid: 15 16 17 18 19
 get_relation_stats_hook_prev: 15 16 17 18 19
+get_relids_for_join: 15 16 17 18 19
+get_relids_in_jointree: 15 16 17 18 19
 get_relkind_objtype: 15 16 17 18 19
 get_relname_relid: 15 16 17 18 19
 get_relopt_enum_elt_def: 15 16 17 18 19
@@ -6297,6 +6386,7 @@ get_typ_typrelid: 15 16 17 18 19
 get_typavgwidth: 15 16 17 18 19
 get_typbyval: 15 16 17 18 19
 get_typcollation: 15 16 17 18 19
+get_typdefault: 15 16 17 18 19
 get_type_category_preferred: 15 16 17 18 19
 get_type_io_data: 15 16 17 18 19
 get_typisdefined: 15 16 17 18 19
@@ -6397,6 +6487,7 @@ ginvalidate: 15 16 17 18 19
 gistCompressValues: 15 16 17 18 19
 gistDeCompressAtt: 15 16 17 18 19
 gistFetchTuple: 15 16 17 18 19
+gistFormTuple: 15 16 17 18 19
 gistFreeBuildBuffers: 15 16 17 18 19
 gistGetFakeLSN: 15 16 17 18
 gistKeyIsEQ: 15 16 17 18 19
@@ -6407,6 +6498,7 @@ gistPageRecyclable: 15 16 17 18 19
 gistPopItupFromNodeBuffer: 15 16 17 18 19
 gistPushItupToNodeBuffer: 15 16 17 18 19
 gistRelocateBuildBuffersOnSplit: 15 16 17 18 19
+gistSplit: 15 16 17 18 19
 gistSplitByKey: 15 16 17 18 19
 gistUnloadNodeBuffers: 15 16 17 18 19
 gistXLogAssignLSN: 15 16 17 18
@@ -6416,12 +6508,14 @@ gistXLogPageReuse: 15 16 17 18 19
 gistXLogSplit: 15 16 17 18 19
 gistXLogUpdate: 15 16 17 18 19
 gist_desc: 15 16 17 18 19
+gist_identify: 15 16 17 18 19
 gist_mask: 15 16 17 18 19
 gist_redo: 15 16 17 18 19
 gist_xlog_cleanup: 15 16 17 18 19
 gist_xlog_startup: 15 16 17 18 19
 gistadjustmembers: 15 16 17 18 19
 gistbeginscan: 15 16 17 18 19
+gistbuild: 15 16 17 18 19
 gistbuildempty: 15 16 17 18 19
 gistbulkdelete: 15 16 17 18 19
 gistcanreturn: 15 16 17 18 19
@@ -6449,6 +6543,7 @@ gistplacetopage: 15 16 17 18 19
 gistproperty: 15 16 17 18 19
 gistrescan: 15 16 17 18 19
 gisttranslatecmptype: 18 19
+gistunion: 15 16 17 18 19
 gistvacuumcleanup: 15 16 17 18 19
 gistvalidate: 15 16 17 18 19
 given_build_simple_rel: 19
@@ -6570,6 +6665,7 @@ hba_authname: 15 16 17 18 19
 hba_getauthmethod: 15 16 17 18 19
 heap2_decode: 15 16 17 18 19
 heap2_desc: 15 16 17 18 19
+heap2_identify: 15 16 17 18 19
 heap2_redo: 15 16 17 18 19
 heap_abort_speculative: 15 16 17 18 19
 heap_attisnull: 15 16 17 18 19
@@ -6610,6 +6706,7 @@ heap_getnextslot: 15 16 17 18 19
 heap_getnextslot_tidrange: 15 16 17 18 19
 heap_getsysattr: 15 16 17 18 19
 heap_hot_search_buffer: 15 16 17 18 19
+heap_identify: 15 16 17 18 19
 heap_index_delete_tuples: 15 16 17 18 19
 heap_inplace_update: 15 16 17
 heap_insert: 15 16 17 18 19
@@ -6710,6 +6807,7 @@ index_rescan: 15 16 17 18 19
 index_restrpos: 15 16 17 18 19
 index_set_state_flags: 15 16 17 18 19
 index_store_float8_orderby_distances: 15 16 17 18 19
+index_truncate_tuple: 15 16 17 18 19
 index_vacuum_cleanup: 15 16 17 18 19
 indexcol_is_bool_constant_for_query: 15 16 17 18 19
 ineq_histogram_selectivity: 15 16 17 18 19
@@ -6727,6 +6825,7 @@ initSpGistState: 15 16 17 18 19
 initStringInfo: 15 16 17 18 19
 initStringInfoExt: 18 19
 initStringInfoFromString: 17 18 19
+init_MultiFuncCall: 15 16 17 18 19
 init_database_collation: 18 19
 init_dummy_sjinfo: 17 18 19
 init_local_reloptions: 15 16 17 18 19
@@ -6847,8 +6946,8 @@ join_search_hook_prev: 15 16 17 18 19
 join_search_one_level: 15 16 17 18 19
 join_selectivity: 15 16 17 18 19
 joinrel_setup_hook_prev: 19
-json_build_array_worker: 17 18 19
-json_build_object_worker: 17 18 19
+json_build_array_worker: 16 17 18 19
+json_build_object_worker: 16 17 18 19
 json_categorize_type: 17 18 19
 json_check_mutability: 19
 json_count_array_elements: 15 16 17 18 19
@@ -6863,6 +6962,11 @@ json_parse_manifest_incremental_init: 17 18 19
 json_parse_manifest_incremental_shutdown: 17 18 19
 json_populate_type: 17 18 19
 json_validate: 16 17 18 19
+jsonb_build_array_worker: 16 17 18 19
+jsonb_build_object_worker: 16 17 18 19
+jsonb_from_text: 17 18 19
+jsonb_get_element: 15 16 17 18 19
+jsonb_set_element: 15 16 17 18 19
 jspConvertRegexFlags: 15 16 17 18 19
 jspGetArg: 15 16 17 18 19
 jspGetArraySubscript: 15 16 17 18 19
@@ -7061,6 +7165,7 @@ let_go_catclist: 15 16 17 18 19
 let_go_dsm_segment: 15 16 17 18 19
 let_go_int: 15 16 17 18 19
 let_go_pg_cryptohash_ctx: 15 16 17 18 19
+let_go_pg_hmac_ctx: 15 16 17 18 19
 let_go_pg_tzenum: 15 16 17 18 19
 lfirst: 15 16 17 18 19
 lfirst_int: 15 16 17 18 19
@@ -7216,6 +7321,7 @@ logicalrep_reset_seqsync_start_time: 19
 logicalrep_should_publish_column: 18 19
 logicalrep_sync_worker_count: 15 16 17 18 19
 logicalrep_worker_attach: 15 16 17 18 19
+logicalrep_worker_find: 15 16 17 18
 logicalrep_worker_launch: 15 16 17 18 19
 logicalrep_worker_stop: 15 16 17 18 19
 logicalrep_worker_wakeup: 15 16 17 18 19
@@ -7255,6 +7361,8 @@ lthird: 15 16 17 18 19
 makeA_Expr: 15 16 17 18 19
 makeAlias: 15 16 17 18 19
 makeArrayResult: 15 16 17 18 19
+makeArrayResultAny: 15 16 17 18 19
+makeArrayResultArr: 15 16 17 18 19
 makeArrayTypeName: 15 16 17 18 19
 makeBitString: 15 16 17 18 19
 makeBoolConst: 15 16 17 18 19
@@ -7269,7 +7377,7 @@ makeFromExpr: 15 16 17 18 19
 makeFuncCall: 15 16 17 18 19
 makeFuncExpr: 15 16 17 18 19
 makeGroupingSet: 15 16 17 18 19
-makeIndexInfo: 16 17 18 19
+makeIndexInfo: 15 16 17 18 19
 makeInteger: 15 16 17 18 19
 makeJsonBehavior: 17 18 19
 makeJsonEncoding: 16
@@ -7319,6 +7427,7 @@ make_canonical_pathkey: 15 16 17 18 19
 make_const: 15 16 17 18 19
 make_empty_acl: 15 16 17 18 19
 make_empty_multirange: 15 16 17 18 19
+make_expanded_record_from_datum: 15 16 17 18 19
 make_expanded_record_from_exprecord: 15 16 17 18 19
 make_expanded_record_from_tupdesc: 15 16 17 18 19
 make_expanded_record_from_typeid: 15 16 17 18 19
@@ -7371,6 +7480,7 @@ mbms_add_members: 16 17 18 19
 mbms_add_members_from_none: 16 17 18 19
 mbms_int_members: 16 17 18 19
 mbms_is_member: 16 17 18 19
+mbms_overlap_sets: 16 17 18 19
 mcv_clause_selectivity_or: 15 16 17 18 19
 mcv_clauselist_selectivity: 15 16 17 18 19
 mcv_combine_selectivities: 15 16 17 18 19
@@ -7446,11 +7556,14 @@ namestrcmp: 15 16 17 18 19
 namestrcpy: 15 16 17 18 19
 needs_fmgr_hook_prev: 15 16 17 18 19
 negate_clause: 15 16 17 18 19
+network_scan_first: 15 16 17 18 19
+network_scan_last: 15 16 17 18 19
 newNode: 17 18 19
 new_object_addresses: 15 16 17 18 19
 nextval_internal: 15 16 17 18 19
 nocache_index_getattr: 15 16 17 18 19
 nocachegetattr: 15 16 17 18 19
+nodeRead: 15 16 17 18 19
 nodeTag: 15 16 17 18 19
 nodeToString: 15 16 17 18 19
 nulltestsel: 15 16 17 18 19
@@ -7493,6 +7606,7 @@ op_in_opfamily: 15 16 17 18 19
 op_input_types: 15 16 17 18 19
 op_is_safe_index_member: 18 19
 op_mergejoinable: 15 16 17 18 19
+op_signature_string: 17 18 19
 op_strict: 15 16 17 18 19
 op_volatile: 15 16 17 18 19
 opclass_for_family_datatype: 15 16 17 18 19
@@ -7553,6 +7667,7 @@ parallel_vacuum_refresh_cost_params: 19
 parallel_vacuum_reset_dead_items: 17 18 19
 parallel_vacuum_update_shared_delay_params: 19
 parseCheckAggregates: 15 16 17 18 19
+parseNodeString: 15 16 17 18 19
 parseTypeString: 15 16 17 18 19
 parse_bool: 15 16 17 18 19
 parse_bool_with_len: 15 16 17 18 19
@@ -7741,6 +7856,7 @@ pg_cryptohash_update: 15 16 17 18 19
 pg_current_timing_clock_source: 19
 pg_database_aclcheck: 15
 pg_database_aclmask: 15
+pg_database_encoding_character_incrementer: 15 16 17 18 19
 pg_database_encoding_max_length: 15 16 17 18 19
 pg_database_locale: 19
 pg_database_ownercheck: 15
@@ -7760,6 +7876,7 @@ pg_encoding_mblen_bounded: 15 16 17 18 19
 pg_encoding_mblen_or_incomplete: 15 16 17 18 19
 pg_encoding_set_invalid: 15 16 17 18 19
 pg_encoding_to_char: 15 16
+pg_encoding_to_char_private: 17 18 19
 pg_encoding_verifymbchar: 15 16 17 18 19
 pg_encoding_verifymbstr: 15 16 17 18 19
 pg_encoding_wchar2mb_with_len: 15 16 17 18 19
@@ -7782,6 +7899,7 @@ pg_fsync_writethrough: 15 16 17 18 19
 pg_get_client_encoding: 15 16 17 18 19
 pg_get_encoding_from_locale: 15 16 17 18 19
 pg_get_indexdef_columns_extended: 15 16 17 18 19
+pg_get_line: 15 16 17 18 19
 pg_get_line_append: 15 16 17 18 19
 pg_get_line_buf: 15 16 17 18 19
 pg_get_next_timezone_abbrev: 18 19
@@ -7975,6 +8093,7 @@ pg_rusage_init: 15 16 17 18 19
 pg_rusage_show: 15 16 17 18 19
 pg_saslprep: 15 16 17 18 19
 pg_server_to_any: 15 16 17 18 19
+pg_server_to_client: 15 16 17 18 19
 pg_set_block: 15 16 17 18 19
 pg_set_noblock: 15 16 17 18 19
 pg_set_timing_clock_source: 19
@@ -8250,6 +8369,7 @@ pgstat_flush_wal: 15 16 17
 pgstat_force_next_flush: 15 16 17 18 19
 pgstat_function_flush_cb: 15 16 17 18 19
 pgstat_function_reset_timestamp_cb: 19
+pgstat_get_backend_current_activity: 15 16 17 18 19
 pgstat_get_backend_type_by_proc_number: 18
 pgstat_get_crashed_backend_activity: 15 16 17 18 19
 pgstat_get_custom_shmem_data: 18 19
@@ -8261,11 +8381,14 @@ pgstat_get_entry_ref: 15 16 17 18 19
 pgstat_get_entry_ref_locked: 15 16 17 18 19
 pgstat_get_io_object_name: 16 17 18 19
 pgstat_get_kind_from_str: 15 16 17 18 19
+pgstat_get_kind_info: 15 16 17
 pgstat_get_my_plan_id: 18 19
 pgstat_get_my_query_id: 15 16 17 18 19
 pgstat_get_slru_index: 15 16 17 18 19
+pgstat_get_slru_name: 15 16 17 18 19
 pgstat_get_stat_snapshot_timestamp: 15 16 17 18 19
 pgstat_get_transactional_drops: 15 16 17 18 19
+pgstat_get_wait_event_type: 15 16 17 18 19
 pgstat_hash_hash_key: 15 16 17 18 19
 pgstat_have_entry: 15 16 17 18 19
 pgstat_have_pending_wal: 15 16 17
@@ -8367,10 +8490,11 @@ pgstat_wal_init_backend_cb: 18 19
 pgstat_wal_init_shmem_cb: 18 19
 pgstat_wal_reset_all_cb: 15 16 17 18 19
 pgstat_wal_snapshot_cb: 15 16 17 18 19
-pipe_read_line: 15 16
+pipe_read_line: 15 16 17 18 19
 plain_crypt_verify: 15 16 17 18 19
 plan_cluster_use_sort: 15 16 17 18 19
 plan_create_index_workers: 15 16 17 18 19
+plan_set_operations: 15 16 17 18 19
 planner: 15 16 17 18 19
 planner_hook_prev: 15 16 17 18 19
 planner_rt_fetch: 15 16 17 18 19
@@ -8464,6 +8588,7 @@ preprocess_aggrefs: 15 16 17 18 19
 preprocess_function_rtes: 15 16 17 18 19
 preprocess_minmax_aggregates: 15 16 17 18 19
 preprocess_targetlist: 15 16 17 18 19
+pretty_format_node_dump: 15 16 17 18 19
 print: 15 16 17 18 19
 print_expr: 15 16 17 18 19
 print_pathkeys: 15 16 17 18 19
@@ -8477,7 +8602,7 @@ printtup_create_DR: 15 16 17 18 19
 proc_exit: 15 16 17 18 19
 processCancelRequest: 17
 process_equivalence: 15 16 17 18 19
-process_implied_equality: 16 17 18 19
+process_implied_equality: 15 16 17 18 19
 process_postgres_switches: 15 16 17 18 19
 process_session_preload_libraries: 15 16 17 18 19
 process_shared_preload_libraries: 15 16 17 18 19
@@ -8493,7 +8618,9 @@ proclist_push_tail_offset: 15 16 17 18 19
 procsignal_sigusr1_handler: 15 16 17 18 19
 pstrdup: 15 16 17 18 19
 pub_collist_contains_invalid_column: 15 16 17
+pub_collist_validate: 18 19
 pub_contains_invalid_column: 18 19
+pub_form_cols_map: 18 19
 pub_rf_contains_invalid_column: 15 16 17 18 19
 publication_add_relation: 15 16 17 18 19
 publication_add_schema: 15 16 17 18 19
@@ -8753,8 +8880,9 @@ rbtxn_prepared: 15 16 17
 rbtxn_sent_prepare: 18 19
 rbtxn_skip_prepared: 15 16 17 18 19
 readAttrNumberCols: 15 16 17 18 19
+readBitmapset: 15 16 17 18 19
 readBoolCols: 15 16 17 18 19
-readDatum: 15 16 17 18
+readDatum: 15 16 17 18 19
 readIntCols: 15 16 17 18 19
 readOidCols: 15 16 17 18 19
 readTimeLineHistory: 15 16 17 18 19
@@ -8850,6 +8978,7 @@ repalloc_extended: 15 16 17 18 19
 repalloc_huge: 15 16 17 18 19
 repalloc_mul: 15 16 17 18 19
 repalloc_mul_extended: 15 16 17 18 19
+reparameterize_path: 15 16 17 18 19
 reparameterize_path_by_child: 15 16 17 18 19
 replace_empty_jointree: 15 16 17 18 19
 replace_nestloop_param_placeholdervar: 15 16 17 18 19
@@ -9014,11 +9143,11 @@ service ExecutorStart_hook: 15 16 17 18 19
 service ExpandedObjectMethods_calls: 15 16 17 18 19
 service ExpandedObjectMethods_table: 15 16 17 18 19
 service ExplainOneQuery_hook: 15 16 17 18 19
-service ExprContext_CB_calls: 15 16 17 18 19
+service ExprContext_CB_calls_anytime: 15 16 17 18 19
 service ExprContext_CB_table: 15 16 17 18 19
 service ExprState_calls: 15 16 17 18 19
 service ExprState_table: 15 16 17 18 19
-service ExtensibleNodeMethods_calls: 15 16 17 18 19
+service ExtensibleNodeMethods_calls_anytime: 15 16 17 18 19
 service ExtensibleNodeMethods_table: 15 16 17 18 19
 service FdwRoutine_AddForeignUpdateTargets_calls: 15 16 17 18 19
 service FdwRoutine_AnalyzeForeignTable_calls: 15 16 17 18 19
@@ -9100,7 +9229,7 @@ service IoMethodOps_shmem_init_calls: 18
 service IoMethodOps_shmem_size_calls: 18
 service IoMethodOps_table: 18 19
 service IoMethodOps_wait_one_calls: 18 19
-service JsonManifestParseContext_calls: 17 18 19
+service JsonManifestParseContext_calls_anytime: 17 18 19
 service JsonManifestParseContext_table: 17 18 19
 service JsonSemAction_array_element_end_calls: 15 16 17 18 19
 service JsonSemAction_array_element_start_calls: 15 16 17 18 19
@@ -9118,7 +9247,6 @@ service LogicalDecodingContext_update_progress_calls: 15 16 17 18 19
 service MemoryContextCallback_calls_anytime: 15 16 17 18 19
 service MemoryContextCallback_table: 15 16 17 18 19
 service MemoryContextMethods_alloc_calls: 15 16 17 18 19
-service MemoryContextMethods_calls: 15
 service MemoryContextMethods_calls_anytime: 15 16 17 18 19
 service MemoryContextMethods_check_calls: 15 16 17 18 19
 service MemoryContextMethods_delete_context_calls: 15 16 17 18 19
@@ -9205,7 +9333,6 @@ service ReorderBuffer_table: 15 16 17 18 19
 service ResourceOwnerDesc_DebugPrint_calls: 17 18 19
 service ResourceOwnerDesc_calls_anytime: 17 18 19
 service ResourceOwnerDesc_table: 17 18 19
-service RmgrData_calls: 15 16 17 18 19
 service RmgrData_calls_anytime: 15 16 17 18 19
 service RmgrData_rm_cleanup_calls: 15 16 17 18 19
 service RmgrData_rm_decode_calls: 15 16 17 18 19
@@ -9269,7 +9396,7 @@ service VacAttrStats_compute_stats_calls: 15 16 17 18 19
 service VacAttrStats_table: 15 16 17 18 19
 service VariableStatData_freefunc_calls: 15 16 17 18 19
 service VariableStatData_table: 15 16 17 18 19
-service WalReceiverFunctionsType_calls: 15 16 17 18 19
+service WalReceiverFunctionsType_calls: 16 17 18 19
 service WalReceiverFunctionsType_calls_anytime: 15 16 17 18 19
 service WalReceiverFunctionsType_table: 15 16 17 18 19
 service XLogReaderRoutine_calls_anytime: 15 16 17 18 19
@@ -9341,11 +9468,10 @@ service pg_popcount32_hook: 15 16 17 18
 service pg_popcount64_hook: 15 16 17 18
 service pg_popcount_masked_optimized_hook: 17 18 19
 service pg_popcount_optimized_hook: 17 18 19
-service pg_unicode_decompinfo_hash_calls: 15 16 17 18 19
+service pg_unicode_decompinfo_calls: 15 16 17 18 19
 service pg_unicode_decompinfo_table: 15 16 17 18 19
-service pg_unicode_recompinfo_hash_calls: 15 16 17 18 19
+service pg_unicode_recompinfo_calls: 15 16 17 18 19
 service pg_unicode_recompinfo_table: 15 16 17 18 19
-service pg_wchar_tbl_calls: 15 16 17 18 19
 service pg_wchar_tbl_calls_anytime: 15 16 17 18 19
 service pg_wchar_tbl_mb2wchar_with_len_calls: 15 16 17 18 19
 service pg_wchar_tbl_table: 15 16 17 18 19
@@ -9531,6 +9657,7 @@ spgFormDeadTuple: 15 16 17 18 19
 spgFormInnerTuple: 15 16 17 18 19
 spgFormLeafTuple: 15 16 17 18 19
 spgFormNodeTuple: 15 16 17 18 19
+spgGetCache: 15 16 17 18 19
 spgPageIndexMultiDelete: 15 16 17 18 19
 spgUpdateNodeLink: 15 16 17 18 19
 spg_desc: 15 16 17 18 19
@@ -9628,7 +9755,9 @@ stream_cleanup_files: 16 17 18 19
 stream_start_internal: 16 17 18 19
 stream_stop_internal: 16 17 18 19
 stringToNode: 15 16 17 18 19
+stringToNodeWithLocations: 18 19
 stringToQualifiedNameList: 15 16 17 18 19
+stringTypeDatum: 15 16 17 18 19
 string_hash: 15 16 17 18 19
 strip_implicit_coercions: 15 16 17 18 19
 strip_noop_phvs: 18 19
@@ -9857,10 +9986,12 @@ transformDistinctOnClause: 15 16 17 18 19
 transformExpr: 15 16 17 18 19
 transformExpressionList: 15 16 17 18 19
 transformFromClause: 15 16 17 18 19
+transformGenericOptions: 15 16 17 18 19
 transformGroupingFunc: 15 16 17 18 19
 transformIndexStmt: 15 16 17 18 19
 transformInsertRow: 15 16 17 18 19
 transformJsonTable: 17 18 19
+transformMergeStmt: 15 16 17 18 19
 transformOnConflictArbiter: 15 16 17 18 19
 transformPartitionBound: 15 16 17 18 19
 transformRelOptions: 15 16 17 18 19
@@ -9879,6 +10010,7 @@ transformWindowFuncCall: 15 16 17 18 19
 transformWithClause: 15 16 17 18 19
 transform_MERGE_to_join: 15 16 17 18 19
 transform_json_string_values: 15 16 17 18 19
+transform_jsonb_string_values: 15 16 17 18 19
 trim_mergeclauses_for_inner_pathkeys: 15 16 17 18 19
 trivial_subqueryscan: 15 16 17 18 19
 truncate_identifier: 15 16 17 18 19
@@ -9896,6 +10028,7 @@ tsearch_readline: 15 16 17 18 19
 tsearch_readline_begin: 15 16 17 18 19
 tsearch_readline_end: 15 16 17 18 19
 tsquery_requires_match: 15 16 17 18 19
+tuplehash_create: 15 16 17 18 19
 tuplehash_delete: 15 16 17 18 19
 tuplehash_delete_item: 15 16 17 18 19
 tuplehash_destroy: 15 16 17 18 19
@@ -9930,6 +10063,7 @@ tuplesort_gettupleslot: 15 16 17 18 19
 tuplesort_initialize_shared: 15 16 17 18 19
 tuplesort_markpos: 15 16 17 18 19
 tuplesort_merge_order: 15 16 17 18 19
+tuplesort_method_name: 15 16 17 18 19
 tuplesort_performsort: 15 16 17 18 19
 tuplesort_putbrintuple: 17 18 19
 tuplesort_putdatum: 15 16 17 18 19
@@ -9938,6 +10072,7 @@ tuplesort_putheaptuple: 15 16 17 18 19
 tuplesort_putindextuplevalues: 15 16 17 18 19
 tuplesort_puttuple_common: 16 17 18 19
 tuplesort_puttupleslot: 15 16 17 18 19
+tuplesort_readtup_alloc: 16 17 18 19
 tuplesort_rescan: 15 16 17 18 19
 tuplesort_reset: 15 16 17 18 19
 tuplesort_restorepos: 15 16 17 18 19
@@ -10096,6 +10231,7 @@ xactGetCommittedChildren: 15 16 17 18 19
 xactGetCommittedInvalidationMessages: 15 16 17 18 19
 xact_decode: 15 16 17 18 19
 xact_desc: 15 16 17 18 19
+xact_identify: 15 16 17 18 19
 xact_redo: 15 16 17 18 19
 xidComparator: 15 16 17 18 19
 xidLogicalComparator: 15 16 17 18 19

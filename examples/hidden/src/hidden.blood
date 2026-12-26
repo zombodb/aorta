@@ -50,7 +50,7 @@ fn hide(query: std.ffi.MutPtr<pgsys.Query>, mark: Mark) needs { pgapi.Transactio
     for i in 1..=q.rtable.read().length {
         // Rows are put into the table of an insert, not looked for.
         if q.commandType == pgsys.CMD_INSERT && i == q.resultRelation { continue }
-        let at: std.ffi.MutPtr<pgsys.RangeTblEntry> = std.ffi.MutPtr.from_raw(pgsys.list_nth(q.rtable, i - 1)?.raw())
+        let at: std.ffi.MutPtr<pgsys.RangeTblEntry> = std.ffi.MutPtr.from_raw(pgsys.list_nth(q.rtable, i - 1).raw())
         let t = at.read()
         if t.rtekind != pgsys.RTE_RELATION { continue }
         let column = pgapi.Transaction.get_attnum(t.relid, pgapi.CString.lent(here, mark.column))?

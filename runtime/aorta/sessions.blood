@@ -63,7 +63,7 @@ priv fn lost(why: str) -> aorta.Error { aorta.Error.new(pgsys.ERRCODE_CONNECTION
 priv fn nap(ms: i64) needs { pgsys.Raw } fails { aorta.Error } {
     let latch = pgsys.Globals.MyLatch().read()
     let _ = pgsys.WaitLatch(latch, pgsys.WL_LATCH_SET | pgsys.WL_TIMEOUT | pgsys.WL_EXIT_ON_PM_DEATH, ms, pgsys.PG_WAIT_EXTENSION)?
-    pgsys.ResetLatch(latch)?
+    pgsys.ResetLatch(latch)
     pgsys.CHECK_FOR_INTERRUPTS()?
 }
 /// Of what the test itself did. An isolated test is a procedure, so it may, and holds no snapshot afterwards that others wait for.

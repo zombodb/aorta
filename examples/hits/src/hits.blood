@@ -62,7 +62,7 @@ fn known(p: Place, key: std.ffi.MutPtr<()>) -> Option<i64> needs { pgapi.Backend
     let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_SHARED)?
     defer pgapi.Backend.LWLockRelease(move held)?
     let c = pgsys.hash_search(p.table, key, pgsys.HASH_FIND, std.ffi.MutPtr.null())?
-    if c.is_null() { .None } else { .Some(pgsys.pg_atomic_add_fetch_u64(count_of(c), 1)?.to_i64()) }
+    if c.is_null() { .None } else { .Some(pgsys.pg_atomic_add_fetch_u64(count_of(c), 1).to_i64()) }
 }
 /// A new counter needs the table for itself. Another session may have made it in between.
 fn made(p: Place, key: std.ffi.MutPtr<()>) -> i64 needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
@@ -71,11 +71,11 @@ fn made(p: Place, key: std.ffi.MutPtr<()>) -> i64 needs { Settings, pgapi.Backen
     defer pgapi.Backend.LWLockRelease(move held)?
     let c = pgsys.hash_search(p.table, key, pgsys.HASH_FIND, std.ffi.MutPtr.null())?
     if c.is_null() {
-        if pgsys.hash_get_num_entries(p.table)? >= Settings.max().to_i64() { fail aorta.Error { state: pgsys.ERRCODE_CONFIGURATION_LIMIT_EXCEEDED, message: "there are as many counters as fit", hint: "Raise hits.max and start the server again." } }
+        if pgsys.hash_get_num_entries(p.table) >= Settings.max().to_i64() { fail aorta.Error { state: pgsys.ERRCODE_CONFIGURATION_LIMIT_EXCEEDED, message: "there are as many counters as fit", hint: "Raise hits.max and start the server again." } }
         c = pgsys.hash_search(p.table, key, pgsys.HASH_ENTER, std.ffi.MutPtr.null())?
-        pgsys.pg_atomic_init_u64(count_of(c), 0)?
+        pgsys.pg_atomic_init_u64(count_of(c), 0)
     }
-    pgsys.pg_atomic_add_fetch_u64(count_of(c), 1)?.to_i64()
+    pgsys.pg_atomic_add_fetch_u64(count_of(c), 1).to_i64()
 }
 fn count_of(c: std.ffi.MutPtr<()>) -> std.ffi.MutPtr<pgsys.pg_atomic_uint64> needs { std.Unsafe } { std.ffi.MutPtr.from_raw(Counter.count(std.ffi.MutPtr.from_raw<Counter>(c.raw())).raw()) }
 
@@ -96,7 +96,7 @@ fn all(p: Place) -> Vec<(str, i64)> needs { pgapi.Backend, pgsys.Raw } fails { a
     loop {
         let c = pgsys.hash_seq_search(walk)?
         if c.is_null() { break }
-        out.push((aorta.c_text(c.raw()), pgsys.pg_atomic_read_u64(count_of(c))?.to_i64()))
+        out.push((aorta.c_text(c.raw()), pgsys.pg_atomic_read_u64(count_of(c)).to_i64()))
     }
     out
 }

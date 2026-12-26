@@ -64,7 +64,7 @@ pub fn set_local<V: IntoSetting>(name: view str, value: V) needs { Guc } fails {
 
 pub layer Guc.Live: Guc needs { pgsys.Raw } {
     // If a trap leaves `body`, the end of the transaction ends the level, since then no frame of ours is left.
-    fn begin() -> i32 fails { Error } { pgsys.NewGUCNestLevel()? }
+    fn begin() -> i32 fails { Error } { pgsys.NewGUCNestLevel() }
     fn end(level: i32) { try { pgsys.AtEOXact_GUC(true, level)? } catch { _ => {} } }
     fn set(name: view str, value: view str, until_end: bool) fails { Error } {
         let who = if pgsys.superuser()? { pgsys.PGC_SUSET } else { pgsys.PGC_USERSET }
@@ -127,7 +127,7 @@ pub fn setting_list(p: u64) -> Vec<str> needs { pgsys.Raw } { split_list(setting
 pub fn refuse(e: Error) -> bool needs { pgsys.Raw } {
     try {
         let here = pgsys.Globals.CurrentMemoryContext().read()
-        pgsys.GUC_check_errcode(e.state)?
+        pgsys.GUC_check_errcode(e.state)
         pgsys.Globals.GUC_check_errmsg_string().write(c_string_in(here, e.message)?)
         // They are null here, which leaves the line out.
         if !e.detail.is_empty() { pgsys.Globals.GUC_check_errdetail_string().write(c_string_in(here, e.detail)?) }

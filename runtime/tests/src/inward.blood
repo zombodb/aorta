@@ -65,7 +65,7 @@ priv fn letters(s: str, n: std.ffi.MutPtr<i32>) -> std.ffi.MutPtr<pgsys.Datum> n
 /// How many rows come after this one.
 @pg.fn(window) pub fn rows_left(call: std.ffi.MutPtr<pgsys.FunctionCallInfoBaseData>) -> i64 needs { pgsys.Raw } fails { aorta.Error } {
     let w = std.ffi.MutPtr.from_raw(call.read().context.raw())
-    pgsys.WinGetPartitionRowCount(w)? - pgsys.WinGetCurrentPosition(w)? - 1
+    pgsys.WinGetPartitionRowCount(w)? - pgsys.WinGetCurrentPosition(w) - 1
 }
 /// The first that is not NULL, of any type.
 @pg.fn(returns: "anyelement") pub fn first_of(@pg.arg(type: "anyelement") a: Option<pgsys.Datum>, @pg.arg(type: "anyelement") b: Option<pgsys.Datum>) -> Option<pgsys.Datum> { if a is .Some(_) { a } else { b } }

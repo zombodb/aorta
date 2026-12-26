@@ -91,7 +91,7 @@ pub layer Commit.Live: Commit needs { pgsys.Raw } {
             // A cursor whose rows cannot be read fails before Postgres has forgotten the snapshot of the CALL, which is gone now.
             // PL/pgSQL cannot go on after that. Here an author can, and the next snapshot needs the place.
             let portal = pgsys.Globals.ActivePortal().read()
-            if !portal.is_null() && !pgsys.ActiveSnapshotSet()? { pgsys.PortalData.portalSnapshot(portal).write(std.ffi.MutPtr.null()) }
+            if !portal.is_null() && !pgsys.ActiveSnapshotSet() { pgsys.PortalData.portalSnapshot(portal).write(std.ffi.MutPtr.null()) }
             fail not_here(e.clone())
         }
     }
@@ -129,7 +129,7 @@ pub layer Commit.Live: Commit needs { pgsys.Raw } {
         let _ = pgsys.SPI_connect()?
         pgsys.SPI_scroll_cursor_fetch(portal, pgsys.FETCH_FORWARD, n)?
         let table = pgsys.Globals.SPI_tuptable().read()
-        if !table.is_null() { pgsys.MemoryContextSetParent(table.read().tuptabcxt, batch)? }
+        if !table.is_null() { pgsys.MemoryContextSetParent(table.read().tuptabcxt, batch) }
         let _ = pgsys.SPI_finish()?
         all_rows(lend<HeldCursor, Context>(c, c.batch), table, sql)?
     }
@@ -137,7 +137,7 @@ pub layer Commit.Live: Commit needs { pgsys.Raw } {
     fn close(move c: HeldCursor) {
         let HeldCursor { name, batch } = move c
         if waiting().is_null() { try {
-            let portal = pgsys.SPI_cursor_find(c_string(name)?)?
+            let portal = pgsys.SPI_cursor_find(c_string(name)?)
             if !portal.is_null() { pgsys.UnpinPortal(portal)?; pgsys.SPI_cursor_close(portal)? }
         } catch { _ => {} } }
         try { pgsys.MemoryContextDelete(std.ffi.MutPtr.from_raw(batch))? } catch { _ => {} }
@@ -147,9 +147,9 @@ pub layer Commit.Live: Commit needs { pgsys.Raw } {
 /// Whether SPI may end the transaction. That would also end what `with_setting` has begun, which then ends it a second time. A
 /// transaction has the first level of settings. A subtransaction has more, but there SPI has an error of its own.
 fn Procedure.options(p: Procedure) -> i32 needs { pgsys.Raw } fails { Error } {
-    let level = pgsys.NewGUCNestLevel()?
+    let level = pgsys.NewGUCNestLevel()
     pgsys.AtEOXact_GUC(true, level)?
-    if p.atomic || (level > 2 && !pgsys.IsSubTransaction()?) { 0 } else { pgsys.SPI_OPT_NONATOMIC }
+    if p.atomic || (level > 2 && !pgsys.IsSubTransaction()) { 0 } else { pgsys.SPI_OPT_NONATOMIC }
 }
 /// After an error the transaction must not go on, and what was done before it must not be committed.
 priv fn nothing_waits() needs { pgsys.Raw } fails { Error } { if !waiting().is_null() { fail read(waiting()) } }

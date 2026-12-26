@@ -17,8 +17,8 @@ pub fn change_a_page(r: view pgapi.Relation) needs { pgapi.Transaction, pgapi.Ba
     let l = pgapi.Backend.LockBufferExclusive(mut b)?
     defer pgapi.Backend.LockBufferUnlockExclusive(move l)
     pgapi.Backend.MarkBufferDirty(l)?
-    let _ = pgapi.Backend.BufferGetLSNAtomic(l.share())?
-    let _ = pgapi.Backend.BufferGetBlockNumber(l.buffer())?
+    let _ = pgapi.Backend.BufferGetLSNAtomic(l.share())
+    let _ = pgapi.Backend.BufferGetBlockNumber(l.buffer())
 }
 pub fn a_strategy(kind: u32, cx: view pgapi.MemoryContext, r: view pgapi.Relation) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let .Some(s) = pgapi.Backend.GetAccessStrategy(kind, cx)? else { return }
@@ -110,6 +110,13 @@ pub layer Changes: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields } {
         plan
     }
 }
+/// Who made a bitmap has it alone, and may write into it.
+pub fn a_bitmap(cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
+    let tbm = pgapi.Backend.tbm_create(65536, .None, cx)?
+    pgapi.Backend.tbm_add_page(mut tbm.tbm, 1)?
+    pgapi.Backend.tbm_add_page(mut tbm.tbm, 2)?
+    pgapi.Backend.tbm_free(move tbm)
+}
 /// `lappend` takes the list and gives it back.
 pub fn a_list_that_grows(cx: view pgapi.MemoryContext) -> Option<pgapi.OwnedList> from { cx } needs { pgapi.Backend } fails { aorta.Error } {
     let all = pgapi.Backend.lappend_int_from_none(0, cx)?
@@ -133,6 +140,6 @@ pub fn a_generic_record(r: view pgapi.Relation, b: view pgapi.BufferExclusive, c
 /// What holds more than memory is ended; what is only memory can be left to its context.
 pub fn ended_and_left(library: view pgapi.CString, function: view pgapi.CString, cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let p = pgapi.Transaction.CreateParallelContext(library, function, 2)?
-    pgapi.Transaction.DestroyParallelContext(move p)
+    pgapi.Backend.DestroyParallelContext(move p)
     let _ = pgapi.Backend.makeStringInfo(cx)?
 }

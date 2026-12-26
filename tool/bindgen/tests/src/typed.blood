@@ -80,12 +80,12 @@ fn first_page() -> (u64, u32) needs { pgapi.Transaction, pgapi.Backend } fails {
     let at = lsn(mut b)?
     let x = pgapi.Backend.LockBufferExclusive(mut b)?
     pgapi.Backend.LockBufferUnlockExclusive(move x)
-    (at, pgapi.Backend.BufferGetBlockNumber(b)?)
+    (at, pgapi.Backend.BufferGetBlockNumber(b))
 }
 fn lsn(mut b: pgapi.Buffer) -> u64 needs { pgapi.Backend } fails { aorta.Error } {
     let l = pgapi.Backend.LockBufferShare(mut b)?
     defer pgapi.Backend.LockBufferUnlockShare(move l)
-    pgapi.Backend.BufferGetLSNAtomic(l)?.v
+    pgapi.Backend.BufferGetLSNAtomic(l).v
 }
 @pg.test
 pub fn typed_pin_lock_unlock_release() needs { pgsys.Raw } fails { aorta.Error } {

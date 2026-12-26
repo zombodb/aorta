@@ -193,7 +193,7 @@ priv fn asked(event: u64, reads: bool, cx: Context, sql: view str, move given: G
     let rc = if given.kept { try { pgsys.SPI_execute_plan(plan, words, nulls, reads, most)? } catch { e => fail explained(move e, reads) } } else {
         pgsys.SPI_execute_with_args(text, given.types.len().to_i32(), types, words, nulls, reads, most) catch { e => fail explained(move e, reads) } }
     let (found, n) = (pgsys.Globals.SPI_tuptable().read(), pgsys.Globals.SPI_processed().read())
-    if !found.is_null() { pgsys.MemoryContextSetParent(found.read().tuptabcxt, cx.raw())? }
+    if !found.is_null() { pgsys.MemoryContextSetParent(found.read().tuptabcxt, cx.raw()) }
     let _ = pgsys.SPI_finish()?
     if rc < 0 { fail of_query(refused_by_spi(rc), sql) }
     if !text.is_null() && !sql.is_empty() { pgsys.pfree(std.ffi.MutPtr.from_raw(text.raw()))? }        // for an empty one it is a constant
@@ -255,7 +255,7 @@ priv fn all_rows(cx: Context, table: std.ffi.MutPtr<pgsys.SPITupleTable>, sql: v
     let text = p.raw() + t.numvals * std.mem.size_of<Row>()
     copy_words(text, bytes_at(sql), sql.len())
     std.ffi.MutPtr.from_raw<u8>(text).write_at(sql.len(), 0)
-    pgsys.MemoryContextSetIdentifier(t.tuptabcxt, std.ffi.MutPtr.from_raw(text))?
+    pgsys.MemoryContextSetIdentifier(t.tuptabcxt, std.ffi.MutPtr.from_raw(text))
     lend_slice<Context, Row>(cx, p.raw(), t.numvals)
 }
 

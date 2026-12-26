@@ -45,6 +45,7 @@ pub fn generate(out: str, places: headers.Places, umbrella: str, exports: Set<st
             callbacks[i] = named(m, callbacks[i], texts.lookup(header) ?? "")
         }
         chain_calls(m, exports, callbacks, mut given)
+        for name in raising_nothing(m, f, known, own, given.macros).items_view() { given.nothrow.insert(name.clone()) }
     }
     let calls = emit_calls(m, f, exports, umbrella, given, mut need)
     let types = emit_types(m, f, mut need)
@@ -73,6 +74,21 @@ pub fn generate(out: str, places: headers.Places, umbrella: str, exports: Set<st
     std.sys.write_text("$out/index.txt", "${index(m, f)}${std.text.join(["fn\t${x.name}\t${x.typ}\tmacro\t${x.header}\n" for x in given.macros if x.is_macro && x.header != "macros.h"], "")}")?
     std.sys.write_text("$out/macros.c", "#include \"$umbrella\"\n${std.text.join(["${as_function(x)}\n" for x in given.macros if x.is_macro && x.header != "macros.h"], "")}")?
     lost.warnings(calls.left_out, types.left_out)
+}
+
+/// The functions that are proved to raise nothing, so that a plain call is enough: the guard would only cost time. The proof is one for
+/// the signature that it was found with. If a minor version has another, it is another function. What can raise in one major has its guard
+/// in all of them, whatever its signature is there: a `?` behind the call is right with every major or with none.
+fn raising_nothing(m: headers.Model, f: headers.Facts, known: Vec<rules.Contracts>, own: u64, more: Vec<headers.Function>) -> Set<str> {
+    let can: Set<str> = Set.new()
+    for v in known { for c in v.claims { if c.throws != "no" { can.insert(c.function.clone()) } } }
+    let out: Set<str> = Set.new()
+    for c in known[own].claims {
+        if can.contains(c.function) { continue }
+        let .Some(x) = declared(m, more, c.function) else { continue }
+        if same_signature(m, f, c.c_type, x.typ) { out.insert(c.function.clone()) }
+    }
+    out
 }
 
 /// The major of the headers, from `PG_VERSION_NUM`.

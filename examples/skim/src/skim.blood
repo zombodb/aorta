@@ -9,7 +9,7 @@ const PIECE: u64 = 1 << 16
 /// the next one comes.
 fn each_piece(cx: aorta.Context, file: aorta.Bytea, body: ([u8], bool) -> bool fails E) needs { aorta.Mem, pgsys.Raw } fails { aorta.Error, E } {
     // Of a compressed value Postgres would decompress all that is before a piece, for each piece again.
-    let packed = pgsys.toast_get_compression_id(std.ffi.MutPtr.from_raw(file.datum().v))? != pgsys.TOAST_INVALID_COMPRESSION_ID
+    let packed = pgsys.toast_get_compression_id(std.ffi.MutPtr.from_raw(file.datum().v)) != pgsys.TOAST_INVALID_COMPRESSION_ID
     let file = if packed { file.inline(cx)? } else { file }
     let scratch = cx.child()?
     defer scratch.delete()

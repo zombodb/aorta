@@ -163,10 +163,12 @@ pub struct AssertClaim {
 pub const MOST_DEMANDS: u64 = 5
 
 /// What a caller has to see to, of what assertions demand: what its arguments decide. The function's own come first, then what holds
-/// always. That a pointer is not NULL is left out, because a type says it. So is what a function below asserts of something deep
+/// always. That a pointer is never NULL is left out, because a type says it. If it must not be NULL only on some condition, no type
+/// can, so that stands here, whether anything asserts it or not. Left out is also what a function below asserts of something deep
 /// inside an argument: whoever made the object answers for that, and not who hands it over.
 pub fn Claim.demands_of_arguments(c: Claim) -> Vec<str> {
     let ranked: Vec<(u64, str)> = []
+    for p in c.params { if p.null == "maybe" { for all in p.null_trips_if { ranked.push((0, "This must hold: `${p.name} != NULL`${if_all(all)}.")) } } }
     for a in c.asserts {
         if !c.params.any({ p => speaks_of(a.that, p.name) }) { continue }
         if a.only_if.is_empty() && c.params.any({ p => a.that == "${p.name} != NULL" }) { continue }
@@ -174,13 +176,57 @@ pub fn Claim.demands_of_arguments(c: Claim) -> Vec<str> {
         // An index inside an object is the matter of whoever made it.
         if a.index is .Some(true) && steps_inside(a.that) > 0 { continue }
         let rank: u64 = if a.by == c.function { 0 } else { 20 }
-        let when = if a.only_if.is_empty() { "" } else { ", if ${std.text.join(["`$g`" for g in a.only_if], " and ")}" }
-        ranked.push((rank + a.only_if.len(), "This must hold: `${a.that}`$when."))
+        ranked.push((rank + a.only_if.len(), "This must hold: `${a.that}`${if_all(a.only_if)}."))
     }
     // Equals stay in order.
     let out: Vec<str> = []
     for rank in 0..40u64 { for r in ranked { if std.num.min(r.0, 39) == rank { out.push(r.1.clone()) } } }
     out
+}
+
+priv fn if_all(guards: Vec<str>) -> str { if guards.is_empty() { "" } else { ", if ${std.text.join(["`$g`" for g in guards], " and ")}" } }
+
+/// What it does to the server's own locks. No type says it.
+pub fn Claim.about_locks(c: Claim) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in c.locking {
+        let when = if_all(l.only_if)
+        let mode = if l.mode == "" { "" } else { " (${l.mode})" }
+        let said = match l.does {
+            "takes" => "It takes ${l.lock}$mode$when. Whoever calls it must not have that already."
+            "gives back" => "It gives back ${l.lock}$when. Whoever calls it must have that."
+            "holds after" => "Whoever calls it has ${l.lock}$mode afterwards${match l.answer { "" => "", "0" => " if the answer is 0, false or NULL", _ => " if the answer is not 0, false or NULL" }}$when."
+            _ => continue
+        }
+        if !out.contains(said) { out.push(said) }
+    }
+    out
+}
+/// More conditions than this under which something raises an error say nothing to a reader.
+priv const MOST_REASONS: u64 = 3
+/// When it can raise an error, "" if nobody can say, or it takes too many words.
+pub fn Claim.about_errors(c: Claim) -> str {
+    if c.throws == "no" || c.raises_if.is_empty() || c.raises_if.len() > MOST_REASONS || c.raises_if.any({ all => all.is_empty() || all.len() > MOST_REASONS }) { return "" }
+    "It can raise an error only if ${std.text.join([std.text.join(["`$g`" for g in all], " and ") for all in c.raises_if], ", or if ")}."
+}
+/// How far the call goes behind the argument, where a caller has to see to it: nothing if that is not all.
+pub fn ParamClaim.about_size(p: ParamClaim) -> Vec<str> {
+    if p.measured != .Some(true) { return [] }
+    let out: Vec<str> = []
+    for (sizes, does) in [(p.reads.clone(), "reads"), (p.writes.clone(), "writes")] { for s in sizes {
+        let most = if s.maybe is .Some(true) || !s.only_if.is_empty() { "up to " } else { "" }
+        let bytes = if s.bytes == "" { "0" } else { s.bytes.clone() }
+        let said = match s.zero { "" => "the call $does $most`$bytes` bytes there", "at most" => "the call $does a string of at most `$bytes` bytes there", _ => if bytes == "0" { "the call $does a string there" } else { "the call $does a string after `$bytes` bytes there" } }
+        if !out.contains(said) { out.push(said) }
+    } }
+    out
+}
+
+/// The first argument of which nobody can say whether it can be NULL: neither the C code nor its callers show it, and nobody has read it.
+/// Such a function is for those who answer for it themselves, with `pgsys.Raw`. All else that is known of it stays.
+pub fn Claim.unsettled_null(c: Claim) -> Option<str> {
+    for p in c.params { if p.null == "maybe" && p.null_grade == "strict" { return .Some(p.name.clone()) } }
+    .None
 }
 
 /// Whether `text` has `name` as a variable, and not as a member or a part of a longer name.

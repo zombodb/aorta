@@ -111,7 +111,7 @@ HERE
 -->
 <!-- more -->
 ```blood
-pgsys.pg_atomic_add_fetch_u64(std.ffi.MutPtr.from_raw(Counter.count(c).raw()), 1)?      // c: std.ffi.MutPtr<Counter>
+pgsys.pg_atomic_add_fetch_u64(std.ffi.MutPtr.from_raw(Counter.count(c).raw()), 1)      // c: std.ffi.MutPtr<Counter>
 ```
 
 [`hits`](../examples/hits) counts in this way.

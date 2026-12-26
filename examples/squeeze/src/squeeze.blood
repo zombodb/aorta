@@ -10,7 +10,7 @@ const HEAD: u64 = 5
 @pg.fn(immutable, parallel_safe)
 pub fn squeeze(b: [u8]) -> Vec<u8> needs { pgsys.Raw } fails { aorta.Error } {
     let out: Vec<u8> = [0u8 for _ in 0..HEAD + b.len() + 4]             // pglz may write four more than it was given
-    let n = pgsys.pglz_compress(at(b, 0), b.len().to_i32(), at(out, HEAD), pgsys.Globals.PGLZ_strategy_default().read())?
+    let n = pgsys.pglz_compress(at(b, 0), b.len().to_i32(), at(out, HEAD), pgsys.Globals.PGLZ_strategy_default().read())
     // Not every value gets shorter.
     if n < 0 { let as_it_was = head(0, b.len()); for x in b { as_it_was.push(x) }; return as_it_was }
     out.truncate(HEAD + n.to_u64())
@@ -24,7 +24,7 @@ pub fn unsqueeze(b: [u8]) -> Vec<u8> needs { pgsys.Raw } fails { aorta.Error } {
     let Some((packed, len)) = read_head(b) else { fail damaged() }
     if !packed { if b.len() - HEAD != len { fail damaged() } else { return b[HEAD..].to_vec() } }
     let out: Vec<u8> = [0u8 for _ in 0..len]
-    if pgsys.pglz_decompress(at(b, HEAD), (b.len() - HEAD).to_i32(), at(out, 0), len.to_i32(), true)?.to_u64() != len { fail damaged() }
+    if pgsys.pglz_decompress(at(b, HEAD), (b.len() - HEAD).to_i32(), at(out, 0), len.to_i32(), true).to_u64() != len { fail damaged() }
     out
 }
 fn at(b: [u8], n: u64) -> std.ffi.MutPtr<u8> needs { pgsys.Raw } { std.ffi.MutPtr.from_raw(aorta.address_of<u8>(b) + n) }
