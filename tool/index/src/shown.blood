@@ -240,6 +240,7 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
         if k.result == "allocated" { out.rules.push("The result is new memory.") }
         if k.null == "maybe" { out.rules.push("The result can be NULL.") }
     }
+    x.rules_of_numbers(n, given, mut out)
     for p in params_of(n.sig) {
         let said: Vec<str> = []
         if p.moved { said.push("is taken over: it ends with this call") }
@@ -289,6 +290,8 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
         let core = core_of(p.typ)
         if core == "MemoryContext" { out.call.push("// ${p.name}: a parameter `cx: pgapi.MemoryContext` of your function, or pgapi.here().cx()"); continue }
         if core == "CString" { out.call.push("// ${p.name}: cx.c_string(text)?"); continue }
+        let number = if n.full.starts_with("pgapi.") { x.number_for(core) } else { "" }
+        if number != "" { out.call.push("// ${p.name}: $number"); continue }
         let from = if n.full.starts_with("pgapi.") && x.known("pgapi.$core") { x.lenders(core) } else { "" }
         if !from.is_empty() { out.call.push("// ${p.name}: $from"); continue }
         for f in ["pgapi.$core.lent", "pgapi.lent_$core"] { if n.full.starts_with("pgapi.") && x.find(f) is .Some(l) { out.call.push("// ${p.name}: $f(cx, p), where p is a ${params_of(l.sig)[1].typ} that lasts as long as cx") } }

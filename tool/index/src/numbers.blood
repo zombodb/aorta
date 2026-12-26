@@ -1,0 +1,31 @@
+/// Types of numbers in `pgapi`, whose constants are what an author writes.
+namespace index
+
+/// The constants of a type, as an author writes them, if it is one of numbers.
+priv fn Names.constants(x: Names, typ: str) -> Vec<str> {
+    if !x.known("pgapi.$typ.from_number") { return [] }
+    ["pgapi.${n.last()}" for n in x.all if n.kind == .Const && n.full.starts_with("pgapi.") && n.sig.contains(": $typ = ")]
+}
+priv fn some_of(all: Vec<str>) -> str {
+    if all.len() <= 4 { std.text.join(all, ", ") } else { "${std.text.join(all[0..3].to_vec(), ", ")} and ${all.len() - 3} others" }
+}
+
+/// What the types of the numbers of a function refuse.
+fn Names.rules_of_numbers(x: Names, n: Name, given: str, mut out: Shown) {
+    for p in params_of(n.sig) {
+        if n.sig.contains("${p.typ}: LockMode") { out.rules.push("${p.name} is a lock mode. An integer or a mode of another kind of lock does not compile."); continue }
+        let typ = core_of(p.typ)
+        let all = x.constants(typ)
+        if all.is_empty() { continue }
+        out.rules.push(if x.known("pgapi.$typ.or") { "${p.name} takes flags of one kind: ${some_of(all)}, joined with `.or`. An integer or a flag of another kind does not compile." } else { "${p.name} takes one of ${some_of(all)}. An integer or a constant of another kind does not compile." })
+    }
+    let typ = core_of(given)
+    let all = x.constants(typ)
+    if !all.is_empty() { out.rules.push("The result is ${if x.known("pgapi.$typ.has") { "flags" } else { "one" }} of ${some_of(all)}: ${if x.known("pgapi.$typ.has") { "ask with `r.has(..)`" } else { "compare it, or `match r.case()`" }}. `r.number()` is the integer.") }
+}
+/// Where an author gets such an argument, "" if it is not a number with a type.
+fn Names.number_for(x: Names, typ: str) -> str {
+    let all = x.constants(typ)
+    if all.is_empty() { return "" }
+    "${all[0]}${if all.len() == 1 { "" } else if x.known("pgapi.$typ.or") { ", or ${all[0]}.or(${all[1]})" } else { " or ${all[1]}" }}. pgapi.$typ.from_number(n) takes one that comes from elsewhere"
+}
