@@ -2,9 +2,9 @@
 namespace careful
 
 pub layer Careful: pgapi.planner_hook needs { pgapi.Chain, pgapi.Backend, pgapi.Fields, pgsys.Raw } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         check(h.parse)?
-        h.prev(cx)?
+        h.prev(move before, cx)?
     }
 }
 

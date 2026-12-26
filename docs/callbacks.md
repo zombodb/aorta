@@ -10,27 +10,27 @@ Postgres calls your extension at many places: before it plans a query, for each 
 
 ```blood
 pub layer Careful: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields, pgsys.Raw } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         let q = h.parse.get()
         if q.commandType == pgsys.CMD_DELETE && q.jointree.read().quals.is_null() {
             fail aorta.Error.new(pgsys.ERRCODE_CARDINALITY_VIOLATION, "add a WHERE clause")
         }
-        h.prev(cx)?
+        h.prev(move before, cx)?
     }
 }
 ```
 
-- **Hooks are a chain.** Postgres calls the hook that was installed last, and each calls the one that was there before it. In C you keep that one in a variable such as `prev_planner`. Here `h` has it.
-- **`h` has the parameters** under their C names, and the previous hook: that of another extension, or Postgres's own function.
-- **`h.prev()?` calls the previous hook**, with the parameters as they are now. To change one, assign it first: `h.cursorOptions = 0`. It uses `h` up, so calling it twice does not compile. To use a parameter afterwards, take it out before: `let q = h.queryDesc`.
-- **You cannot forget it.** A hook without a result returns `pgapi.Chained`, which only `h.prev()` and `h.skip()` give. `skip` says that nothing else shall run. A hook with a result returns that, usually what `prev` gave.
-- **Often there is no previous hook.** For some hooks Postgres then has a function of its own, such as `standard_planner`, and `prev` calls that. For the others the type of `h.prev()` tells you what to do:
+- **Hooks are a chain.** Postgres calls the hook that was installed last, and each calls the one that was there before it. In C you keep that one in a variable such as `prev_planner`. Here it is `before`: the hook of another extension, or Postgres's own function.
+- **`h` has the parameters** under their C names.
+- **`h.prev(move before)?` calls the previous hook**, with the parameters as they are now. To change one, assign it first: `h.cursorOptions = 0`. It uses `before` up, so calling it twice does not compile. The parameters are still in `h` afterwards. What you found in them before may be gone, since the previous hook had them: see [below](#what-a-call-makes-stale).
+- **You cannot forget it.** A hook without a result returns `pgapi.Chained`, which only `h.prev(move before)` and `before.skip()` give. `skip` says that nothing else shall run. A hook with a result returns that, usually what `prev` gave.
+- **Often there is no previous hook.** For some hooks Postgres then has a function of its own, such as `standard_planner`, and `prev` calls that. For the others the type of `h.prev(move before)` tells you what to do:
 
-  | `h.prev()?` gives | If there is no previous hook |
+  | `h.prev(move before)?` gives | If there is no previous hook |
   |---|---|
   | the hook's own type | There is a function of Postgres, and it ran. Some hooks start with one, such as `ldap_password_hook`. |
   | `pgapi.Chained` | The function of Postgres ran. If it has none, nothing happens, which is what Postgres does without a hook. |
-  | `Option<T>` | `.None`: say what the answer is. `h.prev()? ?? true` for `ExecutorCheckPerms_hook`, `h.prev()? ?? false` for `get_relation_stats_hook`. `aorta` does not guess, because it is not always false or 0. |
+  | `Option<T>` | `.None`: say what the answer is. `h.prev(move before)? ?? true` for `ExecutorCheckPerms_hook`, `h.prev(move before)? ?? false` for `get_relation_stats_hook`. `aorta` does not guess, because it is not always false or 0. |
   | `Option<pgapi.Chained>` | `.None`: Postgres would do work of its own, which a hook replaces. Do that work, and return `pgapi.Chained.by_hand()`. So far only `ExplainOneQuery_hook` in 15 and 16. |
 
   The comment above `prev` in the generated `pgapi.blood` says which it is.
@@ -43,8 +43,8 @@ A hook without a result, which does something afterwards:
 
 ```blood
 pub layer OnStart: pgapi.ExecutorStart_hook needs { pgapi.Chain } {
-    fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained fails { aorta.Error } {
-        let done = h.prev()?
+    fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let done = h.prev(move before)?
         look_around()?
         done
     }
@@ -73,6 +73,30 @@ HERE
 ```blood
 pgapi.IndexBuildResult.lent(cx, pgapi.put(cx, pgsys.IndexBuildResult { heap_tuples: n, index_tuples: m })?)
 ```
+
+## What a call makes stale
+
+Some functions change what you are given: they grow an array of the planner, or free a list. What you had from it before may then be gone. For the types where that is common, such as `PlannerInfo`, `RelOptInfo` and `LogicalDecodingContext`, you get no plain view but `pgapi.Exclusive<..>`, the only handle to the thing. A function that changes it takes it with `mut`, and then the compiler refuses to use what came from it before:
+
+```blood
+pub layer Paths: pgapi.set_rel_pathlist_hook needs { pgapi.Chain, pgapi.Backend } {
+    fn call(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let done = h.prev(move before)?
+        // Found before `prev`, `rel` could not be used here.
+        let rel = pgapi.Backend.find_base_rel(h.root.it(), 1)?
+        defer pgapi.done(move rel)
+        pgapi.Backend.mark_dummy_rel(mut rel)?
+        done
+    }
+}
+```
+
+- **`x.it()` is the thing itself**, for reading and for functions that only look at it: `h.root.it().get()`.
+- **Functions give such handles too**, as `find_base_rel` does. Put one away with `pgapi.done(move rel)`, which does nothing to the relation. One that you forget does not compile.
+- **A helper of yours** takes `root: view pgapi.PlannerInfo` if it only reads, and `mut root: pgapi.Exclusive<pgapi.PlannerInfo>` if it changes something.
+- **One that may be missing** is an `Option`. `if pgapi.present(mut h.input_rel) is .Some(rel) { .. }` gives the handle in it, which ends with `done` as well.
+- **`h.prev(move before)` counts as a change** of every parameter that `h` has, since nobody knows what the other hooks do.
+- **It is not complete.** Two handles to the same thing, fetched one after the other, do not know of each other. And where a function takes the thing together with a part of it, or can take NULL for it, the comment of the function says that earlier results are gone, and the compiler does not check it.
 
 ## A table of functions
 

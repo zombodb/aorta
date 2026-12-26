@@ -1,7 +1,7 @@
 /// Layers of invented callbacks, and what the glue gets for them.
 namespace bindgen
 
-priv const AUTHOR: str = "namespace ext\npub layer OnStart: pgapi.start_hook needs { pgapi.Chain, std.Unsafe } {\n    fn call(move h: pgapi.start) { let f = { a: u64 => a }; other(q, 1) }\n}\npub layer Rows: callbacks.scan_callback_mine {\n    fn call(at: u64, pair: (u64, Map<str, u64>), mut state: Vec<Row>) { }\n}\nlayer Shown: Printing { fn print() { } }\n"
+priv const AUTHOR: str = "namespace ext\npub layer OnStart: pgapi.start_hook needs { pgapi.Chain, std.Unsafe } {\n    fn call(mut h: pgapi.start, move before: pgapi.Before) { let f = { a: u64 => a }; other(q, 1) }\n}\npub layer Rows: callbacks.scan_callback_mine {\n    fn call(at: u64, pair: (u64, Map<str, u64>), mut state: Vec<Row>) { }\n}\nlayer Shown: Printing { fn print() { } }\n"
 
 priv fn piece(callback: str, kind: str, service: str, required: bool) -> str {
     std.json.encode(Piece { callback: callback.clone(), kind: kind.clone(), service: service.clone(), required, transaction: true, default: if kind == "hook" { "standard_start" } else { "" }, header: "a.h", head: "(a0: u64)", body: "@NAME@ @STATE@", c: "entry_@NAME@;", typed: "@NAME@ @WITH@ @STATE@", state: if kind == "parameter" { 3 } else { 0 } })

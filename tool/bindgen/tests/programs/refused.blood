@@ -307,36 +307,36 @@ pub fn ends_what_never_began(count: view pgapi.uint32_pointer) needs { pgapi.Bac
 // Callbacks: the contract is a service, and what an author writes is a layer for it.
 
 // a hook that forgets the one before it: type_mismatch
-pub layer Forgets: pgapi.ExecutorStart_hook { fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained { let _ = h.eflags } }
+pub layer Forgets: pgapi.ExecutorStart_hook { fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained { let _ = h.eflags } }
 // a hook that forgets it on one path: type_mismatch
 pub layer ForgetsOnce: pgapi.ExecutorStart_hook needs { pgapi.Chain } {
-    fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained fails { aorta.Error } {
+    fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         if h.eflags == 1 { return }
-        h.prev()?
+        h.prev(move before)?
     }
 }
 // a hook that calls the one before it twice: use_after_move
 pub layer CallsTwice: pgapi.ExecutorStart_hook needs { pgapi.Chain } {
-    fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained fails { aorta.Error } {
-        let _ = h.prev()?
-        h.prev()?
+    fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let _ = h.prev(move before)?
+        h.prev(move before)?
     }
 }
 // a hook that claims to have gone on: privacy_violation
-pub layer Claims: pgapi.ExecutorStart_hook { fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained { pgapi.Chained { went_on: true } } }
+pub layer Claims: pgapi.ExecutorStart_hook { fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained { pgapi.Chained { went_on: true } } }
 // a hook with parameters of another: type_mismatch
-pub layer OtherType: pgapi.ExecutorStart_hook needs { pgapi.Chain } { fn call(move h: pgapi.ExecutorEnd) -> pgapi.Chained { h.skip() } }
+pub layer OtherType: pgapi.ExecutorStart_hook needs { pgapi.Chain } { fn call(mut h: pgapi.ExecutorEnd, move before: pgapi.Before) -> pgapi.Chained { before.skip() } }
 // a planner that returns nothing: type_mismatch
-pub layer NoPlan: pgapi.planner_hook { fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) {} }
+pub layer NoPlan: pgapi.planner_hook { fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) {} }
 // a planner that takes parameters for granted that may be missing: type_mismatch
 pub layer TrustsParameters: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } { let _ = pgapi.ParamListInfo.get(h.boundParams); h.prev(cx)? }
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } { let _ = pgapi.ParamListInfo.get(h.boundParams); h.prev(move before, cx)? }
 }
 // a step of a scan that does not say whether it found a row: type_mismatch
-pub layer NoAnswer: pgapi.IndexAmRoutine_amgettuple_calls { fn amgettuple(scan: pgapi.IndexScanDesc, dir: i32) {} }
+pub layer NoAnswer: pgapi.IndexAmRoutine_amgettuple_calls { fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: i32) {} }
 // a member that the table does not have: layer_service_mismatch
 pub layer Unknown: pgapi.IndexAmRoutine_amgettuple_calls {
-    fn amgettuple(scan: pgapi.IndexScanDesc, dir: i32) -> bool { false }
+    fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: i32) -> bool { false }
     fn amgetnothing(scan: pgapi.IndexScanDesc) {}
 }
 // a table without a member that Postgres calls unasked: layer_service_mismatch
@@ -390,4 +390,43 @@ pub fn columns_after_release() needs { pgapi.Transaction } fails { aorta.Error }
     let d = pgapi.Transaction.lookup_rowtype_tupdesc(pgsys.Oid { v: 83 }, -1)?
     pgapi.Transaction.ReleaseTupleDesc(move d)
     pgapi.Transaction.DecrTupleDescRefCount(move d)
+}
+// what a planner gave, after a call that changes it: live_view
+pub fn stale_parameter(mut h: pgapi.set_rel_pathlist, cx: pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } {
+    let rel = pgapi.Backend.find_base_rel(h.root.it(), 1)?
+    defer pgapi.done(move rel)
+    pgapi.Backend.expand_planner_arrays(mut h.root, 1, cx)?
+    pgapi.Backend.mark_dummy_rel(mut rel)?
+}
+// what a planner gave, after the previous hook had it: live_view
+pub layer StaleAfterPrev: pgapi.set_rel_pathlist_hook needs { pgapi.Chain, pgapi.Backend } {
+    fn call(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let rel = pgapi.Backend.find_base_rel(h.root.it(), 1)?
+        defer pgapi.done(move rel)
+        let done = h.prev(move before)?
+        pgapi.Backend.mark_dummy_rel(mut rel)?
+        done
+    }
+}
+// the same with a view of the parameter that was taken out before: live_view
+pub layer StaleView: pgapi.set_rel_pathlist_hook needs { pgapi.Chain, pgapi.Fields } {
+    fn call(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let rel = h.rel.it()
+        let done = h.prev(move before)?
+        if rel.get().relid == 0 { fail aorta.Error.new(1, "no") }
+        done
+    }
+}
+// a second handle to the same planner, to get around that: mut_place_empty
+pub fn two_handles(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } {
+    let other = root
+    pgapi.Backend.expand_planner_arrays(mut other, 1, cx)?
+}
+// the same in a function of a table: live_view
+pub layer StaleInATable: pgapi.FdwRoutine_GetForeignUpperPaths_calls needs { pgapi.Backend, pgapi.Fields } {
+    fn GetForeignUpperPaths(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, stage: u32, mut input_rel: pgapi.Exclusive<pgapi.RelOptInfo>, mut output_rel: pgapi.Exclusive<pgapi.RelOptInfo>, extra: Option<view pgapi.Pointer>) fails { aorta.Error } {
+        let rel = output_rel.it()
+        pgapi.Backend.mark_dummy_rel(mut output_rel)?
+        if rel.get().relid == 0 { fail aorta.Error.new(1, "no") }
+    }
 }

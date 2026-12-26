@@ -83,7 +83,7 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `kept` in an argument or the result | that one now borrows the argument, so the compiler refuses to end the argument first |
 | `kept` in `session` | `pgapi.Lasting<T>`: it must last as long as the backend, and only `pgsys.Raw` can claim that |
 | `ends` | `move`: the argument is gone after the call |
-| `changes` | `mut` of an `Exclusive<T>`, so earlier results from it can no longer be used |
+| `changes` | `mut` of an `Exclusive<T>`, so earlier results from it can no longer be used. Hooks, callbacks and results give one for a kind that more functions change than find, and that nobody ends or an extension makes itself. If another argument can come from this one, or this one can be NULL, or for any other kind, it is a view and a sentence |
 | `writes_into` | the same, or `mut` of a `Handle<T>` if nobody has to end the thing, but only for what an extension makes itself. What the server shares, as a relation, nobody has alone, nor what lends parts of itself that stay in use, as the state of an executor. An argument that can be NULL stays an `Option` |
 | `transaction`, `snapshot` | the function needs the service `Transaction`; with `anytime` it needs `Backend` |
 | a lock in `needs` | the argument has to be the guard that locking it gave |

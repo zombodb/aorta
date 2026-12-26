@@ -7,12 +7,11 @@ namespace slow
 }
 
 pub layer Watch: pgapi.ExecutorRun_hook needs { Settings, pgapi.Chain, pgapi.Backend, pgapi.Fields, aorta.Log, pgsys.Raw } {
-    fn call(move h: pgapi.ExecutorRun) -> pgapi.Chained fails { aorta.Error } {
-        let query = h.queryDesc
+    fn call(mut h: pgapi.ExecutorRun, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         let start = pgapi.Backend.GetCurrentTimestamp()
-        let done = h.prev()?
+        let done = h.prev(move before)?
         let us = pgapi.Backend.GetCurrentTimestamp() - start
-        if Settings.after() is .Some(limit) && us * 1000 >= limit.ns { if query is .Some(q) { aorta.notice("${us / 1000} ms: ${statement(q)}")? } }
+        if Settings.after() is .Some(limit) && us * 1000 >= limit.ns { if h.queryDesc is .Some(q) { aorta.notice("${us / 1000} ms: ${statement(q)}")? } }
         done
     }
 }

@@ -119,6 +119,8 @@ struct Plan {
     /// The kind of what a begun thing is about, if whoever ends it has to name it again: the lock of a `HeldLwLock`. The
     /// thing remembers it, so nobody can name another.
     about: Map<str, str>
+    /// What an author has by a handle, so that a stale result does not compile.
+    stale: Stale
 }
 
 /// The ending function that names the duty of an owned result: the most used one that asks for nothing else.
@@ -130,7 +132,7 @@ fn main_ender(c: rules.Claim, compound: Set<str>) -> str {
 /// One source has to compile with every major, so the types come from what is known about all of them. `own` are the claims for
 /// this install.
 fn plan(names: Names, all: Vec<rules.Contracts>, own: Vec<rules.Claim>) -> Plan {
-    let out = Plan { shapes: Map.new(), c_types: Set.new(), ends_with: Map.new(), end_takes: Set.new(), about: Map.new() }
+    let out = Plan { shapes: Map.new(), c_types: Set.new(), ends_with: Map.new(), end_takes: Set.new(), about: Map.new(), stale: Stale.new() }
     let compound: Set<str> = Set.new()
     let begin_takes: Set<str> = Set.new()
     for v in all { for c in v.claims { if c.params.any({ p => p.ends != "" && p.needs != "" }) || c.params.len() == 0 { compound.insert(c.function.clone()) } } }
@@ -200,6 +202,7 @@ fn plan(names: Names, all: Vec<rules.Contracts>, own: Vec<rules.Claim>) -> Plan 
     let alone = [k.clone() for k in out.shapes.keys_view() if out.shapes.get_view(k) is .Some(s) && s.alone()]
     for k in alone { let s = out.shapes.remove(k) ?? Shape {}; s.changing = true; out.shapes.insert(k.clone(), move s) }
     for x in begin_takes.items_view() { if out.end_takes.contains(x) { let words = x.split_whitespace(); out.about.insert(words[0].clone(), words[1].clone()) } }
+    out.stale = stale(names, all, out.shapes)
     out
 }
 
