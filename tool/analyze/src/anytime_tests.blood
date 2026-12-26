@@ -342,3 +342,72 @@ define void @through_table(ptr %table) {
         assert g.is_anytime("through_table") == is
     }
 }
+
+test "what was noted down as the transaction's is given back in one, and what was noted down as the session's is not held to that" {
+    let records = """
+%struct.Record = type { ptr, i64 }
+define internal void @note(ptr %record, ptr %who) {
+  store ptr %who, ptr %record, align 8, !tbaa !1
+  ret void
+}
+define void @take(ptr %record, i1 %session) {
+  %now = load ptr, ptr @Owner, align 8
+  %who = select i1 %session, ptr null, ptr %now
+  call void @note(ptr %record, ptr %who)
+  ret void
+}
+define void @give_back(ptr %record, i1 %session) {
+entry:
+  %now = load ptr, ptr @Owner, align 8
+  %who = select i1 %session, ptr null, ptr %now
+  %its = load ptr, ptr %record, align 8, !tbaa !1
+  %same = icmp eq ptr %its, %who
+  br i1 %same, label %found, label %out
+found:
+  %count = getelementptr inbounds i8, ptr %record, i64 8
+  store i64 0, ptr %count, align 8, !tbaa !7
+  br label %out
+out:
+  ret void
+}
+define void @give_back_mine(ptr %record) {
+  call void @give_back(ptr %record, i1 false)
+  ret void
+}
+define void @give_back_of_session(ptr %record) {
+  call void @give_back(ptr %record, i1 true)
+  ret void
+}
+define i32 @is_mine(ptr %record) {
+entry:
+  %now = load ptr, ptr @Owner, align 8
+  %its = load ptr, ptr %record, align 8, !tbaa !1
+  %same = icmp eq ptr %its, %now
+  br i1 %same, label %found, label %out
+found:
+  br label %out
+out:
+  %is = phi i32 [ 1, %found ], [ 0, %entry ]
+  ret i32 %is
+}
+!1 = !{!2, !3, i64 0}
+!2 = !{!"Record", !3, i64 0, !4, i64 8}
+!3 = !{!"any pointer", !5, i64 0}
+!4 = !{!"long", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+!7 = !{!2, !4, i64 8}
+"""
+    // If nobody notes down the transaction's, there is nothing of it to give back.
+    let nobody = records.replace("call void @note(ptr %record, ptr %who)", "call void @note(ptr %record, ptr null)")
+    for (text, mine) in [(records.clone(), false), (nobody, true)] {
+        let g = Graph.new()
+        let m = Module.parse("$ENDING_ONE\n$text\n")
+        g.add(m, false)
+        g.link(Map.new())
+        g.find_demands()
+        g.prove_anytime(Map.new())
+        assert g.is_anytime("give_back_mine") == mine && g.is_anytime("give_back") == mine
+        assert g.is_anytime("give_back_of_session") && g.is_anytime("is_mine")
+    }
+}

@@ -9,6 +9,10 @@
 /// Some variables belong to the process: the main loops of the checkpointer and others put them back too, after an error, with the
 /// function that the end of a transaction uses for it. Such a variable, as the list of open table scans, can be changed at any time.
 /// But what is sure to fail with the number that it is put back to needs somebody to set it first, and that is left as it was.
+///
+/// What is noted down as the transaction's can only be given back in one. Whoever takes a lock writes `CurrentResourceOwner` into its
+/// record, and whoever releases it looks for the record with the same owner. Without a transaction that is NULL, so it finds nothing,
+/// or what the session holds, which it was not asked for.
 namespace analyze
 
 /// These end a transaction. What they and the functions that they call themselves store counts.
@@ -57,6 +61,66 @@ priv fn Terms.points_from(t: Terms, x: u64, reset: Map<u64, u64>) -> bool {
         .Choice { yes, no, .. } => t.points_from(yes, reset) || t.points_from(no, reset),
         _ => false,
     }
+}
+
+/// On which conditions `x` is what one of the places holds, or None if it never is. A parameter in `also` gets that from a caller.
+priv fn Terms.is_held(mut t: Terms, x: u64, reset: Map<u64, u64>, also: Set<u64>) -> Option<Vec<u64>> {
+    match t.nodes[x] {
+        .Load { at, .. } => if reset.contains(at) { .Some([]) } else { .None },
+        .Param(p) => if also.contains(p) { .Some([]) } else { .None },
+        .Choice { on, yes, no } => match (t.is_held(yes, reset, also), t.is_held(no, reset, also)) {
+            (.Some(_), .Some(_)) => .Some([]),
+            (.Some(a), .None) => { let out = a.clone(); out.push(on); .Some(move out) },
+            (.None, .Some(b)) => { let out = b.clone(); out.push(t.not(on)); .Some(move out) },
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// The members of structs in which somebody notes down what one of the places holds, also if it gets there through arguments.
+priv fn noted_down(mut t: Terms, e: Effects, reset: Map<u64, u64>, all: Vec<Steps>, order: Vec<Vec<u64>>, returns: Vec<u64>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    let handed: Vec<Set<u64>> = [Set.new() for _ in all]
+    let queue: Vec<u64> = [id for id in 0..all.len() if e.kinds[id] == .Inside]
+    while (try queue.pop()).ok() is .Some(id) {
+        let known = loads_of(mut t, e, returns, all[id], order[id])
+        for b in order[id] { for m in all[id].blocks[b].moves { match m {
+            .Store { is, member, .. } => if member != 0 && !out.contains(member) { let x = before(mut t, e, is, .Put(known.clone())); if t.is_held(x, reset, handed[id]) is .Some(_) { out.insert(member) } },
+            .Call { function, args, .. } => if e.kinds[function] == .Inside { for i in 0..args.len() {
+                if handed[function].contains(i) { continue }
+                let x = before(mut t, e, args[i], .Put(known.clone()))
+                if t.is_held(x, reset, handed[id]) is .Some(_) { handed[function].insert(i); queue.push(function) }
+            } },
+            _ => {},
+        } } }
+    }
+    out
+}
+
+/// Whether a condition asks for the record that has what one of the places holds: the member that says so, whether the condition is that
+/// they are the same, and when it is that what is asked for.
+priv fn Terms.looks_for(mut t: Terms, x: u64, noted: Set<u64>, reset: Map<u64, u64>) -> Option<(u64, bool, Vec<u64>)> {
+    let .Test { is, a, b, .. } = t.nodes[x] else { return .None }
+    if is != .Eq && is != .Ne { return .None }
+    let nothing: Set<u64> = Set.new()
+    for (record, held) in [(a, b), (b, a)] {
+        let .Load { member, .. } = t.nodes[record] else { continue }
+        if !noted.contains(member) { continue }
+        if t.is_held(held, reset, nothing) is .Some(guards) { return .Some((member, is == .Eq, guards)) }
+    }
+    .None
+}
+
+/// Whether something is stored in a struct of the type `of` on a way from block `b`.
+priv fn Terms.changes_after(t: Terms, s: Steps, b: u64, of: str) -> bool {
+    let (queue, seen): (Vec<u64>, Set<u64>) = ([b], Set.new())
+    while (try queue.pop()).ok() is .Some(b) {
+        if !seen.insert(b) { continue }
+        for m in s.blocks[b].moves { if m is .Store { member, .. } && t.texts[member].starts_with("m $of ") { return true } }
+        for n in s.blocks[b].exit.next() { queue.push(n) }
+    }
+    false
 }
 
 /// Whether what `x` says depends on one of the places.
@@ -190,7 +254,7 @@ priv fn Graph.restorers(g: Graph, mut t: Terms, e: Effects, reset: Map<u64, u64>
 
 /// Walks all functions that `can` get to one of the events, and gives the ways there. With `any`, a call through a pointer does what
 /// any of the functions does that the place holds. Without it, a caller that knows which one it is says so.
-priv fn Graph.meet(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, can: Vec<bool>, open: Vec<bool>, events: Vec<Vec<(u64, u64, u64, str)>>, guarded: Vec<Vec<Escape>>, reset: Map<u64, u64>, answers: Map<u64, u64>, any: bool) -> Vec<Vec<Escape>> {
+priv fn Graph.meet(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, can: Vec<bool>, open: Vec<bool>, events: Vec<Vec<(u64, u64, u64, str)>>, only: Map<(u64, u64), u64>, guarded: Vec<Vec<Escape>>, reset: Map<u64, u64>, answers: Map<u64, u64>, any: bool) -> Vec<Vec<Escape>> {
     let none = t.list([])
     p.before = if any { [[] for _ in all] } else { g.settled_first(t, all, p, p.members, can) }
     p.through = [Map.new() for _ in all]
@@ -220,7 +284,7 @@ priv fn Graph.meet(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec
                 for s in g.functions[id].sites { if s.to != INDIRECT && !g.functions[s.to].places_called.is_empty() && !can[s.to] { calm.insert(s.at) } }
             }
         }
-        goals.push(.Meets([(v.0, v.1, v.2) for v in events[id]], move calm))
+        goals.push(.Meets([(v.0, v.1, v.2, only.lookup((id, v.2)) ?? none) for v in events[id]], move calm))
     }
     for group in bottom_up(after) {
         let circular = group.len() > 1 || after[group[0]].contains(group[0])
@@ -294,6 +358,9 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
     // What happens in each function itself: at a place, on a condition, or somewhere.
     let events: Vec<Vec<(u64, u64, u64, str)>> = [[] for _ in all]
     let guarded: Vec<Vec<Escape>> = [[] for _ in all]
+    // For an event, by its function and line, the conditions on which it happens.
+    let only: Map<(u64, u64), u64> = Map.new()
+    let noted = noted_down(mut t, e, reset, all, order, returns)
     // The blocks at whose end it is sure to fail.
     let failing: Vec<Vec<(u64, u64)>> = [[] for _ in all]
     let callers: Vec<Vec<u64>> = [[] for _ in all]
@@ -339,8 +406,15 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
             }
             let .Fork { on, yes, no, .. } = all[id].blocks[b].exit else { continue }
             let (yes_fails, no_fails) = (all[id].blocks[yes].exit is .Fail { .. }, all[id].blocks[no].exit is .Fail { .. })
-            if returning[yes] == returning[no] { continue }
             let x = before(mut t, e, on, .Put(known.clone()))
+            if t.looks_for(x, noted, reset) is .Some((record, same, guards)) && t.changes_after(all[id], if same { yes } else { no }, t.texts[record].split(" ")[1]) {
+                let line = 2000000 + b
+                events[id].push((b, all[id].blocks[b].moves.len(), line, "gives back what belongs to one"))
+                only.insert((id, line), t.list(guards))
+                out.why[id] = .Some((id, 0, "gives back what belongs to one"))
+                continue
+            }
+            if returning[yes] == returning[no] { continue }
             if !t.reads_one(x, reset, answers) {
                 if !t.reads_one(x, with_own, own_answers) { continue }
                 let is = t.outside(x, with_own, own_answers)
@@ -378,7 +452,7 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
     let round: u64 = 0
     while idle < 2 && round < MOST_LOOKS {
         let any = round % 2 == 1
-        let now = g.meet(mut t, e, mut p, all, order, calls, can, open, events, guarded, reset, answers, any)
+        let now = g.meet(mut t, e, mut p, all, order, calls, can, open, events, only, guarded, reset, answers, any)
         let proved = false
         for id in 0..all.len() { if can[id] && e.kinds[id] == .Inside && now[id].is_empty() { can[id] = false; proved = true } }
         // Whoever supplies a function answers for it, so a place that callers fill is harmless once one of the functions there is. If all

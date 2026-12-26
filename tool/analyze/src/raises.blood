@@ -57,9 +57,9 @@ enum Goal {
     Returned(u64)
     /// What this member holds in the object that the move stores in a variable: the member, the block and the move.
     Stored(u64, u64, u64)
-    /// Something that happens at these places of the function: the block, the move before which it is, and the line. The calls
-    /// at these sites go through a pointer, but to nothing where it happens.
-    Meets(Vec<(u64, u64, u64)>, Set<u64>)
+    /// Something that happens at these places of the function: the block, the move before which it is, the line, and the list of
+    /// conditions on which it does. The calls at these sites go through a pointer, but to nothing where it happens.
+    Meets(Vec<(u64, u64, u64, u64)>, Set<u64>)
     /// What this variable holds when the function returns. With `false` no condition is looked at: more ways, but found at once.
     After(u64, bool)
     /// What the function returns, where that can be what this variable held.
@@ -363,7 +363,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     } }
                     now = few_escapes(mut t, now)
                 }
-                if goal is .Meets(events, _) { for v in events { if v.0 == b && v.1 == i { now.push(Escape { guards: none, to: id, line: v.2 }) } } }
+                if goal is .Meets(events, _) { for v in events { if v.0 == b && v.1 == i { let these = t.lists[v.3].clone(); if possible(mut t, these) is .Some(y) { now.push(Escape { guards: y, to: id, line: v.2 }) } } } }
                 if goal is .Then(_, is, block, before_it, _) && b == block && i == before_it { let unnamed = t.text(""); now.push(Escape { guards: none, called: if is == UNNAMED { t.load(variable, 64, unnamed) } else { is }, to: id, line: 0 }) }
                 if i == 0 { break }
                 i -= 1
