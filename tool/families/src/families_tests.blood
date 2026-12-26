@@ -1,0 +1,98 @@
+/// Small programs in C, and what the constants in them say.
+namespace families
+
+/// The families in a header and a file. `functions` are the declarations, `int f(int)` a line.
+priv fn found(header: str, code: str, functions: str) -> Vec<rules.Family> {
+    let s = Source.new()
+    s.add("src/include/a.h", header)
+    s.add("src/backend/a.c", code)
+    let index = ""
+    for line in functions.lines() {
+        let open = line.find("(") ?? continue
+        let words = line[0..open].split_whitespace()
+        let name = words[words.len() - 1].clone()
+        index.push("fn\t$name\t${line[0..open - name.len()].trim()} ${line[open..line.len()]}\textern\ta.h\n")
+    }
+    find(mut s, index, ["NoLock", "ShareLock"])
+}
+priv fn told(all: Vec<rules.Family>) -> str {
+    let lines = ["${f.family}${if f.flags is .Some(true) { " flags" } else { "" }}: ${std.text.join(f.constants, " ")}: ${std.text.join(f.used, " ")}" for f in all]
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+const COLORS: str = "#define COLOR_RED 1\n#define COLOR_BLUE 2\n#define COLOR_GREEN 3\n#define COLOR_BLACK 4\n#define COLOR_WHITE 5\n"
+const PAINT: str = "void paint(int what, int color)\n{\n\tif (color == COLOR_RED)\n\t\tred();\n\telse if (color == COLOR_BLUE)\n\t\tblue();\n}\n"
+
+/// Many functions that take a color and nothing else, so that the family stands, and whether `paint` does it too.
+priv fn paints(header: str, code: str) -> bool {
+    let (more, functions) = (code.clone(), "void paint(int, int)\n")
+    for n in 0..12 { more.push("void roll$n(int color) { if (color == COLOR_RED) red(); }\nvoid r$n(void) { roll$n(COLOR_RED); roll$n(COLOR_BLUE); }\n"); functions.push("void roll$n(int)\n") }
+    let all = found(header, more, functions)
+    assert all.any({ f => f.used.contains("roll3.0") })
+    all.any({ f => f.used.contains("paint.1") })
+}
+
+test "constants of one block that go to one parameter are a family, with the rest of the block" {
+    let all = found(COLORS, "${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); }\n", "void paint(int, int)")
+    assert told(all) == "Color: COLOR_RED COLOR_BLUE COLOR_GREEN COLOR_BLACK COLOR_WHITE: paint.1"
+}
+test "a parameter that also gets a number of its own is an integer" {
+    assert paints(COLORS, "${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); }\n")
+    assert !paints(COLORS, "${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, 17); }\n")
+}
+test "a parameter that somebody reckons with is an integer" {
+    assert !paints(COLORS, "void paint(int what, int color)\n{\n\tif (color == COLOR_RED || color == COLOR_BLUE)\n\t\tred(color * 2);\n}\nvoid a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); }\n")
+}
+test "a family is none if one parameter in ten takes more" {
+    let roll = "void roll(int color) { if (color == COLOR_RED) red(); }\nvoid r(void) { roll(COLOR_RED); roll(COLOR_BLUE); }\n"
+    assert told(found(COLORS, roll, "void roll(int)")) == "Color: COLOR_RED COLOR_BLUE COLOR_GREEN COLOR_BLACK COLOR_WHITE: roll.0"
+    assert told(found(COLORS, "$roll${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, 17); }\n", "void roll(int)\nvoid paint(int, int)")) == ""
+}
+test "whoever only hands it on takes the same" {
+    let all = found(COLORS, "${PAINT}void outer(int color) { paint(1, color); }\nvoid a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); outer(COLOR_RED); }\n", "void paint(int, int)\nvoid outer(int)")
+    assert told(all) == "Color: COLOR_RED COLOR_BLUE COLOR_GREEN COLOR_BLACK COLOR_WHITE: outer.0 paint.1"
+}
+test "bits that are combined and tested are flags" {
+    let all = found("#define OPEN_READ 0x01\n#define OPEN_WRITE 0x02\n#define OPEN_WAIT (1 << 2)\n", "int start(int flags)\n{\n\tif (flags & OPEN_READ)\n\t\treturn 1;\n\treturn (flags & OPEN_WRITE) != 0;\n}\nvoid a(void) { start(OPEN_READ | OPEN_WRITE); }\n", "int start(int)")
+    assert told(all) == "OpenFlags flags: OPEN_READ OPEN_WRITE OPEN_WAIT: start.0"
+}
+test "numbers in a row are no flags, whatever tests them as bits" {
+    let all = found("#define STEP_A 1\n#define STEP_B 2\n#define STEP_C 3\n#define STEP_D 4\n#define STEP_E 5\n", "int start(int flags)\n{\n\tif (flags & STEP_A)\n\t\treturn 1;\n\treturn (flags & STEP_B) != 0;\n}\nvoid a(void) { start(STEP_A | STEP_B); }\n", "int start(int)")
+    assert told(all) == ""
+}
+test "an enum that a function takes as an integer" {
+    let all = found("typedef enum Side\n{\n\tSIDE_LEFT,\n\tSIDE_RIGHT\n} Side;\n", "void turn(int side)\n{\n\tif (side == SIDE_LEFT)\n\t\tleft();\n}\nvoid a(void) { turn(SIDE_LEFT); turn(SIDE_RIGHT); }\n", "void turn(int)")
+    assert told(all) == "Side: : turn.0"
+    assert all[0].named_by.clone() == "enum"
+}
+test "a parameter that takes two families is an integer" {
+    assert !paints("$COLORS\n\nextern int size;\n#define SIZE_SMALL 1\n#define SIZE_LARGE 2\n", "${PAINT}void a(void) { paint(7, COLOR_RED); }\nvoid b(void) { paint(8, COLOR_BLUE); }\nvoid c(void) { paint(8, SIZE_LARGE); }\nvoid size(int s) { }\nvoid d(void) { size(SIZE_SMALL); size(SIZE_LARGE); }\n")
+}
+test "constants that are of no family say nothing" {
+    assert told(found("#define LIMIT 100\nextern int size;\n#define MOST 200\n", "void grow(int n) { if (n == LIMIT || n == MOST) stop(); }\nvoid a(void) { grow(LIMIT); grow(MOST); }\n", "void grow(int)")) == ""
+}
+test "lock modes that a function calls an int" {
+    let all = found("#define NoLock 0\n#define ShareLock 5\n", "void open_it(int lockmode) { use(lockmode); }\nvoid a(void) { open_it(ShareLock); }\nvoid other(int n) { }\nvoid b(void) { other(ShareLock); other(3); }\n", "void open_it(int)\nvoid other(int)")
+    assert told([f.clone() for f in all if f.family == "LOCKMODE"]) == "LOCKMODE: NoLock ShareLock: open_it.0"
+}
+
+priv fn version(name: str, functions: str, move families: Vec<rules.Family>) -> rules.Contracts {
+    rules.Contracts { version: name.clone(), claims: [rules.Claim { function: w.clone(), header: "a.h", c_type: "int (int, int)", result: "value", state: "anytime", state_grade: "proved", throws: "no", params: [] } for w in functions.split_whitespace()], callbacks: [], modes: Map.new(), families: move families }
+}
+priv fn family(name: str, constants: str, used: str, not_in: str = "") -> rules.Family { rules.Family { family: name.clone(), constants: constants.split_whitespace(), used: used.split_whitespace(), not_in: not_in.split_whitespace() } }
+
+test "versions agree on the name, the constants and the places" {
+    let all: Vec<rules.Contracts> = [version("17.1", "f g h", [family("Old", "A_ONE A_TWO", "f.0 h.0")]), version("18.1", "f g", [family("New", "A_TWO A_THREE", "g.1", "h.0")])]
+    settle(mut all)
+    assert told(all[0].families) == "New: A_TWO A_THREE A_ONE: f.0 g.1"
+    // The function has other parameters there.
+    let other = all.clone()
+    other[0].claims[1].c_type = "int (long, int)"
+    settle(mut other)
+    assert told(other[0].families) == "New: A_TWO A_THREE A_ONE: f.0"
+    assert told(all[1].families) == "New: A_TWO A_THREE A_ONE: f.0 g.1"
+}
+test "two minors have what either has" {
+    assert told(both([family("A", "A_ONE", "f.0")], [family("A", "A_TWO", "g.0"), family("B", "B_ONE", "h.0")])) == "A: A_TWO A_ONE: f.0 g.0\nB: B_ONE: h.0"
+}

@@ -1,0 +1,450 @@
+/// From the places that numbers go to, to families: constants that are used in the same places. A parameter or a result is of a
+/// family if everything that is known to go there is of it. What takes any other number is a number.
+namespace families
+
+/// What is known of a place so far. `Mixed`: more than one family goes there. `Number`: it is no choice of constants. `Else`: it
+/// has no integer.
+@derive(Copy, Eq) enum State { Open, Mixed, Number, Else, Of(u64) }
+
+/// A constant that is in no family, where a list of families has to say so.
+const NONE: u64 = 1u64 << 60
+
+/// The families of an enum come first, by its number. Then those of macros.
+struct Family { prefix: Vec<str>, members: Vec<u32>, stretch: bool, gone: bool = false }
+
+/// What the constants of a place say, so that it is worked out once.
+struct Shown { all: Vec<u64>, tested: Vec<u64>, given: Vec<u64>, kinds: u64, times: u64 }
+
+struct Finder {
+    s: Source
+    p: Places
+    /// The C types of the declared functions: the result and the parameters.
+    declared: Map<str, (str, Vec<str>)>
+    aliases: Map<str, str>
+    enum_names: Map<str, u64>
+    /// Where each macro with a number is: its block, and its place there.
+    spot: Map<u32, (u64, u64)>
+    /// Types of C whose values are amounts or addresses, not choices.
+    amounts: Set<str> = Set.new()
+    families: Vec<Family> = []
+    of: Map<u32, u64> = Map.new()
+    /// By place: its C type if known, whether that is an integer, the enum it is declared as.
+    c_types: Vec<Option<str>> = []
+    integer: Vec<bool> = []
+    declared_as: Vec<Option<u64>> = []
+    shown: Vec<Shown> = []
+    state: Vec<State> = []
+}
+
+/// C's own integers and the names that only say how wide one is.
+const PLAIN: str = "int uint32 uint16 uint8 int32 int16 int8 uint64 int64 bits32 bits16 bits8 long unsigned char short unsigned_int unsigned_long unsigned_char unsigned_short signed_char long_long unsigned_long_long"
+priv fn is_plain(c_type: str) -> bool { PLAIN.split_whitespace().contains(c_type.replace(" ", "_")) }
+priv fn bare_type(c_type: str) -> str {
+    let out = c_type.clone()
+    for w in ["const ", "static ", "inline ", "volatile ", "register ", "extern ", "enum "] { out = out.replace(w, "") }
+    out.trim().clone()
+}
+
+priv fn Finder.is_integer(f: Finder, c_type: str) -> bool {
+    let t = bare_type(c_type)
+    for _ in 0..8 {
+        if t.contains("*") || t.contains("(") || t.contains("[") { return false }
+        if is_plain(t) || f.enum_names.contains(t) { return true }
+        let next = bare_type(f.aliases.lookup(t) ?? return false)
+        if next == t { return false }
+        t = move next
+    }
+    false
+}
+/// The name that C has for the type, if it is more than a width.
+priv fn Finder.own_name(f: Finder, i: u64) -> Option<str> {
+    let t = bare_type(f.c_types[i].clone()?)
+    if t == "" || is_plain(t) || t.contains("*") || f.enum_names.contains(t) { .None } else { .Some(t) }
+}
+priv fn Finder.function_name(f: Finder, i: u64) -> Option<str> {
+    let .Function(w) = f.p.all[i].whose else { return .None }
+    let one = f.s.written[w]
+    let name = f.s.words.text(one.name)
+    if one.own || !f.declared.contains(name) { .None } else { .Some(name) }
+}
+priv fn Finder.is_declared(f: Finder, i: u64) -> bool { f.function_name(i) is .Some(_) }
+
+priv fn Finder.read_types(mut f: Finder) {
+    for i in 0..f.p.all.len() {
+        let at = f.p.all[i].at
+        let c_type: Option<str> = match f.p.all[i].whose {
+            .Function(w) => if f.function_name(i) is .Some(name) && f.declared.lookup(name) is .Some((result, params)) { if at == RESULT { .Some(result) } else if at < params.len() { .Some(params[at].clone()) } else { .Some("...") } }
+                else if at < f.s.written[w].types.len() && f.s.written[w].types[at] != "" { let words = f.s.written[w].types[at].split_whitespace(); .Some(words[words.len() - 1].clone()) } else { .None },
+            _ => .None,
+        }
+        f.integer.push(if c_type is .Some(t) { f.is_integer(t) } else { true })
+        f.declared_as.push(if c_type is .Some(t) { f.enum_names.lookup(bare_type(t)) } else { .None })
+        f.c_types.push(c_type)
+        f.state.push(.Open)
+    }
+}
+/// Whether a choice of constants can go there.
+priv fn Finder.can(f: Finder, i: u64) -> bool { f.integer[i] && !(f.is_declared(i) && f.own_name(i) is .Some(t) && f.amounts.contains(t)) }
+
+/// The constant that this one is another name for.
+priv fn Finder.real(f: Finder, c: u32) -> u32 {
+    let c = c
+    for _ in 0..5 {
+        let .Some(body) = f.s.macros.lookup(c) else { return c }
+        let ids = [w for w in body if !f.s.words.is(w, "(") && !f.s.words.is(w, ")")]
+        if ids.len() != 1 || !f.spot.contains(ids[0]) && !f.s.enum_of.contains(ids[0]) { return c }
+        c = ids[0]
+    }
+    c
+}
+priv fn Finder.number(f: Finder, c: u32) -> i64 { f.s.numbers.lookup(c) ?? 0 }
+priv fn Finder.family(f: Finder, c: u32) -> u64 { let c = f.real(c); if f.s.enum_of.lookup(c) is .Some(e) { e } else { f.of.lookup(c) ?? NONE } }
+priv fn split_name(name: str) -> Vec<str> { let n = name.clone(); while n.starts_with("_") { n = n[1..n.len()].clone() }; [w.clone() for w in n.split("_")] }
+priv fn Finder.split(f: Finder, c: u32) -> Vec<str> { split_name(f.s.words.text(c)) }
+priv fn common(a: Vec<str>, b: Vec<str>) -> Vec<str> { let n: u64 = 0; while n < a.len() && n < b.len() && a[n] == b[n] { n += 1 }; a[0..n].to_vec() }
+priv fn starts_with(a: Vec<str>, prefix: Vec<str>) -> bool { a.len() >= prefix.len() && a[0..prefix.len()].to_vec() == prefix }
+priv fn put_new<T: Eq + Copy>(mut into: Vec<T>, move x: T) { if !into.contains(x) { into.push(x) } }
+priv fn Finder.clash(f: Finder, members: Vec<u32>) -> bool {
+    let (seen, real): (Set<i64>, Vec<u32>) = (Set.new(), [])
+    for m in members { put_new(mut real, f.real(m)) }
+    real.any({ m => !seen.insert(f.number(m)) })
+}
+
+/// Puts constants together that go to the same places, and with them the rest of their block that has the same first words.
+priv fn Finder.cluster(mut f: Finder) {
+    let up: Map<u32, u32> = Map.new()
+    for i in 0..f.p.all.len() {
+        let p = f.p.all[i]
+        if p.constants.is_empty() || !f.can(i) || p.bare || p.reckoned { continue }
+        let real: Vec<u32> = []
+        for x in p.constants { put_new(mut real, f.real(x.constant)) }
+        if real.any({ c => !f.spot.contains(c) }) { continue }
+        let (block, _) = f.spot.lookup(real[0]) ?? (0, 0)
+        if real.any({ c => (f.spot.lookup(c) ?? (0, 0)).0 != block }) { continue }
+        let first = root(up, real[0])
+        for c in real { let r = root(up, c); up.insert(c, first); up.insert(r, first) }
+        up.insert(first, first)
+    }
+    let groups: Map<u32, Vec<u32>> = Map.new()
+    for b in f.s.blocks { for c in b.1 { if up.contains(c) { let r = root(up, c); let known = groups.remove(r) ?? []; put_new(mut known, c); groups.insert(r, move known) } } }
+    let done: Set<u32> = Set.new()
+    f.families = [Family { prefix: [], members: e.items.clone(), stretch: false } for e in f.s.enums]
+    f.of.clear()
+    for n in 0..f.s.blocks.len() {
+        let block: Vec<u32> = [c for c in f.s.blocks[n].1 if (f.spot.lookup(c) ?? (NONE, 0)).0 == n]
+        let here: Vec<Family> = []
+        for c in block {
+            if !up.contains(c) || !done.insert(root(up, c)) { continue }
+            let members = groups.lookup(root(up, c)) ?? []
+            let prefix = f.split(c)
+            if members.len() > 1 { for m in members { prefix = common(prefix, f.split(m)) } } else {
+                let best: Vec<str> = []
+                for other in block { if other != c { let both = common(prefix, f.split(other)); if both.len() > best.len() { best = move both } } }
+                if best.is_empty() { continue }
+                prefix = move best
+            }
+            here.push(Family { prefix, members, stretch: false })
+        }
+        // Groups with the same first words are one, unless they have the same numbers.
+        here.sort_by { a, b => if a.prefix.len() != b.prefix.len() { a.prefix.len().cmp(b.prefix.len()) } else { b.members.len().cmp(a.members.len()) } }
+        let kept: Vec<Family> = []
+        for g in here {
+            let into: Option<u64> = .None
+            for k in 0..kept.len() {
+                if kept[k].prefix.is_empty() || !starts_with(g.prefix, kept[k].prefix) { continue }
+                let both = kept[k].members.clone()
+                for m in g.members { put_new(mut both, m) }
+                if !f.clash(both) { into = .Some(k); kept[k].members = move both; break }
+            }
+            if into is .None { kept.push(g.clone()) }
+        }
+        for k in 0..kept.len() {
+            let g = kept[k].clone()
+            if f.clash(g.members) { continue }
+            let same = [o for o in 0..kept.len() if o != k && kept[o].prefix == g.prefix].len() > 0
+            let taken: Set<u32> = Set.new()
+            for o in 0..kept.len() { if o != k {
+                for m in kept[o].members { taken.insert(m) }
+                if kept[o].prefix.len() > g.prefix.len() { for c in block { if starts_with(f.split(c), kept[o].prefix) { taken.insert(c) } } }
+            } }
+            let places = [(f.spot.lookup(m) ?? (0, 0)).1 for m in g.members]
+            let (low, high) = (places[0], places[0])
+            for x in places { if x < low { low = x }; if x > high { high = x } }
+            let stretch = same || g.prefix.is_empty()
+            let members: Vec<u32> = []
+            for c in block {
+                let place = (f.spot.lookup(c) ?? (0, 0)).1
+                if g.members.contains(c) || !taken.contains(c) && starts_with(f.split(c), g.prefix) && (!stretch || low <= place && place <= high) { members.push(c) }
+            }
+            if members.len() < 2 { continue }
+            // Where only their order holds them together, a number that is there twice belongs to something else.
+            if stretch { members = [c for c in members if g.members.contains(c) || !g.members.any({ m => f.number(m) == f.number(c) })] }
+            for m in members { f.of.insert(m, f.families.len()) }
+            f.families.push(Family { prefix: g.prefix.clone(), members, stretch })
+        }
+    }
+}
+priv fn root(up: Map<u32, u32>, c: u32) -> u32 { let c = c; while up.lookup(c) is .Some(n) && n != c { c = n }; c }
+
+priv fn Finder.look(mut f: Finder) {
+    f.shown = []
+    for i in 0..f.p.all.len() {
+        let out = Shown { all: [], tested: [], given: [], kinds: 0, times: 0 }
+        let real: Vec<u32> = []
+        for x in f.p.all[i].constants {
+            let of = f.family(x.constant)
+            put_new(mut real, f.real(x.constant))
+            put_new(mut out.all, of)
+            if x.tested > 0 { put_new(mut out.tested, of) }
+            if x.times > x.tested { put_new(mut out.given, of) }
+            out.times += x.times
+        }
+        out.kinds = real.len()
+        f.shown.push(out)
+    }
+}
+
+priv fn Finder.judge(f: Finder, i: u64, strong: Set<u64>, can: Vec<bool>) -> State {
+    if !can[i] { return .Else }
+    if f.declared_as[i] is .Some(e) { return .Of(e) }
+    let p = f.p.all[i]
+    let s = f.shown[i]
+    if p.bare || p.reckoned || p.other { return .Number }
+    if s.all.contains(NONE) { return .Mixed }
+    let (open, mixed) = (false, false)
+    let known: Vec<u64> = []
+    for e in p.from.items_view() {
+        if !can[e] { return .Number }
+        // Many structs have a member of the same name, so one says something only if it is of a family.
+        let member = f.p.all[e].whose is .Member
+        match f.state[e] { .Of(x) => put_new(mut known, x), .Number => if !member { return .Number }, .Mixed => if !member { mixed = true }, .Open => { open = true }, .Else => {} }
+    }
+    let down: Vec<u64> = []
+    if p.at != RESULT && !(p.whose is .Member) { for e in p.to.items_view() { if can[e] && f.p.all[e].at != RESULT && !(f.p.all[e].whose is .Member) && f.state[e] is .Of(x) { put_new(mut down, x) } } }
+    let all = s.all.clone()
+    for x in known { put_new(mut all, x) }
+    if all.len() > 1 { return .Mixed }
+    for x in down { put_new(mut all, x) }
+    if all.len() > 1 { return if !s.all.is_empty() || down.len() > 1 { .Mixed } else { .Open } }
+    if all.is_empty() { return .Open }
+    let of: State = .Of(all[0])
+    // What a function asks about its own parameter says most, but not if nobody gives it such a constant.
+    if !s.tested.is_empty() { return if !s.given.is_empty() || !known.is_empty() || !down.is_empty() || p.bits { of } else { .Open } }
+    if !down.is_empty() { return of }
+    if !s.all.is_empty() && (s.kinds > 1 || p.bits) && s.times > 1 { return of }
+    if !s.all.is_empty() && strong.contains(all[0]) && !p.unknown && !open { return of }
+    if !known.is_empty() && !open && !mixed && !p.unknown { return of }
+    .Open
+}
+
+/// Asks about each place until no answer changes.
+priv fn Finder.settle(mut f: Finder) {
+    let can = [f.can(i) for i in 0..f.p.all.len()]
+    let strong: Set<u64> = Set.new()
+    for i in 0..f.state.len() { f.state[i] = .Open }
+    for _ in 0..60 {
+        let next = [f.judge(i, strong, can) for i in 0..f.p.all.len()]
+        let sure: Set<u64> = Set.new()
+        for i in 0..next.len() { if next[i] is .Of(x) && (!f.shown[i].tested.is_empty() || f.shown[i].kinds > 1) { sure.insert(x) } }
+        let same = next == f.state && sure == strong
+        f.state = move next
+        strong = move sure
+        if same { break }
+    }
+}
+
+/// The types of C that are amounts: less than two of five places with one are of the same family.
+priv fn Finder.find_amounts(mut f: Finder) {
+    let count: Map<str, u64> = Map.new()
+    let most: Map<(str, u64), u64> = Map.new()
+    for i in 0..f.p.all.len() {
+        if !f.is_declared(i) || !f.can(i) { continue }
+        let .Some(t) = f.own_name(i) else { continue }
+        count.insert(t.clone(), (count.lookup(t) ?? 0) + 1)
+        if f.state[i] is .Of(x) { most.insert((t.clone(), x), (most.lookup((t.clone(), x)) ?? 0) + 1) }
+    }
+    let best: Map<str, u64> = Map.new()
+    most.for_each { key, n => if n > (best.lookup(key.0) ?? 0) { best.insert(key.0.clone(), n) } }
+    count.for_each { t, n => if (best.lookup(t) ?? 0) * 5 < n * 2 { let _ = f.amounts.insert(t.clone()) } }
+}
+
+priv fn one_bit(n: i64) -> bool { n > 0 && n & (n - 1) == 0 }
+
+/// Whether its numbers can be combined: most of them have one bit, and none has a number of something else in it.
+priv fn Finder.are_bits(f: Finder, members: Vec<u32>) -> bool {
+    let all = [f.number(m) for m in members]
+    let (ones, count): (i64, u64) = (0, 0)
+    for n in all { if one_bit(n) { ones = ones | n }; if one_bit(n) || n == 0 { count += 1 } }
+    if ones == 0 || count * 2 < all.len() { return false }
+    for n in all { if n > 0 && n & ones != ones && bits_in(n & (-1 - ones)) > 8 { return false } }
+    let sorted = all.clone()
+    sorted.sort()
+    let in_a_row = true
+    for i in 1..sorted.len() { if sorted[i] != sorted[i - 1] + 1 { in_a_row = false } }
+    !(in_a_row && all.len() > 3)
+}
+priv fn bits_in(n: i64) -> u64 { let (n, out) = (n, 0u64); while n > 0 { if n % 2 == 1 { out += 1 }; n = n / 2 }; out }
+
+/// Flags take in all constants of their block with the same first word: who calls has to be able to say each of them.
+priv fn Finder.widen(mut f: Finder, mut flags: Set<u64>) -> bool {
+    let any = false
+    for x in f.s.enums.len()..f.families.len() {
+        let g = f.families[x].clone()
+        if g.gone || !flags.contains(x) || g.prefix.is_empty() { continue }
+        let (n, _) = f.spot.lookup(g.members[0]) ?? (0, 0)
+        let first = f.split(g.members[0])[0].clone()
+        let all: Vec<u32> = []
+        for c in f.s.blocks[n].1 { if (f.spot.lookup(c) ?? (NONE, 0)).0 == n && f.split(c)[0] == first && !f.s.is_letter(c) { put_new(mut all, c) } }
+        let others: Vec<u64> = []
+        for c in all { if f.of.lookup(c) is .Some(o) { put_new(mut others, o) } }
+        if all.len() == g.members.len() { continue }
+        let (seen, twice): (Set<i64>, bool) = (Set.new(), false)
+        let real: Vec<u32> = []
+        for c in all { put_new(mut real, f.real(c)) }
+        for c in real { if one_bit(f.number(c)) && !seen.insert(f.number(c)) { twice = true } }
+        if twice || !f.are_bits(all) { continue }
+        for o in others { f.families[o].gone = true }
+        for c in all { f.of.insert(c, x) }
+        let prefix = f.split(all[0])
+        for c in all { prefix = common(prefix, f.split(c)) }
+        f.families[x] = Family { prefix, members: all, stretch: false }
+        any = true
+    }
+    any
+}
+
+/// The families of one version of Postgres. `index` has its declarations, as bindgen writes them, and `modes` are the lock modes.
+/// Those have a type in C, but some functions call theirs an `int`.
+pub fn find(mut source: Source, index: str, modes: Vec<str>) -> Vec<rules.Family> {
+    let p = places(mut source)
+    let f = Finder { s: std.mem.replace(mut source, Source {}), p, declared: Map.new(), aliases: Map.new(), enum_names: Map.new(), spot: Map.new() }
+    let named: Set<str> = Set.new()
+    for line in index.lines() {
+        let c = line.split("\t")
+        if c.len() < 3 { continue }
+        if c[0] == "fn" { let (result, params) = rules.split_type(c[2]); f.declared.insert(c[1].clone(), (result.clone(), params)) }
+        if c[0] == "alias" || c[0] == "typedef" { f.aliases.insert(c[1].clone(), c[2].clone()) }
+        if c[0] != "fn" && c[0] != "field" { named.insert(c[1].clone()) }
+    }
+    for i in 0..f.s.enums.len() { f.enum_names.insert(f.s.enums[i].name.clone(), i) }
+    for n in 0..f.s.blocks.len() { for i in 0..f.s.blocks[n].1.len() { let c = f.s.blocks[n].1[i]; if f.s.numbers.contains(c) && !f.s.enum_of.contains(c) && !f.spot.contains(c) { f.spot.insert(c, (n, i)) } } }
+    f.read_types()
+    let flags: Set<u64> = Set.new()
+    let wanted: Set<u64> = Set.new()
+    // Which types are amounts shows once there are families, and with them gone the families are better.
+    for _ in 0..2 {
+        f.cluster()
+        f.look()
+        f.settle()
+        f.find_amounts()
+        flags.clear()
+        for i in 0..f.p.all.len() {
+            let by_type = f.c_types[i] is .Some(t) && "bits8 bits16 bits32".split_whitespace().contains(bare_type(t))
+            if f.state[i] is .Of(x) && !f.shown[i].all.is_empty() && f.declared_as[i] is .None && (f.p.all[i].bits || by_type) { flags.insert(x) }
+        }
+    }
+    if f.widen(mut flags) { f.look() }
+    f.settle()
+    for x in [x for x in flags.items()] { wanted.insert(x); if f.families[x].gone || !f.are_bits(f.families[x].members) { let _ = flags.remove(x) } }
+    let out = f.report(flags, wanted, named)
+    let used = f.modes(modes)
+    if !used.is_empty() { out.push(rules.Family { family: "LOCKMODE", named_by: "type", constants: modes.clone(), used }) }
+    out
+}
+
+/// The parameters that get lock modes and nothing else, though they are declared as a plain integer.
+priv fn Finder.modes(f: Finder, modes: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..f.p.all.len() {
+        let p: view Place = f.p.all[i]
+        let .Some(function) = f.function_name(i) else { continue }
+        if p.at == RESULT || !f.can(i) || f.own_name(i) is .Some(_) || p.constants.is_empty() || p.other || p.bare || p.reckoned { continue }
+        if p.constants.all({ c => modes.contains(f.s.words.text(c.constant)) }) { out.push(rules.number_place(function, .Some(p.at))) }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// What to say about each family. `wanted` are those that somebody uses as flags, and `flags` those that can be.
+priv fn Finder.report(f: Finder, flags: Set<u64>, wanted: Set<u64>, named: Set<str>) -> Vec<rules.Family> {
+    let (typed, against): (Map<u64, u64>, Map<u64, u64>) = (Map.new(), Map.new())
+    let not_in: Map<u64, Vec<str>> = Map.new()
+    for i in 0..f.p.all.len() {
+        let .Some(function) = f.function_name(i) else { continue }
+        if f.state[i] is .Of(x) { typed.insert(x, (typed.lookup(x) ?? 0) + 1); continue }
+        let some = [x for x in f.shown[i].all if x != NONE]
+        if f.state[i] == .Mixed || f.state[i] == .Number { for x in some { let known = not_in.remove(x) ?? []; known.push(rules.number_place(function, if f.p.all[i].at == RESULT { .None } else { .Some(f.p.all[i].at) })); not_in.insert(x, move known) } }
+        if f.p.all[i].at == RESULT || f.declared_as[i] is .Some(_) || !f.can(i) { continue }
+        // Where C has a name for the type, it says itself what goes there.
+        if f.own_name(i) is .Some(_) { continue }
+        for x in some {
+            // It takes this family alone and still another number, or it takes two of the same first word.
+            let split = some.len() > 1 && some.any({ o => o != x && f.first_word(o) == f.first_word(x) })
+            if split || f.shown[i].all.len() == 1 && (f.state[i] == .Mixed || f.state[i] == .Number) { against.insert(x, (against.lookup(x) ?? 0) + 1) }
+        }
+    }
+    let out: Vec<rules.Family> = []
+    let names: Set<str> = Set.new()
+    for x in 0..f.families.len() {
+        let g = f.families[x].clone()
+        let is_enum = x < f.s.enums.len()
+        if g.gone || g.members.is_empty() { continue }
+        let bits = flags.contains(x)
+        // It is open if one place in ten takes more than the family. A constant that is there twice cannot be told apart.
+        let n = against.lookup(x) ?? 0
+        if !bits && (n * 10 >= (typed.lookup(x) ?? 0) + n && n > 0 || !is_enum && (f.clash(g.members) || wanted.contains(x))) { continue }
+        let used: Vec<str> = []
+        let (params, types): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+        let places: u64 = 0
+        for i in 0..f.p.all.len() {
+            if f.state[i] != .Of(x) || f.declared_as[i] is .Some(_) { continue }
+            let at = f.p.all[i].at
+            match f.p.all[i].whose {
+                .Function(w) => {
+                    let .Some(function) = f.function_name(i) else { continue }
+                    if f.c_types[i] == .Some("...") { continue }
+                    places += 1
+                    used.push(rules.number_place(function, if at == RESULT { .None } else { .Some(at) }))
+                    if at < f.s.written[w].params.len() { let name = f.s.words.text(f.s.written[w].params[at]); params.insert(name.clone(), (params.lookup(name) ?? 0) + 1) }
+                    if f.own_name(i) is .Some(t) { types.insert(t.clone(), (types.lookup(t) ?? 0) + 1) }
+                },
+                .Called(name) => if at != RESULT { used.push("@${f.s.words.text(name)}.$at") },
+                .Member => {},
+            }
+        }
+        if !used.any({ u => !u.starts_with("@") }) { continue }
+        used.sort()
+        used.dedup()
+        let by_type = most_of(types)
+        let (family, named_by) = if is_enum { (f.s.enums[x].name.clone(), "enum") } else if (types.lookup(by_type) ?? 0) * 2 >= places { (by_type, "type") } else {
+            let words = [std.text.ascii_lower_str(w) for w in g.prefix]
+            if words.len() > 1 && (words[words.len() - 1] == "flag" || words[words.len() - 1] == "flags") { let _ = (try words.pop()).ok() }
+            if words.is_empty() { words = rules.name_words(most_of(params)) }
+            if bits && !words.any({ w => w == "flags" }) { words.push("flags") }
+            let name = rules.type_name(words)
+            if named.contains(name) || names.contains(name) { name = "${name}Kind" }
+            (name, "")
+        }
+        if family == "" || !names.insert(family.clone()) { continue }
+        let constants: Vec<str> = if is_enum { [] } else { f.all_names(x) }
+        let not: Vec<str> = not_in.lookup(x) ?? []
+        out.push(rules.Family { family, named_by, flags: if bits { .Some(true) } else { .None }, constants, used, not_in: not })
+    }
+    out
+}
+priv fn Finder.first_word(f: Finder, x: u64) -> str { if f.families[x].members.is_empty() { "" } else { f.split(f.families[x].members[0])[0].clone() } }
+/// The members, and the other names that the header has for them.
+priv fn Finder.all_names(f: Finder, x: u64) -> Vec<str> {
+    let file = f.s.blocks[(f.spot.lookup(f.families[x].members[0]) ?? (0, 0)).0].0
+    let out: Vec<str> = []
+    for b in f.s.blocks { if b.0 == file { for c in b.1 { if f.families[x].members.contains(c) || f.real(c) != c && f.families[x].members.contains(f.real(c)) { let n = f.s.words.text(c); if !out.contains(n) { out.push(n) } } } } }
+    out
+}
+priv fn most_of(count: Map<str, u64>) -> str {
+    let keys: Vec<str> = [k.clone() for k in count.keys_view()]
+    keys.sort()
+    let best = ""
+    for k in keys { if best == "" || (count.lookup(k) ?? 0) > (count.lookup(best) ?? 0) { best = k.clone() } }
+    best
+}

@@ -1,0 +1,23 @@
+/// Numbers of Postgres that belong together: a parameter that takes one of them takes no other number.
+namespace rules
+
+@derive(std.Json)
+pub struct Family {
+    @std.Json(omit_empty: true) pub majors: Vec<u32> = []
+    /// The name of its type in `pgapi`. For the numbers of an enum or of a type of C, that name.
+    pub family: str
+    /// "enum" or "type" if C has a name for it, "" if only its constants show it.
+    @std.Json(omit_empty: true) pub named_by: str = ""
+    /// Whether several of them can be given at once, as bits.
+    @std.Json(omit_empty: true) pub flags: Option<bool> = .None
+    /// The macros. Those of an enum are in the enum.
+    @std.Json(omit_empty: true) pub constants: Vec<str> = []
+    /// The parameters, `hash_create.3` for its fourth or `IndexAmRoutine.amrescan.1`, and results, `SPI_execute`, that are of it
+    /// though C calls them an integer.
+    pub used: Vec<str>
+    /// Not in a file: parameters and results that take one of its constants and also something else.
+    @std.Json(omit_empty: true) pub not_in: Vec<str> = []
+}
+
+/// The place that `used` has for parameter `at` of a function, or for its result.
+pub fn number_place(function: str, at: Option<u64>) -> str { if at is .Some(p) { "$function.$p" } else { function.clone() } }

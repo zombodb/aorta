@@ -1,0 +1,64 @@
+/// What several versions say about the same family, put together: one name, all of its constants, and all places that are of it
+/// in one version and against it in none.
+namespace families
+
+struct Group { family: rules.Family, constants: Set<str>, places: Map<str, u64>, not_in: Set<str> }
+
+/// The part of a place that names the function or the callback.
+fn owner(place: str) -> str {
+    let at = place.rfind(".") ?? return place.clone()
+    if at + 1 < place.len() && (try std.num.parse_u64(place[at + 1..place.len()])).ok() is .Some(_) { place[0..at].clone() } else { place.clone() }
+}
+
+priv fn signatures(c: rules.Contracts) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for f in c.claims { out.insert(f.function.clone(), f.c_type.clone()) }
+    for k in c.callbacks { out.insert(k.callback.clone(), k.c_type.clone()) }
+    out
+}
+
+/// `all` is in the order of the versions. The newest one gives the name.
+pub fn settle(mut all: Vec<rules.Contracts>) {
+    let groups: Vec<Group> = []
+    let types = [signatures(c) for c in all]
+    let n = all.len()
+    while n > 0 {
+        n -= 1
+        for f in all[n].families {
+            let has: Vec<str> = if f.named_by == "enum" { ["enum ${f.family}"] } else { f.constants.clone() }
+            let at = groups.find_index({ g => has.any({ c => g.constants.contains(c) }) }) ?? {
+                groups.push(Group { family: rules.Family { used: [], constants: [], not_in: [], ..f.clone() }, constants: Set.new(), places: Map.new(), not_in: Set.new() })
+                groups.len() - 1
+            }
+            if f.flags is .Some(true) { groups[at].family.flags = .Some(true) }
+            for c in has { groups[at].constants.insert(c.clone()) }
+            for c in f.constants { if !groups[at].family.constants.contains(c) { groups[at].family.constants.push(c.clone()) } }
+            for p in f.used { if !groups[at].places.contains(p) { groups[at].places.insert(p.clone(), n) } }
+            for p in f.not_in { groups[at].not_in.insert(p.clone()) }
+        }
+    }
+    let names: Set<str> = Set.new()
+    for v in 0..all.len() { all[v].families = [] }
+    for g in groups {
+        if !names.insert(g.family.family.clone()) { continue }
+        let places: Vec<str> = [p.clone() for p in g.places.keys_view() if !g.not_in.contains(p)]
+        places.sort()
+        for v in 0..all.len() {
+            // Another signature can have another parameter there.
+            let used = [p.clone() for p in places if types[v].lookup(owner(p)) is .Some(t) && types[g.places.lookup(p) ?? v].lookup(owner(p)) == .Some(t)]
+            if !used.is_empty() { all[v].families.push(rules.Family { used, ..g.family.clone() }) }
+        }
+    }
+}
+
+/// What two minors of one major say, after `settle`.
+pub fn both(a: Vec<rules.Family>, b: Vec<rules.Family>) -> Vec<rules.Family> {
+    let out = b.clone()
+    for f in a {
+        let .Some(i) = out.find_index({ x => x.family == f.family }) else { out.push(f.clone()); continue }
+        for c in f.constants { if !out[i].constants.contains(c) { out[i].constants.push(c.clone()) } }
+        for p in f.used { if !out[i].used.contains(p) { out[i].used.push(p.clone()) } }
+        out[i].used.sort()
+    }
+    out
+}
