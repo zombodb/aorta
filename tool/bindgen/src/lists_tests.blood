@@ -1,0 +1,114 @@
+/// The types of lists: in arguments, results and fields.
+namespace bindgen
+
+priv const NODES_HEADER: str = """
+#include "postgres.h"
+#define PG_VERSION_NUM 180007
+typedef struct MemoryContextData { int id; } MemoryContextData;
+typedef MemoryContextData *MemoryContext;
+extern MemoryContext CurrentMemoryContext;
+extern void *MemoryContextAlloc(MemoryContext c, unsigned long n);
+typedef uint32 TransactionId;
+typedef enum NodeTag { T_Invalid, T_List, T_IntList, T_OidList, T_XidList, T_Var, T_Query } NodeTag;
+typedef struct Node { NodeTag type; } Node;
+typedef struct Expr { NodeTag type; } Expr;
+typedef struct Var { Expr xpr; int varno; } Var;
+typedef union ListCell { void *ptr_value; int int_value; Oid oid_value; TransactionId xid_value; } ListCell;
+typedef struct List { NodeTag type; int length; int max_length; ListCell *elements; ListCell initial_elements[]; } List;
+typedef struct Query { NodeTag type; List *vars; List *gaps; List *numbers; List *unknown; Node *where; Node *any; } Query;
+extern List *lappend(List *list, void *datum);
+extern List *list_copy(const List *list);
+extern int sum(List *numbers);
+extern int walk(List *vars);
+extern int whatever(List *all);
+extern int lonely(void);
+"""
+priv const NODES_SERVER: str = """
+#include "access/nodes.h"
+MemoryContext CurrentMemoryContext;
+void *MemoryContextAlloc(MemoryContext c, unsigned long n) { return 0; }
+List *lappend(List *list, void *datum) { return list; }
+List *list_copy(const List *list) { return 0; }
+int sum(List *numbers) { return 0; }
+int walk(List *vars) { return 0; }
+int whatever(List *all) { return 0; }
+int lonely(void) { return 0; }
+"""
+priv fn of_nodes(name: str, c_type: str, result: str, params: str, more: str) -> str {
+    "{\"majors\":[18],\"function\":\"$name\",\"header\":\"access/nodes.h\",\"c_type\":\"$c_type\",\"result\":\"$result\",\"state\":\"anytime\",\"state_grade\":\"proved\",\"throws\":\"no\",\"params\":[$params]$more}"
+}
+/// A list that may be NULL, and one of which nobody knows whether it may.
+priv fn list_param(name: str, grade: str) -> str { "{\"name\":\"$name\",\"null\":\"maybe\",\"null_grade\":\"$grade\"}" }
+
+priv fn nodes(lists: str) -> Small {
+    let lines: Vec<str> = [
+        "{\"format\":1,\"read\":[\"18.1\"],\"modes\":[]}"
+        of_nodes("lappend", "List *(List *, void *)", "borrowed", "{\"name\":\"list\",\"null\":\"never\",\"null_grade\":\"proved\"},${list_param("datum", "proved")}", ",\"from\":[\"list\"],\"null\":\"never\"")
+        of_nodes("list_copy", "List *(const List *)", "borrowed", list_param("list", "proved"), ",\"from\":[\"list\"],\"null\":\"maybe\"")
+        of_nodes("sum", "int (List *)", "value", list_param("numbers", "proved"), "")
+        of_nodes("walk", "int (List *)", "value", list_param("vars", "strict"), "")
+        of_nodes("whatever", "int (List *)", "value", list_param("all", "proved"), "")
+    ]
+    Small { headers: [("access/nodes.h", NODES_HEADER)], server: NODES_SERVER, contracts: std.text.join(lines, "\n"), lists: lists.clone() }
+}
+priv const WHAT_THEY_HOLD: str = "# A comment\n18\tlappend()\tT *\n18\tlappend(list)\tT *\n18\tlappend(datum)\tT *\n18\tlist_copy()\tT\n18\tlist_copy(list)\tT\n18\tsum(numbers)\tint\n18\twalk(vars)\tVar *\n17\twhatever(all)\tVar *\n18\tQuery.vars\tVar *\n18\tQuery.gaps\tNode * or NULL\n18\tQuery.numbers\tOid\n18\tQuery.where\tis Var *\n"
+
+test "a list says what it holds, in arguments, results and fields" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let _ = bind_small(t.path(), nodes(WHAT_THEY_HOLD))?
+        std.sys.write_text("${t.path()}/out/src/uses.blood", USES)?
+        let said = blood("check", t.path())?
+        let text = std.sys.Fs.read_text("${t.path()}/out/src/pgapi.blood")?
+        if said != "" { std.sys.Stdio.eprintln(said) }
+        assert said == ""
+        // What a call chooses is one thing in all places of it, and never a NULL. Where nobody can say whether a list can be NULL, the function needs
+        // `pgsys.Raw`, as with any argument. What another major says does not count.
+        let functions = """
+            pub fn Backend.lappend<T: ?Discard + Listed + Element>(list: List<T>, datum: view T) -> view List<T> from { list } needs { Backend } {
+            pub fn Backend.list_copy<T: ?Discard + Listed>(list: Option<view List<T>>) -> Option<view List<T>> from { list } needs { Backend } {
+            pub fn Backend.sum(numbers: Option<view List<i32>>) -> i32 needs { Backend } {
+            pub fn Backend.walk(vars: Option<view List<Var>>) -> i32 needs { Backend, pgsys.Raw } {
+            pub fn Backend.whatever(all: Option<view List>) -> i32 needs { Backend } {
+            """
+        assert missing(text, functions) == []
+        for (field, is) in [("vars", "List<Var>"), ("gaps", "List<Nullable<Node>>"), ("numbers", "List<pgsys.Oid>"), ("unknown", "List"), ("r#where", "Var"), ("any", "Node")] {
+            assert text.contains("pub fn Query.$field(x: Query) -> Option<view $is> from { x } needs { Fields } {")
+        }
+    }
+}
+priv const USES: str = """
+    namespace uses
+    pub fn known(q: view pgapi.Query, v: view pgapi.Var) -> i32 needs { pgapi.Fields, pgapi.Backend } {
+        let n: i32 = 0
+        if q.vars() is .Some(l) {
+            let more = pgapi.Backend.lappend(l, v)
+            for i in 0..more.len() { n += more.at(i).get().varno }
+            if pgapi.Backend.list_copy(.Some(more)) is .Some(c) { let x: view pgapi.List<pgapi.Var> = c }
+            n += pgapi.Backend.whatever(.Some(l.plain()))
+        }
+        if q.gaps() is .Some(l) { for i in 0..l.len() { if l.at_or_null(i) is .Some(x) { if x.to<pgapi.Var>() is .Some(v) { n += v.get().varno } } } }
+        if q.numbers() is .Some(l) { let all: Vec<pgsys.Oid> = l.numbers() }
+        n + pgapi.Backend.sum(.None)
+    }
+    """
+/// Each is a program that takes a list for another one.
+test "a list taken for another one is refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let _ = bind_small(t.path(), nodes(WHAT_THEY_HOLD))?
+        for (body, reason) in [
+            ("let x = pgapi.Backend.lappend(l, q)", "type_mismatch"), ("let x = pgapi.Backend.sum(.Some(l))", "type_mismatch"), ("let x: view pgapi.Query = l.at(0)", "type_mismatch"),
+            ("let x = l.numbers()", "type_argument"), ("let x = pgapi.Backend.sum(.Some(l.plain()))", "type_mismatch"), ("let x = l.plain().at(0)", "trait_impl"), ("let x = l.nullable().at(0)", "trait_impl"),
+            ("let x = pgapi.List.of<pgapi.Query>(l.plain())", "service_wiring"), ("let x = pgapi.Backend.walk(.Some(l))", "service_wiring"),
+        ] {
+            std.sys.write_text("${t.path()}/out/src/uses.blood", "namespace uses\npub fn wrong(q: view pgapi.Query, l: view pgapi.List<pgapi.Var>) needs { pgapi.Fields, pgapi.Backend } { $body }\n")?
+            let said = blood("check", t.path())?
+            if !said.contains("rejected $reason") { std.sys.Stdio.eprintln("$body: wanted $reason: $said") }
+            // This and nothing else is wrong.
+            assert said.contains("rejected $reason") && said.contains("error: 1 definition(s) refused")
+        }
+    }
+}

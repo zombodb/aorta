@@ -1,0 +1,208 @@
+/// From what is said about lists to one answer for each.
+namespace lists
+
+/// The one type that fits all of `said`. Nodes of several kinds are what all of them are, or `Node`.
+/// `.Some("")`: it holds different things, and nobody can say more.
+pub fn Source.agreed(s: Source, said: Vec<Type>) -> Option<str> {
+    let names: Vec<str> = []
+    for t in said { let n = if t.stars == 0 { t.name.clone() } else { "${t.name} ${"*".repeat(t.stars)}" }; if !names.contains(n) { names.push(n) } }
+    if names.is_empty() { return .None }
+    if names.len() == 1 { return .Some(names[0].clone()) }
+    let all: Vec<Vec<str>> = []
+    for t in said { let k = if t.stars == 1 { s.kinds(t.name) } else { [] }; if k.is_empty() { return .Some("") }; all.push(k) }
+    for t in said { if t.name != "Expr" && all.all({ k => k.contains(t.name) }) { return .Some("${t.name} *") } }
+    .Some("Node *")
+}
+priv fn type_of(answer: str) -> Type { let stars = answer.len() - answer.replace("*", "").len(); Type { name: answer.replace("*", "").trim().clone(), stars } }
+
+/// The answer for each home. What is said of a home itself counts first. Where nothing is, its neighbors' answers do.
+///
+/// Who only fills a list says what he puts in, and another may put in something else: an extension gives `create_foreignscan_path` a list
+/// of what it likes, and reads it again itself. So a kind of node needs a reader in the server, or it is just `Node`. What the server fills
+/// and only extensions read, such as `ForeignServer.options`, will do as well.
+pub fn Source.answers(s: Source, e: Evidence) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let who: Map<str, u64> = Map.new()
+    for h in e.said.keys_view() {
+        let said = e.said.lookup(h) ?? []
+        let .Some(a) = s.agreed([x.typ.clone() for x in said]) else { continue }
+        out.insert(h.clone(), a)
+        let all: u64 = 0
+        for x in said { all = all | (if x.outside { if x.reads { 4 } else { 0 } } else if x.reads { 1 } else { 2 }) }
+        who.insert(h.clone(), all)
+    }
+    loop {
+        let found: Vec<(str, str, u64)> = []
+        for h in e.next.keys_view() {
+            let near = [n.clone() for n in (e.next.lookup(h) ?? Set.new()).items() if out.contains(n)]
+            if !out.contains(h) && near.any({ n => out.lookup(n) == .Some("") }) { continue }
+            let a = out.lookup(h) ?? s.agreed([type_of(out.lookup(n) ?? "") for n in near]) ?? ""
+            if a.is_empty() { continue }
+            let had = who.lookup(h) ?? 0
+            let all = had
+            for n in near { if !out.contains(h) || out.lookup(n) == .Some(a.clone()) { all = all | (who.lookup(n) ?? 0) } }
+            if !out.contains(h) || all != had { found.push((h.clone(), a, all)) }
+        }
+        if found.is_empty() { break }
+        for (h, a, all) in found { out.insert(h.clone(), a.clone()); who.insert(h.clone(), all) }
+    }
+    for h in [k.clone() for k in out.keys_view()] {
+        let all = who.lookup(h) ?? 0
+        if all & 1 == 0 && all & 6 != 6 && !s.kinds(type_of(out.lookup(h) ?? "").name).is_empty() { out.insert(h.clone(), "Node *") }
+    }
+    // A list keeps its NULLs wherever it goes. Where a reader looks out for them, the field or the parameter from which it has the list may hold some.
+    let nulls = reached(e.nulls, { h => (e.goes.lookup(h) ?? Set.new()).items() })
+    for h in reached(e.looked, { h => e.before(h) }) { nulls.push(h.clone()) }
+    for h in nulls { if out.lookup(h) is .Some(a) && a.contains("*") && !a.ends_with(OR_NULL) { out.insert(h.clone(), "$a$OR_NULL") } }
+    out
+}
+/// Where a variable has its list from.
+priv fn Evidence.before(e: Evidence, h: str) -> Vec<str> { if h.contains(":") { [x.clone() for x in (e.next.lookup(h) ?? Set.new()).items() if (e.goes.lookup(x) ?? Set.new()).contains(h)] } else { [] } }
+/// How a NULL gets from one of `from` to `home`, "" if it does not.
+priv fn way_of(from: Map<str, str>, home: str, next: str -> Vec<str>) -> str {
+    let (at, came): (Vec<str>, Map<str, str>) = ([h.clone() for h in from.keys_view()], Map.new())
+    let i: u64 = 0
+    while i < at.len() {
+        if at[i] == home {
+            let (way, h) = (home.clone(), home.clone())
+            while came.lookup(h) is .Some(x) { way = "$x > $way"; h = x.clone() }
+            return "$home: NULL comes by $way, from ${from.lookup(h) ?? ""}"
+        }
+        for h in next(at[i]) { if !came.contains(h) && !from.contains(h) { came.insert(h.clone(), at[i].clone()); at.push(h.clone()) } }
+        i += 1
+    }
+    ""
+}
+priv fn reached(from: Map<str, str>, next: str -> Vec<str>) -> Vec<str> {
+    let (out, i): (Vec<str>, u64) = ([h.clone() for h in from.keys_view()], 0)
+    let seen: Set<str> = Set.new()
+    for h in out { seen.insert(h.clone()) }
+    while i < out.len() {
+        for h in next(out[i]) { if seen.insert(h.clone()) { out.push(h.clone()) } }
+        i += 1
+    }
+    out
+}
+/// All that the source shows. `learn` comes first.
+pub fn Source.evidence(s: Source) -> Evidence {
+    let e = Evidence {}
+    for n in 0..s.functions.len() { if !s.of_lists.contains(s.functions[n].name) { s.study(n, false, mut e) } }
+    e
+}
+/// Why the answer for `home` is what it is: who says what of it and of the lists that go in or out. `home` is as in `Evidence`.
+pub fn Source.why(s: Source, e: Evidence, home: str) -> Vec<str> {
+    let (out, seen, i): (Vec<str>, Vec<(str, str)>, u64) = ([], [(home.clone(), "")], 0)
+    while i < seen.len() && out.len() < 4000 {
+        let (h, from) = seen[i].clone()
+        let parts = h.split(":")
+        let name = if parts.len() == 2 { "${parts[1]} in ${s.functions[std.num.parse_u64(parts[0].replace("@", "")) ?? 0].name}" } else { h.clone() }
+        for x in e.said.lookup(h) ?? [] { out.push("$name$from: ${x.typ.name} ${"*".repeat(x.typ.stars)} ${if x.reads { "read" } else { "put in" }}${if x.outside { " outside" } else { "" }} by ${x.by}") }
+        if e.nulls.lookup(h) is .Some(by) { out.push("$name$from: NULL put in by $by") }
+        if e.looked.lookup(h) is .Some(by) { out.push("$name$from: NULL looked out for by $by") }
+        for n in (e.next.lookup(h) ?? Set.new()).items() { if !seen.any({ x => x.0 == n }) { seen.push((n.clone(), " < $name")) } }
+        i += 1
+    }
+    // The way of a NULL to this list.
+    out.push(way_of(e.nulls, home, { h => (e.goes.lookup(h) ?? Set.new()).items() }))
+    out.push(way_of(e.looked, home, { h => e.before(h) }))
+    [l.clone() for l in out if l != ""]
+}
+/// What each field `Node *` points at, if that is one kind. A cast proves less here than for a list: the planner takes `Query.havingQual` for
+/// a `List`, and the parser had an expression there. So all that is ever put into it has to be of that kind, and some reader has to say it too.
+pub fn Source.single_nodes(s: Source, e: Evidence) -> Map<str, str> {
+    let any = "Node"
+    let from: Map<str, Vec<str>> = Map.new()
+    for h in e.goes.keys_view() { if h.starts_with("@") { for to in (e.goes.lookup(h) ?? Set.new()).items() { let all = from.remove(to) ?? []; all.push(h.clone()); from.insert(to.clone(), all) } } }
+    let homes: Set<str> = Set.new()
+    for h in e.said.keys_view() { if h.starts_with("@") { homes.insert(h.clone()) } }
+    for h in e.next.keys_view() { if h.starts_with("@") { homes.insert(h.clone()) } }
+    // The kinds that get to each home.
+    let kinds: Map<str, Vec<str>> = Map.new()
+    for h in homes.items_view() {
+        let all: Vec<str> = []
+        for x in e.said.lookup(h) ?? [] { if !x.reads && !all.contains(x.typ.name) { all.push(x.typ.name.clone()) } }
+        if all.is_empty() && !from.contains(h) { all.push(any.clone()) }
+        kinds.insert(h.clone(), all)
+    }
+    loop {
+        let more = false
+        for h in homes.items_view() {
+            let all = kinds.lookup(h) ?? []
+            let had = all.len()
+            for f in from.lookup(h) ?? [] { for k in kinds.lookup(f) ?? [] { if !all.contains(k) { all.push(k.clone()) } } }
+            if all.len() > had { kinds.insert(h.clone(), all); more = true }
+        }
+        if !more { break }
+    }
+    let out: Map<str, str> = Map.new()
+    for h in homes.items_view() {
+        let all = kinds.lookup(h) ?? []
+        if h.contains(":") || all.is_empty() || all.contains(any) { continue }
+        let a = if all.len() == 1 { "${all[0]} *" } else { s.agreed([Type { name: k.clone(), stars: 1 } for k in all]) ?? "" }
+        let of = type_of(a).name
+        let readers = [x.typ.name.clone() for x in e.said.lookup(h) ?? [] if x.reads && !x.outside && x.typ.name != any]
+        if a != "" && a != "Node *" && !readers.is_empty() && readers.all({ r => r == of || s.kinds(of).contains(r) }) { out.insert(h[1..h.len()].clone(), a) }
+    }
+    out
+}
+/// Some of the elements are NULL.
+pub const OR_NULL: str = " or NULL"
+
+/// `Query.rtable`, `pull_var_clause()` or `ExecTypeFromTL(targetList)`, with what the list holds, for what the headers declare. "" if nobody can say.
+/// The parameters of a callback have numbers, since C need not name them: `planner_hook(#0)`.
+pub fn Source.public_answers(s: Source, e: Evidence) -> Map<str, str> {
+    let all = s.answers(e)
+    let nodes = s.single_nodes(e)
+    let out: Map<str, str> = Map.new()
+    for name in s.public.items_view() {
+        for f in s.records.lookup(name) ?? [] {
+            let home = "$name.${f.name}"
+            if is_list(f.typ) { out.insert(home.clone(), all.lookup(home) ?? "") }
+            else if f.typ.name == "Node" && f.typ.stars == 1 { out.insert(home.clone(), match nodes.lookup(home) { .Some(a) => "is $a", .None => "" }) }
+        }
+        let params = s.params.lookup(name) ?? continue
+        let result = s.results.lookup(name) ?? continue
+        if s.same.get_view(name) is .Some(groups) {
+            for g in 0..groups.len() {
+                // Nothing that the call gives says what is in its result.
+                let alone = groups[g].slots.len() == 1 && groups[g].slots[0] == RESULT
+                for k in groups[g].slots {
+                    let a = if groups[g].typ is .Some(t) { t.name.clone() } else if alone { "" } else { "${["T", "U", "V", "W"][std.num.min(g, 3)]}${if groups[g].pointers { " *" } else { "" }}" }
+                    if k == RESULT { out.insert("$name()", a) } else if k < params.len() { out.insert("$name(${params[k].name})", a) }
+                }
+            }
+            continue
+        }
+        if is_list(result) { out.insert("$name()", all.lookup("$name()") ?? "") }
+        for k in 0..params.len() { if is_list(params[k].typ) && !params[k].name.is_empty() { out.insert("$name(${params[k].name})", all.lookup("$name($k)") ?? "") } }
+    }
+    // What a callback gets and gives.
+    for h in all.keys_view() {
+        let open = h.find("(") ?? continue
+        let owner = h[0..open].clone()
+        if s.results.contains(owner) || h.starts_with("@") || !s.public.contains(owner.split(".")[0]) { continue }
+        out.insert(if h.ends_with("()") { h.clone() } else { "$owner(#${h[open + 1..h.len()]}" }, all.lookup(h) ?? "")
+    }
+    out
+}
+
+/// The lines of rules/lists.txt. A program has to compile with every major, so the type of a list is the same in all that
+/// have it: where one says `Node *`, or that some are NULL, or nothing, all do. It is likely that the others only show less of it.
+pub fn lines(all: Vec<(u32, Map<str, str>)>) -> Vec<str> {
+    let homes: Set<str> = Set.new()
+    for (_, m) in all { for h in m.keys_view() { homes.insert(h.clone()) } }
+    let sorted = homes.items()
+    sorted.sort()
+    let out: Vec<str> = []
+    for h in sorted {
+        let majors = ["$major" for (major, m) in all if m.contains(h)]
+        let said: Vec<str> = []
+        let null = false
+        for (_, m) in all { if m.lookup(h) is .Some(a) { if a.ends_with(OR_NULL) { null = true }; let a = a.replace(OR_NULL, ""); if !said.contains(a) { said.push(a) } } }
+        if said.contains("") { continue }
+        let nodes = said.all({ a => a.ends_with(" *") && !a.starts_with("is ") && a != "char *" && a != "List *" })
+        if said.len() > 1 && !(nodes && said.contains("Node *")) { continue }
+        out.push("${std.text.join(majors, " ")}\t$h\t${if said.len() > 1 { "Node *" } else { said[0].clone() }}${if null { OR_NULL } else { "" }}")
+    }
+    out
+}

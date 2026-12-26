@@ -79,14 +79,34 @@ pub fn claim_for(texts: Contracts, function: str, major: u32) -> Option<rules.Cl
     rules.make_alike(mut all, answers)
     .Some(all[own].claims[0].clone())
 }
-/// The texts of rules/contracts.jsonl and rules/reviewed.jsonl.
-pub struct Contracts { pub inferred: str, pub reviewed: str = "" }
+/// The texts of rules/contracts.jsonl, rules/reviewed.jsonl and rules/lists.txt.
+pub struct Contracts { pub inferred: str, pub reviewed: str = "", pub lists: str = "" }
+
+/// What the lists of `owner` hold in this major, which is a function or a struct: `.rtable`, `()` or `(tlist)`, and the C type.
+priv fn lists_of(text: str, owner: str, major: u32) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for mark in [".", "("] {
+        let key = "\t$owner$mark"
+        let at: u64 = 0
+        loop {
+            let here = std.text.find_from(text, key, at) ?? break
+            let from = here
+            while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+            at = std.text.find_from(text, "\n", here) ?? text.len()
+            let line = text[from..at].clone()
+            let p = [w.clone() for w in line.split("\t")]
+            if p.len() == 3 && " ${p[0]} ".contains(" $major ") { out.push((p[1][owner.len()..p[1].len()].clone(), p[2].clone())) }
+        }
+    }
+    out
+}
+const BY_USE: str = "That is how Postgres's own source uses it."
 
 /// A parameter: its name, its type, and whether the call takes it over or may change it.
 priv struct Param { name: str, typ: str, moved: bool, changed: bool }
 /// `Exclusive<PlannerInfo>`, also in an `Option`: the only handle to something.
 priv fn is_handle(typ: str) -> bool { let t = typ.strip_prefix("Option<") ?? typ; t.starts_with("Exclusive<") || t.starts_with("Handle<") }
-priv fn params_of(sig: str) -> Vec<Param> {
+fn params_of(sig: str) -> Vec<Param> {
     let open = sig.find("(") ?? return []
     let end = closing(sig, open) ?? return []
     let out: Vec<Param> = []
@@ -102,7 +122,7 @@ priv fn row_of(sig: str, word: str) -> Option<str> {
     let at = (sig.find(" $word { ") ?? return .None) + word.len() + 4
     .Some(sig[at..(std.text.find_from(sig, " }", at) ?? sig.len())].clone())
 }
-priv fn result_of(sig: str) -> str {
+fn result_of(sig: str) -> str {
     let open = sig.find("(") ?? return ""
     let after = sig[(closing(sig, open) ?? return "")..sig.len()].clone()
     if !after.starts_with(" -> ") { return "" }
@@ -111,7 +131,7 @@ priv fn result_of(sig: str) -> str {
     after[4..end].clone()
 }
 /// `Table` of `Option<Table<L>>`, `view Table` and `Exclusive<Table>`.
-priv fn core_of(typ: str) -> str {
+fn core_of(typ: str) -> str {
     let t = typ.clone()
     for w in ["Option<", "view ", "Exclusive<", "Handle<"] { if t.starts_with(w) { t = t[w.len()..t.len()].clone() } }
     let end: u64 = 0
@@ -188,7 +208,10 @@ pub fn Names.shown(x: Names, n: Name, contracts: Contracts, major: u32) -> Shown
     let out = Shown { name: n.full.clone(), kind: n.kind.word(), signature: n.sig.clone(), about: "", file: n.file.clone(), line: n.line }
     for l in n.doc.split("\n") { if l.starts_with("OPEN: ") { out.unchecked.push(l[6..l.len()].clone()) } else if !l.is_empty() && !said_below(l.trim()) { about.push(l.trim().clone()) } }
     out.about = std.text.join(about, " ")
-    for m in x.below(n.full) { if x.find("${n.full}.$m") is .Some(k) { if !inner_part(k) { out.members.push(k.sig.clone()) } } }
+    let raw = n.full.starts_with("pgsys.")
+    let lists = if raw && n.kind == .Struct { lists_of(contracts.lists, n.last(), major) } else { [] }
+    for m in x.below(n.full) { if x.find("${n.full}.$m") is .Some(k) { if !inner_part(k) { out.members.push("${k.sig}${match lists.find({ l => l.0 == ".$m" }) { .Some(l) => "   // ${if l.1.starts_with("is ") { "always a `${l.1[3..l.1.len()]}`, or NULL" } else { "a List of ${held(l.1)}" }}", .None => "" }}") } } }
+    if raw && n.kind == .Field { for (what, typ) in lists_of(contracts.lists, n.space()[6..n.space().len()].clone(), major) { if what == ".${n.last()}" { out.rules.push(holds("It", typ)) } } }
     if n.is_inner() { out.also = "It is for the code that aorta generates. docs/reference.md has what is for you." }
     if !(n.kind is .Fn | .Method) {
         if n.full.starts_with("pgapi.") && out.members.is_empty() && !x.below("pgsys.${n.last()}").is_empty() { out.also = "It stands for a pointer to pgsys.${n.last()}, which has the fields: aorta show pgsys.${n.last()}" }
@@ -198,6 +221,15 @@ pub fn Names.shown(x: Names, n: Name, contracts: Contracts, major: u32) -> Shown
     if c is .Some(k) { out.c_type = k.c_type.clone(); out.header = k.header.clone() }
     let typed = !n.full.starts_with("pgsys.")
     x.rules_of(n, c, typed, mut out)
+    if n.full.starts_with("pgapi.") {
+        // The signature has it, and the compiler holds to that.
+        let said = [rule_of_list(p.name, p.typ) for p in params_of(n.sig)]
+        said.push(rule_of_list("", result_of(n.sig)))
+        for l in said { if l != "" { out.rules.push(l.clone()) } }
+    }
+    if raw {
+        for (what, typ) in lists_of(contracts.lists, n.last(), major) { out.rules.push(holds(if what == "()" { "The result" } else { what[1..what.len() - 1].clone() }, typ)) }
+    }
     x.call_of(n, typed, mut out)
     if n.full.starts_with("pgapi.") { if x.find("pgsys.${x.of_c(n.last())}") is .Some(raw) { out.also = "The same with C's own pointers, and nothing checked: ${raw.full}${raw.sig[(raw.sig.find("(") ?? 0)..(raw.sig.find(" needs {") ?? raw.sig.len())]}" } }
     if !typed && c is .Some(k) {
@@ -326,6 +358,8 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
         if p.changed && is_handle(p.typ) && x.known("pgapi.exclusive") { out.call.push("// ${p.name}: what a hook, a callback or another call gave as `${p.typ}`, declared with `mut`; or pgapi.${if p.typ.contains("Handle<") { "handle" } else { "exclusive" }}(p), where p is a pgapi.$core that nothing else uses, with pgsys.Raw") ; continue }
         let number = if n.full.starts_with("pgapi.") { x.number_for(core) } else { "" }
         if number != "" { out.call.push("// ${p.name}: $number"); continue }
+        let list = if n.full.starts_with("pgapi.") { list_for(p.name, p.typ) } else { "" }
+        if !list.is_empty() { out.call.push(list); continue }
         let from = if n.full.starts_with("pgapi.") && x.known("pgapi.$core") { x.lenders(core) } else { "" }
         if !from.is_empty() { out.call.push("// ${p.name}: $from"); continue }
         if n.full.starts_with("pgapi.") && core.len() > 1 && (x.all.any { m => m.sig.contains("Exclusive<$core>") && !of_a_hook(m) }) { out.call.push("// ${p.name}: x.it(), where x is what a hook, a callback or another call gave as `Exclusive<$core>`"); continue }
@@ -472,4 +506,14 @@ test "a function for one mode of a lock is explained by the function of C behind
     // It borrows the gate, so a pattern could not take it out.
     let tried = x.shown(x.named("gate_TryOne")[0], contracts, 18)
     assert tried.call[0] == "let r = pgapi.Backend.gate_TryOne(mut gate)? ?? return     // or what your function gives then" && tried.call[1].starts_with("defer ")
+}
+test "a list says what it holds: a field, a result and a parameter, in this major" {
+    let x = Names {}
+    x.read("types.blood", "namespace pgsys\npub struct Query { pub rtable: std.ffi.MutPtr<List>, pub jointree: u8 }\npub fn names(rtable: std.ffi.MutPtr<List>, n: i32) -> std.ffi.MutPtr<List> needs { std.Unsafe } { x }\n", true)
+    let contracts = Contracts { inferred: "", lists: "# What\n17 18\tQuery.rtable\tRangeTblEntry *\n15\tQuery.rtable\tNode *\n18\tQueryDesc.rtable\tchar *\n17 18\tnames()\tchar *\n17 18\tnames(rtable)\tOid\n18\tnames_of(n)\tint\n" }
+    assert lists_of(contracts.lists, "Query", 18) == [(".rtable", "RangeTblEntry *")] && lists_of(contracts.lists, "Query", 15) == [(".rtable", "Node *")] && lists_of(contracts.lists, "Query", 16).is_empty()
+    assert x.shown(x.named("Query")[0], contracts, 18).members == ["pub rtable: std.ffi.MutPtr<List>   // a List of `RangeTblEntry *`", "pub jointree: u8"]
+    assert x.shown(x.named("Query.rtable")[0], contracts, 15).rules == ["It is a List of `Node *`, of any kind. $BY_USE"]
+    let rules = x.shown(x.named("names")[0], contracts, 18).rules
+    assert rules.contains("The result is a List of `char *`. $BY_USE") && rules.contains("rtable is a List of `Oid`: list_nth_oid reads them. $BY_USE")
 }

@@ -59,7 +59,7 @@ fn look_around() fails { aorta.Error } { }
 
 ## Reading what you are given
 
-`x.get()` copies the C struct behind `x`. It needs `pgapi.Fields`, and is safe. Pointers inside the copy are raw, because nothing says how long they last: following one needs `pgsys.Raw`, and `ffi: Ffi {}` in `package.blood`. A parameter that may be NULL is an `Option`, so the compiler asks you to test it.
+`x.get()` copies the C struct behind `x`. It needs `pgapi.Fields`, and is safe. Pointers inside the copy are raw, because nothing says how long they last: following one needs `pgsys.Raw`, and `ffi: Ffi {}` in `package.blood`. For the fields that point to a node or a `List` you need neither: `x.rtable()` follows the pointer and knows [what the list holds](server.md#what-a-list-holds). A parameter that may be NULL is an `Option`, so the compiler asks you to test it.
 
 A function that wants a C string gets one from a context: `pgapi.Transaction.get_namespace_oid(cx.c_string("public")?, false)?`. In a hook, `aorta.here().cx()` is the current one.
 

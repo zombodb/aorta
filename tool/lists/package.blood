@@ -1,0 +1,11 @@
+/// Finds what each of Postgres's lists holds, from how Postgres itself fills and reads it. See README.md.
+Package {
+    name: "lists"
+    src: "src"
+    entry: "lists.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "base" }
+        Dep { name: "rules" }
+    ]
+}

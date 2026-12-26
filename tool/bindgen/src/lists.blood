@@ -1,0 +1,369 @@
+/// What a `List` of Postgres holds, as a type: `List<RangeTblEntry>`, `List<pgsys.Oid>`. Which list holds what comes from rules/lists.txt, which
+/// tool/lists makes from Postgres's source. A list of which that says nothing is the plain `List`.
+///
+/// A kind of `pgapi` has no size: its address is all there is of it. So `Any` can have a field for each kind, all at one address, and to
+/// take one thing for another is to read a field of it. That costs nothing, and needs nothing unsafe outside of the services.
+///
+/// Tried with Blood 0.0.22, compiled and run: a struct whose fields have no size is at the same address as each of them. With a `Cell<()>` in it LLVM
+/// gets no `readonly` and no `noalias` for its address, and without it does. 200 kinds in place of 4 cost `blood check` nothing that can be measured.
+/// What does not work: a service with type parameters, a method of a trait with `needs`, a generic answer that is a view in an enum, and one trait
+/// for nodes and numbers together, for which the compiler finds the type too late. So there are `at` and `number`.
+namespace bindgen
+
+/// What one list holds, or one `Node *` points at: the type for `pgapi`, and the kind in it with what is behind that in C.
+pub struct Element { pub typ: str, pub kind: str = "", pub below: str = "" }
+
+/// The lists of one major, by `Query.rtable`, `lappend()`, `lappend(list)` and `planner_hook(#0)`.
+pub struct Lists { priv of: Map<str, Element>, priv single: Map<str, Element> }
+
+const THE_LIST: str = "List"
+/// What this file calls its own types, so a struct with such a name gets a `_`.
+const TYPES_OF_LISTS: str = " AtAddress Any Listed Element Nullable AnyNode OneNode Number NewList "
+/// The letters that stand for what a call chooses.
+priv const LETTERS: str = " T U V W "
+
+/// `text` is rules/lists.txt.
+fn read_lists(text: str, major: u32, h: headers.Model, f: headers.Facts, names: Names, plan: Plan) -> Lists {
+    let out = Lists { of: Map.new(), single: Map.new() }
+    if !has_lists(h, f) { return out }
+    for l in text.lines() {
+        let parts = l.split("\t")
+        if parts.len() != 3 || !parts[0].split_whitespace().contains("$major") { continue }
+        if parts[2].starts_with("is ") { if element_of(parts[2][3..parts[2].len()].clone(), h, f, names, plan) is .Some(e) { out.single.insert(parts[1].clone(), e) } }
+        else if element_of(parts[2], h, f, names, plan) is .Some(e) { out.of.insert(parts[1].clone(), e) }
+    }
+    out
+}
+/// Whether these headers have the lists of Postgres, with the fields that are read here.
+fn has_lists(h: headers.Model, f: headers.Facts) -> bool { h.records.get_view(THE_LIST) is .Some(r) && r.defined && f.offsets.contains("$THE_LIST.elements") && f.enumerators.contains("T_List") }
+
+/// Blood 0.0.22 can take a plain `List` between the angle brackets of a call for malformed.
+fn in_full(t: str) -> str { if t == THE_LIST { "$t<Pointer>" } else { t.clone() } }
+
+/// The type for `RangeTblEntry *`, `Node * or NULL`, `Oid` or `T *`.
+priv fn element_of(text: str, h: headers.Model, f: headers.Facts, names: Names, plan: Plan) -> Option<Element> {
+    let c = text.strip_suffix(" or NULL") ?? text.clone()
+    if LETTERS.contains(" ${c.split(" ")[0]} ") { return .Some(Element { typ: c }) }
+    for (n, blood, tag) in NUMBERS { if c == n { return if f.enumerators.contains(tag) { .Some(Element { typ: blood.clone() }) } else { .None } } }
+    let need = Needed.new()
+    let below = qualified(blood_type(h, f, h.ctype(c, ""), mut need)?)
+    let kind = names.kind(c)
+    if !below.starts_with("std.ffi.MutPtr<") || plan.is_single(kind) { return .None }
+    let full = in_full(kind)
+    .Some(Element { typ: if c == text { full } else { "Nullable<$full>" }, kind, below })
+}
+/// The numbers that a list can hold, and the tag of such a list.
+priv const NUMBERS: [(str, str, str); 3] = [("int", "i32", "T_IntList"), ("Oid", "pgsys.Oid", "T_OidList"), ("xid", "pgsys.TransactionId", "T_XidList")]
+
+/// What the list at `home` holds, "" if nobody knows. The kind has its type from then on.
+fn Module.element(mut m: Module, s: Install, home: str) -> str { m.known_kind(s.lists.of.get_view(home)) }
+/// The kind that the one `Node *` at `home` points at.
+fn Module.single_node(mut m: Module, s: Install, home: str) -> str { m.known_kind(s.lists.single.get_view(home)) }
+priv fn Module.known_kind(mut m: Module, e: Option<view Element>) -> str {
+    let .Some(e) = e else { return "" }
+    if e.kind != "" { m.thing(e.kind, e.below) }
+    e.typ.clone()
+}
+
+/// `t` with `List<e>` for each `List`, and the same for its owners.
+fn Module.holding(m: Module, t: str, e: str) -> str {
+    if e == "" { return t.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < t.len() {
+        let start = i
+        while i < t.len() && source.word_byte(t.byte(i)) { i += 1 }
+        let word = t[start..i].clone()
+        let is_list = word == THE_LIST || m.kinds.lookup(word) is .Some(.Owner { inner, .. }) && inner == THE_LIST
+        out.push(if is_list && !(start > 0 && t.byte(start - 1) == '.') { "$word<$e>" } else { word })
+        if i < t.len() { out.push(t[i..i + 1]); i += 1 }
+    }
+    out
+}
+
+/// Says in the types of an operation what its lists hold. What a function does with any list, as `lappend`, has a letter for that, in every
+/// place where the same goes in or out.
+fn Module.hold(mut m: Module, s: Install, mut o: Operation, c: rules.Claim, types: Vec<str>, result: str) {
+    for i in 0..types.len() {
+        let .Given(at) = o.gives[i] else { continue }
+        let e = m.element(s, "${c.function}(${c.params[i].name})")
+        o.arguments[at].typ = m.held_as(mut o, o.arguments[at].typ, types[i], e)
+    }
+    o.core = m.held_as(mut o, o.core, result, m.element(s, "${c.function}()"))
+    o.settle()
+}
+priv fn Module.held_as(m: Module, mut o: Operation, t: str, c_type: str, e: str) -> str {
+    let letter = e.split(" ")[0].clone()
+    if !LETTERS.contains(" $letter ") || letter == "" { return if rules.base_type(c_type) == THE_LIST { m.holding(t, e) } else { t.clone() } }
+    if letter != e && !o.pointers.contains(letter) { o.pointers.push(letter.clone()) }
+    if rules.base_type(c_type) == THE_LIST { return m.holding(t, letter) }
+    // A NULL is no element, also where C would put one in. The `view` is for Blood 0.0.22, which takes a `T` alone for the view that it gets.
+    if rules.is_untyped(c_type) { if t.starts_with("view ") { t.replace("Pointer", letter) } else { t.replace("Option<view Pointer>", "Pointer").replace("Pointer", "view $letter") } } else { t.clone() }
+}
+/// A letter that no argument has is no answer: whoever calls would choose the type of the result.
+fn Operation.settle(mut o: Operation) {
+    for l in LETTERS.split_whitespace() {
+        if o.arguments.any({ a => has_letter(a.typ, l) }) { if !o.letters.contains(l) { o.letters.push(l.clone()) } }
+        else { o.letters = [x.clone() for x in o.letters if x != l]; if has_letter(o.core, l) { o.core = if o.core.contains("<$l>") { o.core.replace("<$l>", "") } else { o.core.replace("view $l", "view Pointer") } } }
+    }
+}
+priv fn has_letter(t: str, l: str) -> bool { t == l || t.contains("<$l>") || t.contains("view $l>") || t == "view $l" }
+
+/// `<T: ?Discard + Listed>` behind the name of the function, "" for most.
+fn Operation.type_parameters(o: Operation) -> str {
+    if o.letters.is_empty() { return "" }
+    "<${std.text.join(["$l: ?Discard + Listed${if o.pointers.contains(l) { " + Element" } else { "" }}" for l in o.letters], ", ")}>"
+}
+
+/// A service's operation cannot have a type parameter, so there the lists are just things, and the function around it says what they hold.
+fn Operation.erased(o: Operation) -> Operation {
+    let out = o.clone()
+    if o.letters.is_empty() { return out }
+    for i in 0..out.arguments.len() {
+        let t = out.arguments[i].typ.clone()
+        if !o.letters.any({ l => has_letter(t, l) }) { continue }
+        out.arguments[i].how = ""
+        out.arguments[i].typ = if t.starts_with("Option<") { "Option<view AtAddress>" } else { "AtAddress" }
+    }
+    if o.letters.any({ l => has_letter(o.core, l) }) { out.core = "Address<Any>" }
+    else if o.core.starts_with("view ") { out.core = "Address<${o.core[5..o.core.len()]}>" }
+    // An argument that is made for the call lends nothing after it, so the function around it alone says who does.
+    if !o.lenders.is_empty() { out.lenders = []; out.stands = true }
+    out
+}
+/// How the function around it gives argument `a`: a statement before the call, and the expression.
+fn Module.erase(m: Module, o: Operation, a: Argument) -> (str, str) {
+    if !o.letters.any({ l => has_letter(a.typ, l) }) { return ("", a.passed()) }
+    if a.typ.starts_with("Option<") {
+        let is_list = a.typ.contains("$THE_LIST<")
+        return ("", "(match ${a.name} { .Some(x_) => .Some(${if is_list { "x_.thing" } else { "Element.thing<${a.typ[12..a.typ.len() - 1]}>(x_)" }}), .None => .None })")
+    }
+    if a.how == "move" { let (open, _, _) = taken(m.kinds, a.typ, a.name); return ("    ${open.replace("\n        ", "\n    ")}", "${a.name}_.thing") }
+    if a.typ.starts_with("Handle<") { return ("", "${a.name}.v.thing") }
+    if a.typ.contains("<") { ("", "${a.name}.thing") } else { ("", "Element.thing<${a.typ.replace("view ", "")}>(${a.name})") }
+}
+/// What the service gave, `call`, as the answer of `o`.
+fn Operation.given_back(o: Operation, call: str) -> str {
+    if o.letters.is_empty() { return o.opened(call.clone()) }
+    if !o.letters.any({ l => has_letter(o.core, l) }) {
+        if !o.core.starts_with("view ") { return call.clone() }
+        return if o.nullable { "if $call is .Some(r_) { .Some(r_.v) } else { .None }" } else { "$call.v" }
+    }
+    let t = type_arguments(o.core)
+    let made = if o.core.starts_with("view $THE_LIST<") { "as_list$t" } else if t != "" { "as_owned$t" } else { "as_element<${o.core[5..o.core.len()]}>" }
+    if o.nullable { "if $call is .Some(r_) { .Some($made(r_.v)) } else { .None }" } else { "let r_ = $call\n    $made(r_.v)" }
+}
+
+/// `<Var>` of `OwnedList<Var>`. A lock mode is not one of these.
+fn type_arguments(t: str) -> str { if (try t.find("<")).ok() is .Some(i) { if t.ends_with("<AnyLock>") { "" } else { t[i..t.len()].clone() } } else { "" } }
+
+/// All nodes and all that lists hold have their types, whatever the functions use, so that `Node.to` can find each.
+fn Module.all_nodes(mut m: Module, s: Install, h: headers.Model, f: headers.Facts) {
+    if !has_lists(h, f) { return }
+    let .Some(tags) = h.enums.get_view("NodeTag") else { return }
+    for c in ["void", "Node", THE_LIST] { if element_of("$c *", h, f, s.names, s.plan) is .Some(e) { m.thing(e.kind, e.below) } }
+    for e in s.lists.of.values_view() { let _ = m.known_kind(.Some(e)) }
+    for l in "${LETTERS}AtAddress Any Nullable".split_whitespace() { m.kinds.insert(l.clone(), Held.Lent) }
+    for t in tags.items { if !bases_of(h, t[2..t.len()].clone()).is_empty() { if element_of("${t[2..t.len()]} *", h, f, s.names, s.plan) is .Some(e) { m.thing(e.kind, e.below) } } }
+}
+/// The struct of C behind a kind, "" if there is none.
+priv fn Module.record_of(m: Module, h: headers.Model, kind: str) -> str {
+    let c = m.c_types.lookup(kind) ?? ""
+    if !c.starts_with("std.ffi.MutPtr<pgsys.") { return "" }
+    let of = c[21..c.len() - 1].clone()
+    if h.records.get_view(of) is .Some(r) && r.defined { of } else { "" }
+}
+
+/// `Any`, and what each kind is as an element. What looks for one uses `if .. is .Some(a)`: Blood 0.0.22 finds no arm of a `match` over an `Option` of a
+/// struct with more than about 2000 fields.
+fn Module.elements(m: Module, h: headers.Model, f: headers.Facts) -> str {
+    if !m.used.contains(THE_LIST) || !m.used.contains("Pointer") { return "" }
+    let kinds = m.kinds_within()
+    let fields: Vec<str> = ["priv anchor: Anchor"]
+    let each = ""
+    let tags: Set<str> = Set.new()
+    if h.enums.get_view("NodeTag") is .Some(all) { for t in all.items { tags.insert(t.clone()) } }
+    for k in kinds {
+        // `List<Pointer>` is the plain list. It can hold numbers too, so its elements are nothing to read or to give.
+        if k == "Pointer" {
+            fields.push("priv Pointer_: Pointer, priv Pointer_list: List")
+            each.push("impl Listed for Pointer { fn list(a: view Any) -> view List { a.Pointer_list } }\n")
+            continue
+        }
+        fields.push("priv ${k}_: $k, priv ${k}_list: List<$k>, priv ${k}_nulls: List<Nullable<$k>>")
+        each.push("impl Listed for $k { fn list(a: view Any) -> view List<$k> { a.${k}_list } }\nimpl Element for $k {\n    fn of(a: view Any) -> view $k { a.${k}_ }\n    fn thing(v: view $k) -> view AtAddress { v.thing }\n    fn nulls(a: view Any) -> view List<Nullable<$k>> { a.${k}_nulls }\n}\n")
+        let of = m.record_of(h, k)
+        if of == "" || bases_of(h, of).is_empty() { continue }
+        each.push("impl AnyNode for $k { }\n")
+        if tags.contains("T_$of") { each.push("impl OneNode for $k { fn tag() -> u32 { pgsys.T_$of } }\n") }
+    }
+    for (_, t, tag) in NUMBERS {
+        if !f.enumerators.contains(tag) { continue }
+        let word = t.replace("pgsys.", "")
+        fields.push("priv ${word}_list: List<$t>")
+        let (to, from) = if t == "i32" { ("w.to_i32()", "v.to_u32()") } else { ("$t { v: w }", "v.v") }
+        each.push("impl Listed for $t { fn list(a: view Any) -> view List<$t> { a.${word}_list } }\nimpl Number for $t {\n    fn of(w: u32) -> $t { $to }\n    fn word(v: $t) -> u32 { $from }\n    fn tag() -> u32 { pgsys.$tag }\n}\n")
+    }
+    let owned = ""
+    m.kinds.for_each { n, k => if k is .Owner { inner, only, .. } { if inner == THE_LIST && only != "" { owned = "fn as_owned<T: ?Discard + Listed>(a: view Any) -> $n<T> from { a } {\n    let l_ = Listed.list<T>(a)\n    $n { $only: Handle { v: l_ }, lease: a.anchor }\n}\n" } } }
+    "$ELEMENTS\n/// Everything that an address can be. Each field is at the same one.\npub linear struct Any { ${std.text.join(fields, ", ")} }\n$each$owned"
+}
+
+/// The kinds with a field in `Any`, in their order.
+priv fn Module.kinds_within(m: Module) -> Vec<str> {
+    let kinds: Vec<str> = [n.clone() for n in m.used.items_view() if m.kinds.lookup(n) is .Some(.Lent)]
+    kinds.sort()
+    kinds
+}
+/// The field of `Any` that has a type.
+priv fn field_of_any(t: str) -> str {
+    if t == THE_LIST || !t.contains("<") { return "${t}_" }
+    let e = t[THE_LIST.len() + 1..t.len() - 1].clone()
+    let kind = plain(e.replace("Nullable<", "")).replace(">", "").replace("pgsys.", "")
+    "${kind}_${if e.starts_with("Nullable<") { "nulls" } else { "list" }}"
+}
+
+/// What the nodes and lists in the fields of each struct are, and what each node begins with.
+fn Module.nodes_within(mut m: Module, s: Install, h: headers.Model, f: headers.Facts) -> str {
+    if !m.used.contains(THE_LIST) { return "" }
+    let low = part("Fields", 0)
+    let out = ""
+    let names = m.kinds_within()
+    for name in names {
+        let of = m.record_of(h, name)
+        if of == "" || of == THE_LIST { continue }
+        let taken: Vec<str> = ["raw", "lent", "get", "to"]
+        let above = bases_of(h, of)
+        // `as_expr`, not `expr`: a `TargetEntry` begins with an `Expr`, and has another one in the field `expr`.
+        if !above.is_empty() {
+            let up: Vec<(str, str)> = if name == "Node" { [] } else { [("as_node", "Node")] }
+            for b in above { let k = s.names.kind("$b *"); if b != "NodeTag" && m.kinds.lookup(k) is .Some(.Lent) { up.push(("as_${std.text.join(rules.name_words(k), "_")}", k)) } }
+            for (called, k) in up { taken.push(called.clone()); out.push("pub fn ${method(name, called)}(x: $name) -> view $k from { x } needs { Fields } {\n    let a = $low.any(x.thing)\n    a.${field_of_any(k)}\n}\n") }
+        }
+        let .Some(r) = h.records.get_view(of) else { continue }
+        for x in r.members {
+            if x.unnamed || x.bitfield || !x.typ.ends_with("*") { continue }
+            let .Some(offset) = f.offsets.lookup("$of.${x.name}") else { continue }
+            let kind = s.names.kind(x.typ)
+            if !(m.kinds.lookup(kind) is .Some(.Lent)) || bases_of(h, m.record_of(h, kind)).is_empty() { continue }
+            let home = "$of.${x.name}"
+            let one = m.single_node(s, home)
+            let t = if kind == THE_LIST { m.holding(kind, m.element(s, home)) } else if one != "" { one } else { kind }
+            let called = ident(x.name)
+            if taken.contains(called) { called = "${called}_" }
+            out.push("/// The field `${x.name}`${if kind == THE_LIST { ", `.None` if it is empty" } else { "" }}. It is there until something changes it.\npub fn ${method(name, called)}(x: $name) -> Option<view $t> from { x } needs { Fields } { if $low.follow(x.thing, $offset) is .Some(a) { .Some(a.${field_of_any(t)}) } else { .None } }\n")
+        }
+    }
+    "$READING\n$out".replace("LOW_", "$low.").replace("MAKE_", "${part("Backend", 0)}.")
+}
+
+/// What `Fields` does with lists. A cell is read through a slice, so Blood looks at the index as it does for a `Vec`.
+fn reading_lists() -> Vec<(str, str)> {
+    [
+        ("    fn any(t: AtAddress) -> view Any from { t };\n", "    fn any(t: AtAddress) -> view Any { at_address<AtAddress, Any>(t, address_of<AtAddress>(t)) }\n")
+        ("    fn follow(t: AtAddress, offset: u64) -> Option<view Any> from { t };\n", "    fn follow(t: AtAddress, offset: u64) -> Option<view Any> {\n        let p = std.ffi.Ptr.from_raw<u64>(address_of<AtAddress>(t) + offset).read()\n        if p == 0 { .None } else { .Some(at_address<AtAddress, Any>(t, p)) }\n    }\n")
+        ("    fn tag(t: AtAddress) -> u32;\n", "    fn tag(t: AtAddress) -> u32 { std.ffi.Ptr.from_raw<u32>(address_of<AtAddress>(t)).read() }\n")
+        ("    fn len(t: AtAddress) -> u64;\n", "    fn len(t: AtAddress) -> u64 { std.ffi.Ptr.from_raw<pgsys.List>(address_of<AtAddress>(t)).read().length.to_u64() }\n")
+        ("    fn cell(t: AtAddress, i: u64) -> Option<view Any> from { t };\n", "    fn cell(t: AtAddress, i: u64) -> Option<view Any> {\n        let l = std.ffi.Ptr.from_raw<pgsys.List>(address_of<AtAddress>(t)).read()\n        let p = aorta.lend_slice<AtAddress, u64>(t, l.elements.raw(), l.length.to_u64())[i]\n        if p == 0 { .None } else { .Some(at_address<AtAddress, Any>(t, p)) }\n    }\n")
+        ("    fn number(t: AtAddress, i: u64) -> u32;\n", "    fn number(t: AtAddress, i: u64) -> u32 {\n        let l = std.ffi.Ptr.from_raw<pgsys.List>(address_of<AtAddress>(t)).read()\n        aorta.lend_slice<AtAddress, pgsys.ListCell>(t, l.elements.raw(), l.length.to_u64())[i].oid_value.v\n    }\n")
+    ]
+}
+/// What `Backend` does with them: a list with room for `n`, in one piece of memory as Postgres makes one.
+fn making_lists(f: headers.Facts) -> Vec<(str, str)> {
+    let first = if f.layouts.get_view(THE_LIST) is .Some(l) { l.size } else { 0 }
+    [
+        ("    fn new_list(cx: MemoryContext, tag: u32, n: u64) -> NewList fails { aorta.Error };\n", "    fn new_list(cx: MemoryContext, tag: u32, n: u64) -> NewList fails { aorta.Error } {\n        let p = pgsys.MemoryContextAlloc(MemoryContext.raw(cx), $first + n * 8)?.raw()\n        std.ffi.MutPtr.from_raw<pgsys.List>(p).write(pgsys.List { r#type: tag, length: n.to_i32(), max_length: n.to_i32(), elements: std.ffi.MutPtr.from_raw(p + $first) })\n        NewList { p }\n    }\n")
+        ("    fn put(l: NewList, i: u64, t: AtAddress);\n", "    fn put(l: NewList, i: u64, t: AtAddress) { std.ffi.MutPtr.from_raw<u64>(l.p + $first + i * 8).write(address_of<AtAddress>(t)) }\n")
+        ("    fn put_number(l: NewList, i: u64, w: u32);\n", "    fn put_number(l: NewList, i: u64, w: u32) { std.ffi.MutPtr.from_raw<u32>(l.p + $first + i * 8).write(w) }\n")
+        ("    fn made(cx: MemoryContext, l: NewList) -> view Any from { cx };\n", "    fn made(cx: MemoryContext, l: NewList) -> view Any { at_address<MemoryContext, Any>(cx, l.p) }\n")
+    ]
+}
+
+/// What every kind is.
+const THINGS: str = "\n/// What is at an address. It has no size, and each kind has one as its only field. The `Cell` tells the compiler that others change what is\n/// there: C, and writes through `raw()`. Without it a release build drops such a write.\npub linear struct AtAddress { priv first: std.cell.Cell<()> }\n"
+priv const ELEMENTS: str = """
+/// An element that can be NULL, in `List<Nullable<Plan>>`.
+pub linear struct Nullable<T> { priv thing: AtAddress }
+/// What a list can hold: a number, or a pointer to one kind.
+pub trait Listed { fn list(a: view Any) -> view List<Self> from { a }; }
+impl<X: ?Discard + Element> Listed for Nullable<X> { fn list(a: view Any) -> view List<Nullable<X>> { Element.nulls<X>(a) } }
+/// What a list has pointers to.
+pub trait Element {
+    fn of(a: view Any) -> view Self from { a };
+    fn thing(v: view Self) -> view AtAddress from { v };
+    fn nulls(a: view Any) -> view List<Nullable<Self>> from { a };
+}
+/// Something that begins with a `NodeTag`.
+pub trait AnyNode {}
+/// A node with a tag of its own, which `Expr` has not.
+pub trait OneNode { fn tag() -> u32; }
+/// What Postgres has a list of its own for.
+pub trait Number { fn of(w: u32) -> Self; fn word(v: Self) -> u32; fn tag() -> u32; }
+/// A list that is being made.
+pub struct NewList { priv p: u64 }
+fn as_list<T: ?Discard + Listed>(a: view Any) -> view List<T> from { a } { Listed.list<T>(a) }
+fn as_element<T: ?Discard + Element>(a: view Any) -> view T from { a } { Element.of<T>(a) }
+"""
+priv const READING: str = """
+/// How many it has. The empty list of Postgres is NULL, which is `.None` here, so this is never 0.
+pub fn List.len<T: ?Discard>(l: view List<T>) -> u64 needs { Fields } { LOW_len(l.thing) }
+/// Element `i`, without a copy: `for i in 0..l.len() { let x = l.at(i) }`.
+pub fn List.at<T: ?Discard + Element>(l: view List<T>, i: u64) -> view T from { l } needs { Fields } {
+    let .Some(a) = LOW_cell(l.thing, i) else { return no_element<T>(l) }
+    Element.of<T>(a)
+}
+fn no_element<T: ?Discard>(l: view List<T>) -> view T from { l } { assert false
+    no_such<List<T>, T>(l) }
+/// Element `i` of a list that has NULLs.
+pub fn List.at_or_null<T: ?Discard + Element>(l: view List<Nullable<T>>, i: u64) -> Option<view T> from { l } needs { Fields } { if LOW_cell(l.thing, i) is .Some(a) { .Some(Element.of<T>(a)) } else { .None } }
+/// Number `i` of a list of numbers.
+pub fn List.number<T: Number>(l: view List<T>, i: u64) -> T needs { Fields } { Number.of<T>(LOW_number(l.thing, i)) }
+/// Its elements as a `Vec`: that copies 8 bytes for each, the pointer, and not what is there.
+pub fn List.to_vec<T: ?Discard + Element>(l: view List<T>) -> Vec<view T> from { l } needs { Fields } { [l.at(i) for i in 0..l.len()] }
+/// Its numbers as a `Vec`: that copies 4 bytes for each.
+pub fn List.numbers<T: Number>(l: view List<T>) -> Vec<T> needs { Fields } { [l.number(i) for i in 0..l.len()] }
+/// A list of what `xs` has, in memory of `cx`. That copies 8 bytes for each, the pointer, and not what is there. `.None` is Postgres's empty list.
+pub fn List.from<T: ?Discard + Element + Listed>(cx: MemoryContext, xs: [view T]) -> Option<view List<T>> from { cx, xs } needs { Backend } fails { aorta.Error } {
+    if xs.len() == 0 { return .None }
+    let l = MAKE_new_list(cx, pgsys.T_List, xs.len())?
+    for i in 0..xs.len() { MAKE_put(l, i, Element.thing<T>(xs[i])) }
+    .Some(as_list<T>(MAKE_made(cx, l)))
+}
+/// A list of numbers, in memory of `cx`. It takes 8 bytes for each.
+pub fn List.from_numbers<T: Number + Listed + std.Copy>(cx: MemoryContext, xs: [T]) -> Option<view List<T>> from { cx } needs { Backend } fails { aorta.Error } {
+    if xs.len() == 0 { return .None }
+    let l = MAKE_new_list(cx, Number.tag<T>(), xs.len())?
+    for i in 0..xs.len() { MAKE_put_number(l, i, Number.word<T>(xs[i])) }
+    .Some(as_list<T>(MAKE_made(cx, l)))
+}
+/// The same list for a function that does not say what it takes.
+pub fn List.plain<T: ?Discard>(l: view List<T>) -> view List from { l } needs { Fields } {
+    let a = LOW_any(l.thing)
+    a.List_
+}
+/// The same list, of nodes of any kind.
+pub fn List.nodes<T: ?Discard + AnyNode>(l: view List<T>) -> view List<Node> from { l } needs { Fields } {
+    let a = LOW_any(l.thing)
+    a.Node_list
+}
+/// The same list for a function that takes one with NULLs.
+pub fn List.nullable<T: ?Discard + Element>(l: view List<T>) -> view List<Nullable<T>> from { l } needs { Fields } {
+    let a = LOW_any(l.thing)
+    Element.nulls<T>(a)
+}
+/// The word of whoever calls it that the list holds this.
+pub fn List.of<T: ?Discard + Listed>(l: List) -> view List<T> from { l } needs { pgsys.Raw } { at_address<List, List<T>>(l, address_of<List>(l)) }
+/// The node as a `T`, if it is one: `if n.to<pgapi.Var>() is .Some(v) { .. } else { .. }`. An extension can add nodes of its own, so there is always something else.
+pub fn Node.to<T: ?Discard + Element + OneNode>(n: Node) -> Option<view T> from { n } needs { Fields } {
+    if LOW_tag(n.thing) != OneNode.tag<T>() { return .None }
+    let a = LOW_any(n.thing)
+    .Some(Element.of<T>(a))
+}
+/// Its number: `pgsys.T_Var`.
+pub fn Node.tag(n: Node) -> u32 needs { Fields } { LOW_tag(n.thing) }
+/// Anything at all, for a function that takes any.
+pub fn pointer<T: ?Discard + Element>(x: view T) -> view Pointer from { x } needs { Fields } {
+    let a = LOW_any(Element.thing<T>(x))
+    a.Pointer_
+}
+"""

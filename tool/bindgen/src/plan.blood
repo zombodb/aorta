@@ -45,7 +45,7 @@ pub fn Names.new(m: headers.Model, all: Vec<rules.Contracts>) -> Names {
     }
     out
 }
-pub fn Names.kind(n: Names, c_type: str) -> str { let k = n.plain_kind(c_type); if ident(k) == k { k } else { "${k}_" } }
+pub fn Names.kind(n: Names, c_type: str) -> str { let k = n.plain_kind(c_type); if ident(k) == k && !TYPES_OF_LISTS.contains(" $k ") { k } else { "${k}_" } }
 priv fn Names.plain_kind(n: Names, c_type: str) -> str {
     let base = rules.base_type(c_type)
     // `fmStringInfo` is a `StringInfo`.

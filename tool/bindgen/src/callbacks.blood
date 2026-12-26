@@ -213,25 +213,28 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
             passed.push("mut w_[0][0]")
         } else if address || !below.starts_with("std.ffi.") && rules.scalar(types[i]) is .None && (a.null != "" || s.plan.is_single(kind)) {
             m.thing(kind, below)
-            t = kind.clone()
-            field = "view $kind"
+            let e = if kind == THE_LIST { m.element(s, "${k.callback}(#$i)") } else { "" }
+            let held = m.holding(kind, e)
+            t = held.clone()
+            field = "view $t"
             // What later calls may change comes as the only handle to it.
             let handle = if !address { "" } else { s.plan.handed(kind) }
             let whole = s.plan.is_single(kind) || !address
             let make = if whole { "pgapi.${method(kind, "adopt")}($value)" } else { "pgapi.${method(kind, "lent")}(here_, $value)" }
+            if e != "" { make = "pgapi.$kind.of<${m.outside(e)}>($make)" }
             let gone = "let _ = pgapi.${method(kind, "let_go")}"
             if handle != "" && (a.null != "maybe" || handle == "Exclusive") {
                 let maybe = a.null == "maybe"
-                t = if maybe { "Option<$handle<$kind>>" } else { "$handle<$kind>" }
+                t = if maybe { "Option<$handle<$held>>" } else { "$handle<$held>" }
                 field = t.clone()
                 how = "mut"
                 make = "pgapi.${if handle == "Handle" { "handle" } else { "exclusive" }}($make)"
-                before.push("let h$i${if maybe { ": Option<pgapi.$handle<pgapi.$kind>> = if a$i == 0 { .None } else { .Some($make) }" } else { " = $make" }}; ${if handle == "Exclusive" && !hook { "defer { pgapi.${if maybe { "over" } else { "done" }}(move h$i) }; " } else { "" }}")
+                before.push("let h$i${if maybe { ": Option<pgapi.$handle<${m.outside(held)}>> = if a$i == 0 { .None } else { .Some($make) }" } else { " = $make" }}; ${if handle == "Exclusive" && !hook { "defer { pgapi.${if maybe { "over" } else { "done" }}(move h$i) }; " } else { "" }}")
             } else if a.null == "maybe" && address {
-                let some = if whole { "$kind" } else { "view $kind" }
+                let some = if whole { kind.clone() } else { "view $t" }
                 t = "Option<$some>"
-                field = "Option<view $kind>"
-                before.push("let h$i: Option<${some.replace(kind, "pgapi.$kind")}> = if a$i == 0 { .None } else { .Some($make) }; ")
+                field = "Option<view ${m.holding(kind, e)}>"
+                before.push("let h$i: Option<${m.outside(some)}> = if a$i == 0 { .None } else { .Some($make) }; ")
                 if whole { before.push("defer { match move h$i { .Some(x_) => { $gone(move x_) }, .None => {} } }; ") }
             } else {
                 before.push("let h$i = $make; ")
@@ -264,7 +267,8 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
         o.gives_thing = true
         o.nullable = k.null == "maybe"
         let raw = if single { "pgapi.${method(kind, "let_go")}(move r_).raw()" } else { "pgapi.${method(kind, "raw")}(${if s.plan.given(kind).starts_with("view ") { "r_" } else { "r_.it()" }}).raw()" }
-        o.core = if single { kind.clone() } else { s.plan.given(kind) }
+        let e = if kind == THE_LIST { m.element(s, "${k.callback}()") } else { "" }
+        o.core = if single { kind.clone() } else if e == "" { s.plan.given(kind) } else { m.holding(s.plan.given(kind), e) }
         back = if o.nullable { "match ${if single { "move " } else { "" }}r_ { .Some(x_) => ${raw.replace("r_", "x_")}, .None => 0 }" } else { raw }
         // It lives in the memory that is current at the call, unless it is part of an argument.
         if o.lenders.is_empty() || k.from.contains("(the context)") {

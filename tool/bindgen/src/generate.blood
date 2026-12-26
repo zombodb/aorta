@@ -5,7 +5,7 @@ namespace bindgen
 
 /// Writes the package. OUT must have `rules`, and `unresolved.txt` from `run_resolve`. The result is what was left out
 /// and why, for the user.
-pub fn generate(out: str, places: headers.Places, umbrella: str, exports: Set<str>, constants: Vec<str>, flags: Vec<str>, macros: str, contracts: str, reviewed: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {
+pub fn generate(out: str, places: headers.Places, umbrella: str, exports: Set<str>, constants: Vec<str>, flags: Vec<str>, macros: str, contracts: str, reviewed: str, lists: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {
     let ast = "$out/ast.json"
     clang(flags, ["-fsyntax-only", "-Xclang", "-ast-dump=json", umbrella.clone()], .File { path: ast.clone() })?
     let tops = read_file(ast)?
@@ -59,7 +59,7 @@ pub fn generate(out: str, places: headers.Places, umbrella: str, exports: Set<st
     written(out, "types", "${types.types}${types.fields}")?
     let services = calls.services.clone()
     if !known.is_empty() {
-        let (direct, all) = write_typed(out, m, f, calls.bound, known, major, given.macros, callbacks)?
+        let (direct, all) = write_typed(out, m, f, calls.bound, known, major, given.macros, callbacks, lists)?
         for l in all { misfits.push(l.clone()) }
         if direct { services = services.replace("bundle Headers = { ", "bundle Headers = { pgapi.Direct, ") }
     }

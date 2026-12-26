@@ -24,7 +24,7 @@ About Aorta:
 
 - **Hooks.** `pub layer Careful: pgapi.planner_hook` is all it takes. Aorta writes the C function that Postgres calls and installs it. [More about hooks](../../docs/callbacks.md).
 - **A hook cannot forget the others.** `h.prev(move before, cx)?` calls the previous hook, or Postgres's own planner. Calling it twice does not compile. The hook must return a plan, and this is where one comes from, so it cannot be left out by mistake.
-- **Postgres's own structs and lists.** The statement is Postgres's `Query`. `list_length` and `list_nth` from Postgres's headers walk its `WITH` list, and `check` calls itself for each statement in it. Following a pointer inside a struct needs `pgsys.Raw`, because nothing says how long it is good.
+- **Postgres's own structs and lists.** The statement is Postgres's `Query`. `q.cteList()` is its `WITH` list, and the compiler knows that `CommonTableExpr` is what it holds. A `ctequery` can be a node of any kind, so `check` asks with `node.to<pgapi.Query>()` before it calls itself. Nothing here is a raw pointer.
 - **Loading a library in every session.** Nothing in SQL would load this one, so `aorta.toml` sets `session_preload_libraries` for the development server. On a server of your own, set it in `postgresql.conf`.
 
 About [Blood](https://blood-lang.org):

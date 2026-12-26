@@ -180,3 +180,84 @@ fn while_taken(lock: view pgapi.LWLock, mut tally: pgapi.LWLockOf<Tally>) -> Opt
         assert while_taken(pgapi.LWLock.lent(here, main), mut tally)? is .None
     }
 }
+
+/// The numbers of a list, as C counts them, and as a `Vec`.
+fn sum_in_c(all: view pgapi.List<i32>) -> i32 needs { pgapi.Backend } {
+    let sum: i32 = 0
+    for i in 0..pgapi.Backend.list_length(.Some(all)) { sum += pgapi.Backend.list_nth_int(all, i) }
+    sum
+}
+/// The numbers and the OIDs of a `Vec`, through lists of Postgres.
+fn numbers_there_and_back(cx: view pgapi.MemoryContext) -> (Vec<i32>, Vec<pgsys.Oid>, i32, bool) needs { pgapi.Fields, pgapi.Backend } fails { aorta.Error } {
+    let some: [i32] = [-3, 7, 2147483647, 5]
+    let .Some(all) = pgapi.List.from_numbers<i32>(cx, some)? else { return ([], [], 0, false) }
+    let .Some(ids) = pgapi.List.from_numbers<pgsys.Oid>(cx, [pg_class(), pgsys.Oid { v: 4294967295 }])? else { return ([], [], 0, false) }
+    let grown = pgapi.Backend.lappend_int_from_none(1, cx)?
+    for i in 2i32..40i32 { grown = pgapi.Backend.lappend_int(move grown, i, cx)? }
+    let empty = pgapi.List.from_numbers<i32>(cx, [])? is .None
+    (all.numbers(), ids.numbers(), sum_in_c(grown.list()), empty && pgapi.Backend.list_member_int(.Some(all), 7) && !pgapi.Backend.list_member_int(.Some(all), 8))
+}
+/// The columns of some nodes, taken from a list that C made, from a `Vec`, and from the list that this became.
+fn nodes_there_and_back(cx: view pgapi.MemoryContext) -> Vec<i16> needs { pgapi.Fields, pgapi.Backend } fails { aorta.Error } {
+    let (int4, none) = (pgsys.Oid { v: pgsys.INT4OID.to_u32() }, pgsys.Oid { v: 0 })
+    let all = pgapi.Backend.lappend_from_none(pgapi.Backend.makeVar(1, 11, int4, -1, none, 0, cx)?, cx)?
+    all = pgapi.Backend.lappend(move all, pgapi.Backend.makeVar(1, 12, int4, -1, none, 0, cx)?, cx)?
+    let vars = all.list().to_vec()
+    let out: Vec<i16> = [v.get().varattno for v in vars]
+    let .Some(again) = pgapi.List.from<pgapi.Var>(cx, vars)? else { return [] }
+    for i in 0..again.len() { out.push(again.at(i).get().varattno) }
+    let any = again.nodes()
+    for i in 0..any.len() { if any.at(i).to<pgapi.Const>() is .Some(_) { out.push(0) } else if any.at(i).to<pgapi.Var>() is .Some(v) { out.push(v.get().varattno) } }
+    out.push(pgapi.Backend.list_length(.Some(again.plain())).to_i16())
+    out
+}
+@pg.test
+pub fn typed_lists_and_vecs() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Backend, pgapi.Fields } {
+        let here = pgapi.here()
+        let (numbers, ids, sum, rest) = numbers_there_and_back(here.cx())?
+        assert numbers == [-3, 7, 2147483647, 5] && ids == [pg_class(), pgsys.Oid { v: 4294967295 }] && sum == 780 && rest
+        assert nodes_there_and_back(here.cx())? == [11, 12, 11, 12, 11, 12, 2]
+    }
+}
+
+/// How many tables a statement reads, and those in its FROM, and how many nodes its list of results has of each kind: from the lists of the tree itself.
+struct Statement { tables: u64, inside: u64, columns: u64, constants: u64, others: u64, conditions: u64 }
+fn read_statement(cx: view pgapi.MemoryContext, sql: view pgapi.CString) -> Option<Statement> needs { pgapi.Fields, pgapi.Transaction, pgsys.Raw } fails { aorta.Error } {
+    let .Some(parsed) = pgapi.Transaction.pg_parse_query(sql, cx)? else { return .None }
+    let .Some(raw) = parsed.list().at(0).to<pgapi.RawStmt>() else { return .None }
+    let .Some(queries) = pgapi.Transaction.pg_analyze_and_rewrite_fixedparams(raw, sql, .None, 0, .None, cx)? else { return .None }
+    let .Some(q) = queries.list().at(0).to<pgapi.Query>() else { return .None }
+    let out = Statement { tables: 0, inside: 0, columns: 0, constants: 0, others: 0, conditions: 0 }
+    let .Some(tables) = q.rtable() else { return .Some(out) }
+    for i in 0..tables.len() { out.tables += 1; if tables.at(i).subquery() is .Some(sub) { if sub.rtable() is .Some(l) { out.inside += l.len() } } }
+    let .Some(results) = q.targetList() else { return .Some(out) }
+    for i in 0..results.len() {
+        let .Some(x) = results.at(i).expr() else { continue }
+        let e = x.as_node()
+        if e.to<pgapi.Var>() is .Some(_) { out.columns += 1 } else if e.to<pgapi.Const>() is .Some(_) { out.constants += 1 } else { out.others += 1 }
+    }
+    if q.jointree() is .Some(from) { if from.quals() is .Some(n) { if n.to<pgapi.BoolExpr>() is .Some(b) { if b.args() is .Some(l) { for i in 0..l.len() { if l.at_or_null(i) is .Some(_) { out.conditions += 1 } } } } } }
+    .Some(out)
+}
+@pg.test
+pub fn typed_lists_of_a_statement() needs { aorta.Mem, pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Transaction, pgapi.Fields } {
+        let here = pgapi.here()
+        let text = aorta.here()
+        let sql = text.cx().c_string("select c.relname, 1, c.relnatts + 1, s.a from pg_class c, (select a.attname as a from pg_attribute a, pg_type t) s where c.oid > 1 and c.relname > 'a' and s.a > 'b'")?
+        let .Some(r) = read_statement(here.cx(), sql)? else { assert false; return }
+        assert r.tables == 2 && r.inside == 2 && r.columns == 2 && r.constants == 1 && r.others == 1 && r.conditions == 3
+    }
+}
+@pg.test
+pub fn typed_a_list_with_a_hole() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Backend, pgapi.Fields } {
+        let here = pgapi.here()
+        let v = pgapi.Backend.makeVar(1, 7, pgsys.Oid { v: pgsys.INT4OID.to_u32() }, -1, pgsys.Oid { v: 0 }, 0, here.cx())?
+        let two = pgsys.lappend(pgsys.lappend(std.ffi.MutPtr.null(), std.ffi.MutPtr.from_raw(v.raw().raw()))?, std.ffi.MutPtr.null())?
+        let l = pgapi.List.of<pgapi.Nullable<pgapi.Var>>(pgapi.List.lent(here.cx(), two))
+        assert l.len() == 2 && l.at_or_null(1) is .None
+        assert if l.at_or_null(0) is .Some(x) { x.get().varattno == 7 } else { false }
+    }
+}
