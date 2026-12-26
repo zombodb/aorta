@@ -6,16 +6,16 @@ namespace refused
 pub fn used_after_close(oid: pgsys.Oid) -> u32 needs { pgapi.Transaction } fails { aorta.Error } {
     let r = pgapi.table_open(oid, pgapi.AccessShareLock {})?
     pgapi.table_close(move r, pgapi.AccessShareLock {})
-    pgapi.Transaction.RelationGetNumberOfBlocksInFork(r.rel(), 0)?
+    pgapi.Transaction.RelationGetNumberOfBlocksInFork(r.rel(), pgapi.MAIN_FORKNUM)?
 }
 // 2. a relation never closed: linear_not_consumed
 pub fn never_closed(oid: pgsys.Oid) -> u32 needs { pgapi.Transaction } fails { aorta.Error } {
     let r = pgapi.table_open(oid, pgapi.AccessShareLock {})?
-    pgapi.Transaction.RelationGetNumberOfBlocksInFork(r.rel(), 0)?
+    pgapi.Transaction.RelationGetNumberOfBlocksInFork(r.rel(), pgapi.MAIN_FORKNUM)?
 }
 // 2. a catalog row leaked by an early return: linear_not_consumed
 pub fn leaked_by_return(n: i32, key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } {
-    let .Some(t) = pgapi.Transaction.SearchSysCache1(1, key)? else { return }
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgapi.RELOID, key)? else { return }
     if n == 1 { return }
     pgapi.Transaction.ReleaseSysCache(move t)
 }
@@ -58,12 +58,12 @@ pub fn data_after_the_record() needs { pgapi.Backend } fails { aorta.Error } {
 pub fn unlocked_before_the_record(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } {
     let locked = pgapi.Backend.LockBufferExclusive(mut b)?
     let record = pgapi.Backend.XLogBeginInsert()?
-    pgapi.Backend.XLogRegisterBuffer(0, locked, 0, mut record)?
+    pgapi.Backend.XLogRegisterBuffer(0, locked, pgapi.REGBUF_STANDARD, mut record)?
     pgapi.Backend.LockBufferUnlockExclusive(move locked)
     let _ = pgapi.Backend.XLogInsert(1, 0, move record)?
 }
 // a buffer without a lock in a WAL record: type_mismatch
-pub fn unlocked_in_a_record(b: view pgapi.Buffer, mut record: pgapi.XLogInsert) needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.XLogRegisterBuffer(0, b, 0, mut record)? }
+pub fn unlocked_in_a_record(b: view pgapi.Buffer, mut record: pgapi.XLogInsert) needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.XLogRegisterBuffer(0, b, pgapi.REGBUF_STANDARD, mut record)? }
 // a lock used without asking whether it was free: type_mismatch
 pub fn lock_untested(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.LockBufferUnlockExclusive(move pgapi.Backend.ConditionalLockBuffer(mut b)?) }
 // a transaction never ended: linear_not_consumed
@@ -132,7 +132,7 @@ pub fn read_after_the_lock(mut counts: pgapi.LWLockOf<Counts>) -> u64 needs { pg
 pub fn entry_without_the_lock(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> Option<view pgapi.Pointer> from { table } needs { pgapi.Backend } fails { aorta.Error } {
     let it = pgapi.LWLockAcquireSharedOf(mut table)?
     defer pgapi.LWLockReleaseSharedOf(move it)?
-    pgapi.Backend.hash_search(it.it(), key, pgsys.HASH_FIND, .None)?
+    pgapi.Backend.hash_search(it.it(), key, pgapi.HASH_FIND, .None)?
 }
 // a wait for a latch that may be gone before the wait is over: type_mismatch
 pub fn short_latch(latch: view pgapi.Latch) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.WaitLatch(.Some(latch), 1, 0, 0)? }
@@ -144,18 +144,18 @@ pub fn lent_then_closed(oid: pgsys.Oid, a: view pgapi.Relation) -> view pgapi.Fm
 }
 // 3. a catalog row used after its release: live_view
 pub fn row_after_release(key: pgsys.Datum, s: view pgapi.SysScanDesc) -> bool needs { pgapi.Transaction } fails { aorta.Error } {
-    let .Some(t) = pgapi.Transaction.SearchSysCache1(1, key)? else { return false }
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgapi.RELOID, key)? else { return false }
     let row = t.tuple()
     pgapi.Transaction.ReleaseSysCache(move t)
     pgapi.Transaction.systable_recheck_tuple(s, row)?
 }
 // 5. a catalog lookup outside a transaction: service_wiring
 pub fn no_transaction(key: pgsys.Datum) needs { pgapi.Backend } fails { aorta.Error } {
-    let .Some(t) = pgapi.Transaction.SearchSysCache1(1, key)? else { return }
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(pgapi.RELOID, key)? else { return }
     pgapi.Transaction.ReleaseSysCache(move t)
 }
 // 6. a catalog row used without asking whether there is one: type_mismatch
-pub fn untested(key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ReleaseSysCache(move pgapi.Transaction.SearchSysCache1(1, key)?) }
+pub fn untested(key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ReleaseSysCache(move pgapi.Transaction.SearchSysCache1(pgapi.RELOID, key)?) }
 // a copy given to ReleaseSysCache: type_mismatch
 pub fn copy_released(t: view pgapi.HeapTuple, cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let .Some(c) = pgapi.Backend.heap_copytuple(.Some(t), cx)? else { return }
@@ -180,14 +180,14 @@ pub fn never_unpinned(r: view pgapi.Relation) -> u32 needs { pgapi.Transaction, 
 }
 // 9. a row used without asking whether the scan found one: type_mismatch
 pub fn row_untested(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pgapi.TupleTableSlot>, null: view pgapi.bool_pointer) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
-    let _ = pgapi.Backend.slot_getattr(pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)?, 1, null)?
+    let _ = pgapi.Backend.slot_getattr(pgapi.Transaction.table_scan_getnextslot(s, pgapi.ForwardScanDirection, mut slot)?, 1, null)?
 }
 // 9. a slot read before anything filled it: type_mismatch
 pub fn slot_empty(slot: view pgapi.TupleTableSlot, null: view pgapi.bool_pointer) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.slot_getattr(slot, 1, null)? }
 // 10. a row used after the next one was fetched into its slot: live_view
 pub fn row_overwritten(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pgapi.TupleTableSlot>, null: view pgapi.bool_pointer) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
-    let .Some(row) = pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)? else { return }
-    let _ = pgapi.Transaction.table_scan_getnextslot(s, 1, mut slot)? is .Some(_)
+    let .Some(row) = pgapi.Transaction.table_scan_getnextslot(s, pgapi.ForwardScanDirection, mut slot)? else { return }
+    let _ = pgapi.Transaction.table_scan_getnextslot(s, pgapi.ForwardScanDirection, mut slot)? is .Some(_)
     let _ = pgapi.Backend.slot_getattr(row, 1, null)?
 }
 // 10. a row of a scan used after the next one was fetched: live_view
@@ -202,14 +202,14 @@ pub fn row_before_the_last(oid: pgsys.Oid, cx: view pgapi.MemoryContext) needs {
 }
 // 10. the same for a scan of a table: live_view
 pub fn heap_row_before_the_last(mut s: pgapi.Exclusive<pgapi.TableScanDesc>, cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
-    let first = pgapi.Transaction.heap_getnext(mut s, 1)?
-    let _ = pgapi.Transaction.heap_getnext(mut s, 1)? is .Some(_)
+    let first = pgapi.Transaction.heap_getnext(mut s, pgapi.ForwardScanDirection)?
+    let _ = pgapi.Transaction.heap_getnext(mut s, pgapi.ForwardScanDirection)? is .Some(_)
     let _ = pgapi.Backend.heap_copytuple(first, cx)? is .Some(_)
 }
 // 10. the TID of an index scan kept over a step: live_view
 pub fn tid_before_the_last(mut s: pgapi.Exclusive<pgapi.IndexScanDesc>) -> bool needs { pgapi.Transaction } fails { aorta.Error } {
-    let a = pgapi.Transaction.index_getnext_tid(mut s, 1)?
-    let _ = pgapi.Transaction.index_getnext_tid(mut s, 1)? is .Some(_)
+    let a = pgapi.Transaction.index_getnext_tid(mut s, pgapi.ForwardScanDirection)?
+    let _ = pgapi.Transaction.index_getnext_tid(mut s, pgapi.ForwardScanDirection)? is .Some(_)
     a is .Some(_)
 }
 // 10. a directory entry kept over the next: live_view
@@ -265,7 +265,7 @@ pub fn unpinned_while_locked(r: view pgapi.Relation) needs { pgapi.Transaction, 
 // a page left locked: linear_not_consumed
 pub fn left_locked(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } { let l = pgapi.Backend.LockBufferShare(mut b)? }
 // no relation, for a function that reads through it before it asks: type_mismatch
-pub fn no_relation() needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ReleaseBuffer(move pgapi.Transaction.ReadBufferExtended(.None, 0, 0, 0, .None)?) }
+pub fn no_relation() needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ReleaseBuffer(move pgapi.Transaction.ReadBufferExtended(.None, pgapi.MAIN_FORKNUM, 0, pgapi.RBM_NORMAL, .None)?) }
 
 // What a result still depends on.
 
@@ -400,10 +400,10 @@ pub layer TrustsParameters: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields
     fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } { let _ = pgapi.ParamListInfo.get(h.boundParams); h.prev(move before, cx)? }
 }
 // a step of a scan that does not say whether it found a row: type_mismatch
-pub layer NoAnswer: pgapi.IndexAmRoutine_amgettuple_calls { fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: i32) {} }
+pub layer NoAnswer: pgapi.IndexAmRoutine_amgettuple_calls { fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: pgapi.ScanDirection) {} }
 // a member that the table does not have: layer_service_mismatch
 pub layer Unknown: pgapi.IndexAmRoutine_amgettuple_calls {
-    fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: i32) -> bool { false }
+    fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: pgapi.ScanDirection) -> bool { false }
     fn amgetnothing(scan: pgapi.IndexScanDesc) {}
 }
 // a table without a member that Postgres calls unasked: layer_service_mismatch
@@ -424,25 +424,25 @@ pub fn parallel_context_left_behind(library: view pgapi.CString, function: view 
 pub fn tapes_left_behind(cx: view pgapi.MemoryContext) needs { pgapi.Transaction } fails { aorta.Error } { let t = pgapi.Transaction.LogicalTapeSetCreate(false, .None, -1, cx)? }
 // a hash table used after it was destroyed: use_after_move
 pub fn table_after_its_end(name: view pgapi.CString, info: view pgapi.HASHCTL, cx: view pgapi.MemoryContext) -> i64 needs { pgapi.Backend } fails { aorta.Error } {
-    let t = pgapi.Backend.hash_create(name, 16, info, 40, cx)?
+    let t = pgapi.Backend.hash_create(name, 16, info, pgapi.HASH_ELEM.or(pgapi.HASH_BLOBS), cx)?
     pgapi.Backend.hash_destroy(move t)
     pgapi.Backend.hash_get_num_entries(t.hashp())
 }
 // an entry of a hash table that was destroyed: live_view
 pub fn entry_of_a_destroyed_table(name: view pgapi.CString, info: view pgapi.HASHCTL, key: view pgapi.Pointer, cx: view pgapi.MemoryContext) -> bool needs { pgapi.Backend } fails { aorta.Error } {
-    let t = pgapi.Backend.hash_create(name, 16, info, 40, cx)?
-    let entry = pgapi.Backend.hash_search(t.hashp(), key, 0, .None)?
+    let t = pgapi.Backend.hash_create(name, 16, info, pgapi.HASH_ELEM.or(pgapi.HASH_BLOBS), cx)?
+    let entry = pgapi.Backend.hash_search(t.hashp(), key, pgapi.HASH_FIND, .None)?
     pgapi.Backend.hash_destroy(move t)
     entry is .Some(_)
 }
 // a sort used after it was ended: use_after_move
 pub fn sorted_after_the_end(cx: view pgapi.MemoryContext) needs { pgapi.Transaction } fails { aorta.Error } {
-    let s = pgapi.Transaction.tuplesort_begin_datum(pgsys.Oid { v: 23 }, pgsys.Oid { v: 97 }, pgsys.Oid { v: 0 }, false, 64, .None, 0, cx)?
+    let s = pgapi.Transaction.tuplesort_begin_datum(pgsys.Oid { v: 23 }, pgsys.Oid { v: 97 }, pgsys.Oid { v: 0 }, false, 64, .None, pgapi.TUPLESORT_NONE, cx)?
     pgapi.Transaction.tuplesort_end(move s)
     pgapi.Transaction.tuplesort_performsort(mut s)?
 }
 // a sort whose temporary files are never closed: linear_not_consumed
-pub fn sort_left_behind(cx: view pgapi.MemoryContext) needs { pgapi.Transaction } fails { aorta.Error } { let s = pgapi.Transaction.tuplesort_begin_datum(pgsys.Oid { v: 23 }, pgsys.Oid { v: 97 }, pgsys.Oid { v: 0 }, false, 64, .None, 0, cx)? }
+pub fn sort_left_behind(cx: view pgapi.MemoryContext) needs { pgapi.Transaction } fails { aorta.Error } { let s = pgapi.Transaction.tuplesort_begin_datum(pgsys.Oid { v: 23 }, pgsys.Oid { v: 97 }, pgsys.Oid { v: 0 }, false, 64, .None, pgapi.TUPLESORT_NONE, cx)? }
 // a row freed by SPI_freetuple and used: use_after_move
 pub fn tuple_after_its_end(t: view pgapi.HeapTuple, cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     if pgapi.Backend.heap_copytuple(.Some(t), cx)? is .Some(copy) {
@@ -451,7 +451,7 @@ pub fn tuple_after_its_end(t: view pgapi.HeapTuple, cx: view pgapi.MemoryContext
     }
 }
 // a list of the catalog cache, from a macro, that is never released: linear_not_consumed
-pub fn list_left_behind(key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } { let l = pgapi.Transaction.SearchSysCacheList1(1, key)? }
+pub fn list_left_behind(key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } { let l = pgapi.Transaction.SearchSysCacheList1(pgapi.RELOID, key)? }
 // a counted row type used after its macro gave it back: use_after_move
 pub fn columns_after_release() needs { pgapi.Transaction } fails { aorta.Error } {
     let d = pgapi.Transaction.lookup_rowtype_tupdesc(pgsys.Oid { v: 83 }, -1)?
@@ -503,3 +503,31 @@ pub layer StaleInATable: pgapi.FdwRoutine_GetForeignUpperPaths_calls needs { pga
         if rel.get().relid == 0 { fail aorta.Error.new(1, "no") }
     }
 }
+
+// Numbers that are not interchangeable.
+
+// two numbers of enums in the wrong order: type_mismatch
+pub fn fork_and_mode_swapped(r: view pgapi.Relation) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ReleaseBuffer(move pgapi.Transaction.ReadBufferExtended(r, pgapi.RBM_NORMAL, 0, pgapi.MAIN_FORKNUM, .None)?) }
+// an integer where an enum goes: type_mismatch
+pub fn integer_as_a_catalog(key: pgsys.Datum) needs { pgapi.Transaction } fails { aorta.Error } {
+    let .Some(t) = pgapi.Transaction.SearchSysCache1(57i32, key)? else { return }
+    pgapi.Transaction.ReleaseSysCache(move t)
+}
+// an integer where a lock mode goes: trait_impl
+pub fn integer_as_a_lock(oid: pgsys.Oid) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.LockRelationOid(oid, 1i32)? }
+// an enum where a lock mode goes: trait_impl
+pub fn lwlock_mode_as_a_lock(oid: pgsys.Oid) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.LockRelationOid(oid, pgapi.LW_SHARED)? }
+// an integer where flags go: type_mismatch
+pub fn integer_as_flags(name: view pgapi.CString, info: view pgapi.HASHCTL, cx: view pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.hash_destroy(move pgapi.Backend.hash_create(name, 16, info, pgsys.HASH_ELEM, cx)?) }
+// flags of two kinds together: type_mismatch
+pub fn flags_of_two_kinds() -> pgapi.HashFlags { pgapi.HASH_ELEM.or(pgapi.TUPLESORT_RANDOMACCESS) }
+// one of a list together with another, as if they were flags: dot_call
+pub fn options_together() -> pgapi.Relkind { pgapi.RELKIND_INDEX.or(pgapi.RELKIND_VIEW) }
+// a number written into the type: privacy_violation
+pub fn made_by_hand() -> pgapi.HashFlags { pgapi.HashFlags { v: 3 } }
+// a lock mode of any number, without the word of `pgsys.Raw`: service_wiring
+pub fn any_number_as_a_lock(n: i32) -> pgapi.AnyLock { pgapi.AnyLock.adopt(n) }
+// a number that may be none of the constants: type_mismatch
+pub fn unasked(n: u8) -> pgapi.Relkind { pgapi.Relkind.from_number(n) }
+// a `match` that forgets numbers without a name: non_exhaustive_match
+pub fn no_other(k: pgapi.ScanDirection) -> i32 { match k.case() { .ForwardScanDirection => 1, .BackwardScanDirection => -1, .NoMovementScanDirection => 0 } }

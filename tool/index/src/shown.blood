@@ -267,6 +267,7 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
         if k.result == "allocated" { out.rules.push("The result is new memory.") }
         if k.null == "maybe" { out.rules.push("The result can be NULL.") }
     }
+    x.rules_of_numbers(n, given, mut out)
     for p in params_of(n.sig) {
         let said: Vec<str> = []
         if p.moved { said.push("is taken over: it ends with this call") }
@@ -318,11 +319,13 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
     else if given.starts_with("Option<") && typed { out.call.push("if $call is .Some(r) { ${if end.is_empty() { "" } else { "$end; " }}.. }") }
     else { out.call.push(if given.is_empty() { call } else { "let $r = $call" }); if !end.is_empty() { out.call.push(end) } }
     for p in plain {
-        if n.sig.contains("<${p.typ}: LockMode") { out.call.push("// ${p.name}: such as pgapi.AccessShareLock {}, or pgapi.AnyLock { mode: n } for one that is known only when it runs") }
+        if n.sig.contains("<${p.typ}: LockMode") { out.call.push("// ${p.name}: such as pgapi.AccessShareLock {}, or a pgapi.AnyLock for one that is known only when it runs") }
         let core = core_of(p.typ)
         if core == "MemoryContext" { out.call.push("// ${p.name}: a parameter `cx: pgapi.MemoryContext` of your function, or pgapi.here().cx()"); continue }
         if core == "CString" { out.call.push("// ${p.name}: cx.c_string(text)?"); continue }
         if p.changed && is_handle(p.typ) && x.known("pgapi.exclusive") { out.call.push("// ${p.name}: what a hook, a callback or another call gave as `${p.typ}`, declared with `mut`; or pgapi.${if p.typ.contains("Handle<") { "handle" } else { "exclusive" }}(p), where p is a pgapi.$core that nothing else uses, with pgsys.Raw") ; continue }
+        let number = if n.full.starts_with("pgapi.") { x.number_for(core) } else { "" }
+        if number != "" { out.call.push("// ${p.name}: $number"); continue }
         let from = if n.full.starts_with("pgapi.") && x.known("pgapi.$core") { x.lenders(core) } else { "" }
         if !from.is_empty() { out.call.push("// ${p.name}: $from"); continue }
         if n.full.starts_with("pgapi.") && core.len() > 1 && (x.all.any { m => m.sig.contains("Exclusive<$core>") && !of_a_hook(m) }) { out.call.push("// ${p.name}: x.it(), where x is what a hook, a callback or another call gave as `Exclusive<$core>`"); continue }

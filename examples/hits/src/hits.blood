@@ -64,15 +64,15 @@ pub fn hit(mut place: aorta.Session<Place>, name: view str) -> i64 needs { Setti
 fn known(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> Option<i64> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
     let held = pgapi.LWLockAcquireSharedOf(mut table)?
     defer pgapi.LWLockReleaseSharedOf(move held)?
-    if pgapi.Backend.hash_search(held.it(), key, pgsys.HASH_FIND, .None)? is .Some(c) { .Some(one_more(c)) } else { .None }
+    if pgapi.Backend.hash_search(held.it(), key, pgapi.HASH_FIND, .None)? is .Some(c) { .Some(one_more(c)) } else { .None }
 }
 /// A new counter needs the table for itself. Another session may have made it in between.
 fn made(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> i64 needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
     let held = pgapi.LWLockAcquireExclusiveOf(mut table)?
     defer pgapi.LWLockReleaseExclusiveOf(move held)?
-    if pgapi.Backend.hash_search(held.it(), key, pgsys.HASH_FIND, .None)? is .Some(c) { return one_more(c) }
+    if pgapi.Backend.hash_search(held.it(), key, pgapi.HASH_FIND, .None)? is .Some(c) { return one_more(c) }
     if pgapi.Backend.hash_get_num_entries(held.it()) >= Settings.max().to_i64() { fail aorta.Error { state: pgsys.ERRCODE_CONFIGURATION_LIMIT_EXCEEDED, message: "there are as many counters as fit", hint: "Raise hits.max and start the server again." } }
-    let .Some(c) = pgapi.Backend.hash_search(held.it(), key, pgsys.HASH_ENTER, .None)? else { fail aorta.Error.new(pgsys.ERRCODE_OUT_OF_MEMORY, "no room for a counter") }
+    let .Some(c) = pgapi.Backend.hash_search(held.it(), key, pgapi.HASH_ENTER, .None)? else { fail aorta.Error.new(pgsys.ERRCODE_OUT_OF_MEMORY, "no room for a counter") }
     pgsys.pg_atomic_init_u64(count_of(c), 0)
     one_more(c)
 }

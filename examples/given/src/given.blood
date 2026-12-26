@@ -42,8 +42,8 @@ pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.R
         pgapi.ForeignScan.lent(cx, pgsys.make_foreignscan(list(tlist), tests, baserel.it().get().relid, none, none, none, none, std.ffi.MutPtr.null())?)
     }
     // ---- running
-    fn BeginForeignScan(node: pgapi.ForeignScanState, eflags: i32) fails { aorta.Error } {
-        if eflags & pgsys.EXEC_FLAG_EXPLAIN_ONLY != 0 { return }
+    fn BeginForeignScan(node: pgapi.ForeignScanState, eflags: pgapi.ExecFlags) fails { aorta.Error } {
+        if eflags.has(pgapi.EXEC_FLAG_EXPLAIN_ONLY) { return }
         let here = aorta.here()
         let table = node.get().ss.ss_currentRelation.read()
         let types = pgsys.TupleDescGetAttInMetadata(table.rd_att)?

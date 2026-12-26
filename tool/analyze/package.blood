@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "base" }
         Dep { name: "rules" }
+        Dep { name: "families" }
         Dep { name: "bindgen" }
         Dep { name: "headers" }
         Dep { name: "postgres", caps: [.Clock, .Fs, .Net, .Random] }

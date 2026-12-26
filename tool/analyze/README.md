@@ -66,6 +66,22 @@ Its limits:
 
 For a callback, `"not seen"` for a lock means that only the nearest callers were searched.
 
+### Which numbers belong together
+
+`tool/families` reads the text of the headers, of the server and of its callers, without clang, in a second for each version. Constants that go to the same parameter, compared or passed, are a family, with the rest of their block that has the same first words. A parameter is of a family if all that reaches it is, also through other functions, variables and members. The name is that of C's enum or type, else the first words of the constants. All versions settle on one name and one set of places.
+
+A place stays an integer if
+
+- somebody passes it a bare number other than 0 or a size, or reckons with it;
+- it takes constants of two families, as the options of `heap_insert`;
+- it takes an enum that begins at a number named elsewhere, as wait events do: others can have more of the same numbers;
+- its function has the same C type in another major, and there it is an integer, of another family, or the enum does not exist;
+- C has a type for it, and few places with that type show constants of one family, as `Oid` and `AttrNumber`.
+
+A family is dropped if one in ten of the parameters that take it also takes something else: extensions could then have numbers of their own.
+
+Constants are flags if somebody combines or tests them as bits and most have a single bit.
+
 ### What an assertion demands
 
 `asserts` lists what must be true at the call so that no assertion fails, in the function or anywhere below it: `list->length > n`, or `HaveRegisteredOrActiveSnapshot()` only if `relation->rd_rel->reltoastrelid != 0`. It follows from the code, through branches, calls and what they write. `--check` lists each call in core whose arguments break one; there must be none.

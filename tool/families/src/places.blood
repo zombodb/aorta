@@ -1,0 +1,361 @@
+/// Where numbers go in the source. Each parameter and each result of a function is a place, and so is each member. A place
+/// collects the constants that somebody writes there, those that it is compared with, and the other places that it gets its
+/// number from.
+namespace families
+
+/// A place, as one number: what kind it is, which name or function, and which parameter.
+const RESULT: u64 = 255
+priv fn of_function(f: u64, at: u64) -> u64 { f * 256 + at }
+/// A parameter of a function that is only known by the name it was called with, such as a hook or a member.
+priv fn of_called(name: u32, at: u64) -> u64 { (1u64 << 60) + name.to_u64() * 256 + at }
+priv fn of_member(name: u32) -> u64 { (1u64 << 61) + name.to_u64() }
+
+pub struct Seen { pub constant: u32, pub times: u64, pub tested: u64 }
+
+@derive(Copy, Eq) pub enum Whose { Function(u64), Called(u32), Member }
+
+pub struct Place {
+    pub whose: Whose
+    pub at: u64
+    pub constants: Vec<Seen> = []
+    /// It also gets or meets a number that has no name.
+    pub bare: bool = false
+    /// Somebody reckons with it.
+    pub reckoned: bool = false
+    /// It gets something that is neither a constant nor another place.
+    pub other: bool = false
+    /// It gets a variable, and nobody can say what is in it.
+    pub unknown: bool = false
+    /// Its constants are combined or tested as bits.
+    pub bits: bool = false
+    pub from: Set<u64> = Set.new()
+    pub to: Set<u64> = Set.new()
+}
+
+pub struct Places { pub all: Vec<Place> = [], priv known: Map<u64, u64> = Map.new() }
+
+/// What one expression can be.
+priv struct Given { constants: Vec<u32> = [], bare: bool = false, other: bool = false, unknown: bool = false, bits: bool = false, from: Vec<u64> = [] }
+
+priv fn Places.at(mut p: Places, key: u64, whose: Whose, at: u64) -> u64 {
+    if p.known.lookup(key) is .Some(i) { return i }
+    p.known.insert(key, p.all.len())
+    p.all.push(Place { whose, at })
+    p.all.len() - 1
+}
+fn Places.parameter(mut p: Places, f: u64, at: u64) -> u64 { p.at(of_function(f, at), .Function(f), at) }
+priv fn Places.called(mut p: Places, name: u32, at: u64) -> u64 { p.at(of_called(name, at), .Called(name), at) }
+priv fn Places.member(mut p: Places, name: u32) -> u64 { p.at(of_member(name), .Member, 0) }
+
+priv fn Places.note(mut p: Places, to: u64, g: Given, tested: bool) {
+    for c in g.constants {
+        let i = p.all[to].constants.find_index({ x => x.constant == c }) ?? { p.all[to].constants.push(Seen { constant: c, times: 0, tested: 0 }); p.all[to].constants.len() - 1 }
+        p.all[to].constants[i].times += 1
+        if tested { p.all[to].constants[i].tested += 1 }
+    }
+    if g.bits { p.all[to].bits = true }
+    if g.bare { p.all[to].bare = true }
+    if tested { return }
+    if g.other { p.all[to].other = true }
+    if g.unknown { p.all[to].unknown = true }
+    for f in g.from { if f != to { p.all[to].from.insert(f); p.all[f].to.insert(to) } }
+}
+
+/// A variable of a body: where it can be used.
+priv struct Local { from: u64, to: u64 }
+/// `kind`: 0 for `=`, 1 for a sign that changes bits, 2 for arithmetic.
+priv struct Assigned { at: u64, kind: u64, from: u64, to: u64 }
+
+priv struct Body {
+    f: u64
+    file: u64
+    words: Vec<u32>
+    params: Map<u32, u64>
+    locals: Map<u32, Vec<Local>>
+    assigned: Map<u32, Vec<Assigned>>
+    /// The variables whose address goes somewhere.
+    lent: Set<u32>
+}
+
+const KEYWORDS: str = "return else goto case do if while for switch sizeof break continue default"
+
+/// The words that the reading below asks for again and again.
+priv struct Signs { keywords: Set<u32>, open: u32, close: u32, block: u32, end_block: u32, index: u32, end_index: u32, comma: u32, semi: u32, assign: u32, star: u32, dot: u32, arrow: u32, amp: u32, or: u32, or_eq: u32, and_eq: u32, xor_eq: u32, inc: u32, dec: u32, minus: u32, plus: u32, slash: u32, percent: u32, shl: u32, shr: u32, eq: u32, ne: u32, tilde: u32, question: u32, colon: u32, switches: u32, case_: u32, returns: u32, lt: u32, gt: u32, le: u32, ge: u32, arithmetic: Set<u32> }
+
+priv fn signs(mut w: Words) -> Signs {
+    let keywords: Set<u32> = Set.new()
+    for k in KEYWORDS.split_whitespace() { keywords.insert(w.id(k.clone())) }
+    let arithmetic: Set<u32> = Set.new()
+    for k in "+= -= *= /= <<= >>=".split_whitespace() { arithmetic.insert(w.id(k.clone())) }
+    Signs { keywords, arithmetic, open: w.id("("), close: w.id(")"), block: w.id("{"), end_block: w.id("}"), index: w.id("["), end_index: w.id("]"), comma: w.id(","), semi: w.id(";"), assign: w.id("="), star: w.id("*"), dot: w.id("."), arrow: w.id("->"), amp: w.id("&"), or: w.id("|"), or_eq: w.id("|="), and_eq: w.id("&="), xor_eq: w.id("^="), inc: w.id("++"), dec: w.id("--"), minus: w.id("-"), plus: w.id("+"), slash: w.id("/"), percent: w.id("%"), shl: w.id("<<"), shr: w.id(">>"), eq: w.id("=="), ne: w.id("!="), tilde: w.id("~"), question: w.id("?"), colon: w.id(":"), switches: w.id("switch"), case_: w.id("case"), returns: w.id("return"), lt: w.id("<"), gt: w.id(">"), le: w.id("<="), ge: w.id(">=") }
+}
+priv fn Signs.reaches(s: Signs, w: u32) -> bool { w == s.dot || w == s.arrow }
+
+/// Where the expression ends that starts at `from`: before a comma, a semicolon or the bracket around it.
+priv fn Signs.end(s: Signs, b: Vec<u32>, from: u64) -> u64 {
+    let (i, depth) = (from, 0u64)
+    while i < b.len() {
+        let k = b[i]
+        if k == s.open || k == s.index || k == s.block { depth += 1 }
+        else if k == s.close || k == s.end_index || k == s.end_block { if depth == 0 { return i }; depth -= 1 }
+        else if depth == 0 && (k == s.comma || k == s.semi) { return i }
+        i += 1
+    }
+    i
+}
+
+priv fn Signs.name(s: Signs, t: Source, b: Vec<u32>, i: u64) -> bool { i < b.len() && t.words.names(b[i]) }
+priv fn Signs.plain(s: Signs, t: Source, b: Vec<u32>, i: u64) -> bool { s.name(t, b, i) && !s.keywords.contains(b[i]) }
+
+priv fn body_of(t: Source, s: Signs, f: u64) -> Body {
+    let w = t.written[f]
+    let b = w.body.clone()
+    let out = Body { f, file: w.file, words: [], params: Map.new(), locals: Map.new(), assigned: Map.new(), lent: Set.new() }
+    for i in 0..w.params.len() { out.params.insert(w.params[i], i) }
+    // The blocks around each place, to know where a variable can be used.
+    let ends: Map<u64, u64> = Map.new()
+    let open: Vec<u64> = []
+    for i in 0..b.len() { if b[i] == s.block { open.push(i) } else if b[i] == s.end_block && (try open.pop()).ok() is .Some(o) { ends.insert(o, i) } }
+    open.clear()
+    for i in 0..b.len() {
+        let k = b[i]
+        if k == s.block { open.push(i); continue }
+        if k == s.end_block { let _ = (try open.pop()).ok(); continue }
+        if i >= 1 && i + 1 < b.len() {
+            let next = b[i + 1]
+            let found = false
+            let ends_name = next == s.assign || next == s.semi || next == s.comma
+            if i > 1 && s.plain(t, b, i) && (ends_name || next == s.index) && !s.keywords.contains(b[i - 1]) && (s.name(t, b, i - 1) || b[i - 1] == s.star && s.plain(t, b, i - 2)) {
+                let j = i
+                while j > 0 && (s.name(t, b, j - 1) || b[j - 1] == s.star) { j -= 1 }
+                found = j == 0 || b[j - 1] == s.block || b[j - 1] == s.semi || b[j - 1] == s.end_block || b[j - 1] == s.open
+            } else if i > 1 && b[i - 1] == s.comma && s.name(t, b, i) && ends_name {
+                let j = i
+                while j > 0 && b[j - 1] != s.semi && b[j - 1] != s.block && b[j - 1] != s.end_block && b[j - 1] != s.open && b[j - 1] != s.close { j -= 1 }
+                found = j > 0 && b[j - 1] != s.close && b[j - 1] != s.open && s.plain(t, b, j) && (s.name(t, b, j + 1) || j + 1 < b.len() && b[j + 1] == s.star)
+            }
+            if found {
+                let known = out.locals.remove(k) ?? []
+                known.push(if open.is_empty() { Local { from: 0, to: b.len() } } else { Local { from: open[open.len() - 1], to: ends.lookup(open[open.len() - 1]) ?? b.len() } })
+                out.locals.insert(k, move known)
+            }
+        }
+        if (k == s.assign || k == s.or_eq || k == s.and_eq || k == s.xor_eq) && i > 0 && s.name(t, b, i - 1) && (i < 2 || !s.reaches(b[i - 2])) {
+            let known = out.assigned.remove(b[i - 1]) ?? []
+            known.push(Assigned { at: i, kind: if k == s.assign { 0 } else { 1 }, from: i + 1, to: s.end(b, i + 1) })
+            out.assigned.insert(b[i - 1], move known)
+        } else if k == s.inc || k == s.dec || s.arithmetic.contains(k) {
+            let sides: Vec<u32> = []
+            if i > 0 && s.name(t, b, i - 1) && !(i > 1 && s.reaches(b[i - 2])) { sides.push(b[i - 1]) }
+            if s.name(t, b, i + 1) { sides.push(b[i + 1]) }
+            for x in sides { let known = out.assigned.remove(x) ?? []; known.push(Assigned { at: i, kind: 2, from: 0, to: 0 }); out.assigned.insert(x, move known) }
+        } else if k == s.amp && i > 0 && s.name(t, b, i + 1) && (b[i - 1] == s.open || b[i - 1] == s.comma || b[i - 1] == s.assign || b[i - 1] == s.returns) && (i + 2 >= b.len() || !s.reaches(b[i + 2]) && b[i + 2] != s.index) { out.lent.insert(b[i + 1]) }
+    }
+    out.words = move b
+    out
+}
+
+/// The variable of this name that can be used at `at`: the start of its block.
+priv fn Body.local(b: Body, name: u32, at: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    if b.locals.get_view(name) is .Some(all) { for l in all.view_of() { if l.from <= at && at <= l.to && (best is .None || best is .Some(x) && l.from > x) { best = .Some(l.from) } } }
+    best
+}
+
+priv struct Reader { t: Source, s: Signs, p: Places }
+
+priv fn Reader.is_constant(r: Reader, w: u32) -> bool { r.t.enum_of.contains(w) || r.t.numbers.contains(w) }
+
+/// What the words `from..to` can be. `seen` are the variables that are being looked up.
+priv fn Reader.given(mut r: Reader, b: Body, from: u64, to: u64, at: u64, mut seen: Vec<(u32, u64)>, mut out: Given) {
+    let (from, to) = (from, to)
+    loop {
+        if from >= to { out.other = true; return }
+        if b.words[from] == r.s.open {
+            if r.t.words.closing(b.words, from, to) == to - 1 { from += 1; to -= 1; continue }
+            // A cast.
+            if from + 3 < to && b.words[from + 2] == r.s.close && r.is_type(b.words[from + 1]) { from += 3; continue }
+        }
+        break
+    }
+    let parts = r.t.words.pieces(b.words, from, to, "?")
+    if parts.len() == 2 {
+        let ways = r.t.words.pieces(b.words, parts[1].0, parts[1].1, ":")
+        if ways.len() == 2 { for (x, y) in ways { r.given(b, x, y, at, mut seen, mut out) }; return }
+    }
+    parts = r.t.words.pieces(b.words, from, to, "|")
+    if parts.len() > 1 {
+        out.bits = true
+        for (x, y) in parts { r.given(b, x, y, at, mut seen, mut out) }
+        return
+    }
+    parts = r.t.words.pieces(b.words, from, to, "&")
+    if parts.len() == 2 && parts[0].0 < parts[0].1 {
+        let i = parts[1].0
+        while i < to && b.words[i] == r.s.open { i += 1 }
+        if i < to && b.words[i] == r.s.tilde { out.bits = true; r.given(b, parts[0].0, parts[0].1, at, mut seen, mut out); return }
+    }
+    let k = b.words[from]
+    if to - from == 1 {
+        let scope = b.local(k, at)
+        if scope is .None && b.params.lookup(k) is .Some(p) {
+            out.from.push(r.p.parameter(b.f, p))
+            r.assigned(b, k, .None, mut seen, mut out)
+            return
+        }
+        if scope is .None && r.is_constant(k) { out.constants.push(k); return }
+        if r.t.words.counts(k) { if !is_zero(r.t.words.text(k)) { out.bare = true }; return }
+        let .Some(block) = scope else {
+            // A variable of the file that is declared as an enum holds one of its constants.
+            if r.t.variables.lookup((b.file, k)) is .Some(t) && r.t.types.contains(r.t.words.text(t)) { out.unknown = true } else { out.other = true }
+            return
+        }
+        if seen.contains((k, block)) { return }
+        if b.lent.contains(k) || !r.assigned(b, k, scope, mut seen, mut out) { out.unknown = true }
+        return
+    }
+    if to - from == 2 && k == r.s.minus && r.t.words.counts(b.words[from + 1]) { out.bare = true; return }
+    if r.t.words.is(k, "sizeof") || r.t.words.is(k, "offsetof") { out.other = true; return }
+    if to - from > 2 && r.t.words.names(k) && b.words[from + 1] == r.s.open && r.t.words.closing(b.words, from + 1, to) == to - 1 {
+        out.from.push(if r.t.find(b.file, k) is .Some(f) { r.p.parameter(f, RESULT) } else { r.p.called(k, RESULT) })
+        return
+    }
+    if r.member_at(b.words, from, to) is .Some(name) { out.from.push(r.p.member(name)); return }
+    if b.words[from..to].any({ x => x == r.s.plus || x == r.s.minus || x == r.s.star || x == r.s.slash || x == r.s.percent || x == r.s.shl || x == r.s.shr || x == r.s.inc || x == r.s.dec }) { out.other = true } else { out.unknown = true }
+}
+
+/// Everything that is assigned to a variable, or to a parameter if `scope` is None. False if nothing is.
+priv fn Reader.assigned(mut r: Reader, b: Body, name: u32, scope: Option<u64>, mut seen: Vec<(u32, u64)>, mut out: Given) -> bool {
+    let mark = (name, scope ?? 1u64 << 62)
+    if seen.contains(mark) { return true }
+    let all: Vec<Assigned> = []
+    if b.assigned.get_view(name) is .Some(known) { for a in known.view_of() { if scope is .None || b.local(name, a.at) == scope { all.push(a.clone()) } } }
+    if all.is_empty() { return false }
+    seen.push(mark)
+    for a in all {
+        if a.kind == 2 { out.other = true; continue }
+        if a.kind == 1 { out.bits = true }
+        r.given(b, a.from, a.to, a.at, mut seen, mut out)
+    }
+    let _ = (try seen.pop()).ok()
+    true
+}
+
+priv fn is_zero(text: str) -> bool { let c = if text.ends_with(LETTER) { text[0..text.len() - LETTER.len()].clone() } else { std.text.ascii_lower_str(text).replace("u", "").replace("l", "") }; c == "0" || c == "0x0" || c == "00" }
+priv fn Reader.is_type(r: Reader, w: u32) -> bool { let t = r.t.words.text(w); TYPE_WORDS.split_whitespace().contains(t) || r.t.types.contains(t) }
+
+/// The last member of `a.b->c`.
+priv fn Reader.member_at(r: Reader, b: Vec<u32>, from: u64, to: u64) -> Option<u32> {
+    if to - from < 3 || !r.s.reaches(b[to - 2]) || !r.t.words.names(b[to - 1]) { return .None }
+    let depth: u64 = 0
+    for k in b[from..to - 2] {
+        if k == r.s.open || k == r.s.index { depth += 1 }
+        else if k == r.s.close || k == r.s.end_index { if depth == 0 { return .None }; depth -= 1 }
+        else if depth == 0 && !r.t.words.names(k) && !r.s.reaches(k) && k != r.s.star { return .None }
+    }
+    .Some(b[to - 1])
+}
+
+/// What stands to the right of a comparison that starts at `at`. None if it is more than one thing.
+priv fn Reader.right_side(r: Reader, b: Vec<u32>, at: u64) -> Option<(u64, u64)> {
+    if at >= b.len() { return .None }
+    if b[at] == r.s.open { return .Some((at, r.t.words.closing(b, at, b.len()) + 1)) }
+    if b[at] == r.s.minus && at + 1 < b.len() { return .Some((at, at + 2)) }
+    if at + 1 < b.len() && (b[at + 1] == r.s.open || b[at + 1] == r.s.index || r.s.reaches(b[at + 1])) { return .None }
+    .Some((at, at + 1))
+}
+
+/// Reads what the body does with `place`, which is `from..=end`.
+priv fn Reader.tested(mut r: Reader, b: Body, place: u64, from: u64, end: u64) {
+    let w = b.words
+    let (j, around) = (end + 1, 0u64)
+    while j < w.len() && w[j] == r.s.close { j += 1; around += 1 }
+    let next = if j < w.len() { w[j] } else { r.s.semi }
+    let (q, left) = (from, around)
+    while left > 0 && q > 1 && w[q - 1] == r.s.open { q -= 1; left -= 1 }
+    let before = if q > 0 { w[q - 1] } else { r.s.semi }
+    let s = r.s
+    if next == s.amp || next == s.eq || next == s.ne {
+        if j + 1 < w.len() && w[j + 1] == s.tilde { r.p.all[place].bits = true; return }
+        let g = Given {}
+        if r.right_side(w, j + 1) is .Some((x, y)) { r.given(b, x, y, from, mut [], mut g) }
+        if next == s.amp { g.bits = true }
+        r.p.note(place, g, true)
+    } else if around == 0 && (next == s.plus || next == s.minus || next == s.star || next == s.slash || next == s.percent || next == s.shl || next == s.shr || next == s.inc || next == s.dec || s.arithmetic.contains(next)) || before == s.star || before == s.slash || before == s.percent || before == s.shl || before == s.shr || before == s.inc || before == s.dec || before == s.plus || before == s.minus { r.p.all[place].reckoned = true }
+    else if next == s.or_eq || next == s.and_eq { r.p.all[place].bits = true }
+    else if around < 2 && (next == s.lt || next == s.gt || next == s.le || next == s.ge) {
+        // Whoever asks if it is less than something that is no constant takes it for an amount.
+        let g = Given {}
+        let zero = false
+        if r.right_side(w, j + 1) is .Some((x, y)) { zero = y == x + 1 && is_zero(r.t.words.text(w[x])); r.given(b, x, y, from, mut [], mut g) }
+        if g.constants.is_empty() && !g.bare && !zero { r.p.all[place].reckoned = true }
+    }
+    if from > 1 && w[from - 1] == s.open && w[from - 2] == s.switches && next == s.block {
+        let last = r.t.words.closing(w, j, w.len())
+        let depth: u64 = 0
+        for z in j..last {
+            if w[z] == s.block { depth += 1 } else if w[z] == s.end_block { depth -= 1 }
+            else if w[z] == s.case_ && depth == 1 { let g = Given {}; r.given(b, z + 1, z + 2, from, mut [], mut g); r.p.note(place, g, true) }
+        }
+    }
+}
+
+/// Reads every body.
+pub fn places(mut t: Source) -> Places {
+    t.read_numbers()
+    let s = signs(mut t.words)
+    let r = Reader { t: std.mem.replace(mut t, Source {}), s, p: Places {} }
+    for f in 0..r.t.written.len() {
+        let b = body_of(r.t, r.s, f)
+        let n = b.words.len()
+        for i in 0..n {
+            let k = b.words[i]
+            if k == r.s.open && i > 0 { r.read_call(b, i) }
+            else if k == r.s.returns { r.flows(b, i, r.p.parameter(f, RESULT), i + 1, .None) }
+            else if (k == r.s.assign || k == r.s.or_eq) && i > 0 && i + 2 < n {
+                // A function that is put somewhere is called with what others are called with there.
+                if r.t.words.names(b.words[i - 1]) && r.t.words.names(b.words[i + 1]) && (b.words[i + 2] == r.s.semi || b.words[i + 2] == r.s.comma || b.words[i + 2] == r.s.end_block) && !b.params.contains(b.words[i + 1]) && b.local(b.words[i + 1], i) is .None && r.t.find(b.file, b.words[i + 1]) is .Some(g) {
+                    for x in 0..r.t.written[g].params.len() { let (from, to) = (r.p.called(b.words[i - 1], x), r.p.parameter(g, x)); r.p.all[to].from.insert(from); r.p.all[from].to.insert(to) }
+                }
+                if i > 1 && r.t.words.names(b.words[i - 1]) && r.s.reaches(b.words[i - 2]) { r.flows(b, i, r.p.member(b.words[i - 1]), i + 1, .Some(k == r.s.or_eq)) }
+            }
+            else if b.params.lookup(k) is .Some(p) && (i == 0 || !r.s.reaches(b.words[i - 1])) && b.local(k, i) is .None { r.tested(b, r.p.parameter(f, p), i, i) }
+            else if i > 0 && r.s.reaches(b.words[i - 1]) && r.t.words.names(k) && !(i + 1 < n && (r.s.reaches(b.words[i + 1]) || b.words[i + 1] == r.s.open || b.words[i + 1] == r.s.index)) {
+                let j = i - 1
+                while j > 0 && (r.t.words.names(b.words[j - 1]) && r.s.reaches(b.words[j]) || r.s.reaches(b.words[j - 1])) { j -= 1 }
+                r.tested(b, r.p.member(k), j, i)
+            }
+        }
+    }
+    t = r.t
+    r.p
+}
+
+priv fn Reader.flows(mut r: Reader, b: Body, at: u64, to: u64, from: u64, bits: Option<bool>) {
+    let g = Given {}
+    r.given(b, from, r.s.end(b.words, from), at, mut [], mut g)
+    if bits == .Some(true) { g.bits = true }
+    r.p.note(to, g, false)
+}
+
+/// The call whose bracket is at `i`, if it is one.
+priv fn Reader.read_call(mut r: Reader, b: Body, i: u64) {
+    let w = b.words
+    let (name, known): (u32, bool) = if r.t.words.names(w[i - 1]) && !r.s.keywords.contains(w[i - 1]) { (w[i - 1], !(i > 1 && r.s.reaches(w[i - 2]))) }
+        else if w[i - 1] == r.s.close && i > 2 && r.t.words.names(w[i - 2]) {
+            // `(*hook) (..)`
+            let j = i - 2
+            while j > 0 && (r.t.words.names(w[j - 1]) || r.s.reaches(w[j - 1])) { j -= 1 }
+            if j < 2 || w[j - 1] != r.s.star || w[j - 2] != r.s.open { return }
+            (w[i - 2], false)
+        } else { return }
+    let f: Option<u64> = if known { r.t.find(b.file, name) } else { .None }
+    let args = r.t.words.pieces(w, i + 1, r.t.words.closing(w, i, w.len()), ",")
+    for n in 0..args.len() {
+        if n >= RESULT { break }
+        let to = if f is .Some(g) { r.p.parameter(g, n) } else { r.p.called(name, n) }
+        let g = Given {}
+        r.given(b, args[n].0, args[n].1, i, mut [], mut g)
+        r.p.note(to, g, false)
+    }
+}

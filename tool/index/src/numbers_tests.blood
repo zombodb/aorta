@@ -1,0 +1,29 @@
+namespace index
+
+test "a number with a type of its own is told with its constants, and what does not compile" {
+    let x = Names {}
+    x.read("pgapi.blood", """
+        namespace pgapi
+        pub struct HashFlags { priv v: i32 }
+        pub const HASH_ELEM: HashFlags = HashFlags { v: 8 }
+        pub const HASH_BLOBS: HashFlags = HashFlags { v: 32 }
+        pub fn HashFlags.or(a: HashFlags, b: HashFlags) -> HashFlags { a }
+        pub fn HashFlags.has(a: HashFlags, b: HashFlags) -> bool { true }
+        pub fn HashFlags.from_number(n: i32) -> Option<HashFlags> { .None }
+        pub struct Kind { priv v: u8 }
+        pub const KIND_A: Kind = Kind { v: 1 }
+        pub const KIND_B: Kind = Kind { v: 2 }
+        pub const KIND_C: Kind = Kind { v: 3 }
+        pub const KIND_D: Kind = Kind { v: 4 }
+        pub const KIND_E: Kind = Kind { v: 5 }
+        pub fn Kind.from_number(n: u8) -> Option<Kind> { .None }
+        pub fn make(flags: HashFlags, n: i32) -> Kind { KIND_A }
+        pub fn lock<L: LockMode + std.Copy>(kind: Kind, mode: L) { }
+        """, false)
+    let made = x.shown(x.named("make")[0], Contracts { inferred: "" }, 18)
+    assert made.rules == ["It raises no error.", "flags takes flags of one kind: pgapi.HASH_ELEM, pgapi.HASH_BLOBS, joined with `.or`. An integer or a flag of another kind does not compile.", "The result is one of pgapi.KIND_A, pgapi.KIND_B, pgapi.KIND_C and 2 others: compare it, or `match r.case()`. `r.number()` is the integer."]
+    assert made.call[0..2] == ["let r = pgapi.make(flags, n)", "// flags: pgapi.HASH_ELEM, or pgapi.HASH_ELEM.or(pgapi.HASH_BLOBS). pgapi.HashFlags.from_number(n) takes one that comes from elsewhere"]
+    let locked = x.shown(x.named("lock")[0], Contracts { inferred: "" }, 18)
+    assert locked.rules[1..3] == ["kind takes one of pgapi.KIND_A, pgapi.KIND_B, pgapi.KIND_C and 2 others. An integer or a constant of another kind does not compile.", "mode is a lock mode. An integer or a mode of another kind of lock does not compile."]
+    assert locked.call[1] == "// kind: pgapi.KIND_A or pgapi.KIND_B. pgapi.Kind.from_number(n) takes one that comes from elsewhere"
+}

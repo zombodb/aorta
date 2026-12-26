@@ -15,7 +15,7 @@ pub struct Typed {
 }
 
 /// What the generator knows of one install.
-struct Install { names: Names, plan: Plan, bound: Map<str, Below> }
+struct Install { names: Names, plan: Plan, bound: Map<str, Below>, headers: headers.Model, numbers: Numbers }
 
 /// The module as it grows.
 struct Module {
@@ -26,6 +26,8 @@ struct Module {
     /// The C type behind a named type.
     c_types: Map<str, str>
     begun: Set<str>
+    /// The types of numbers in use.
+    numbers: Set<str>
     operations: Vec<Operation>
     guards: Vec<Guarded> = []
     /// Functions that have a lock mode in their types, which an operation of a service cannot.
@@ -234,7 +236,8 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
             }
             if a.kept.contains("result") || a.kept.contains(object) && is_true_or_false(c) || c.from.contains(a.name) || a.filled == "object" && is_true_or_false(c) { o.lenders.push(name.clone()) }
         }
-        if types[i] == "LOCKMODE" { bounds.push(name.clone()) }
+        else { let number = m.number(s, rules.number_place(c.function, .Some(i)), types[i], below_type); if number != "" { t = number } }
+        if t == ANY_LOCK { bounds.push(name.clone()) }
         o.gives.push(.Given(o.arguments.len()))
         o.arguments.push(Argument { name, how: how.trim(), typ: t })
     }
@@ -266,7 +269,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
             o.lenders = [rules.argument_name(words[0])]
         }
         "void" => {}
-        "value" => o.core = below.result.clone()
+        "value" => { let number = m.number(s, c.function, result, below.result); o.core = if number == "" { below.result.clone() } else { number } }
         "owned" => {
             m.thing(base, below.result)
             o.core = s.plan.owned(base, ender)
@@ -428,7 +431,7 @@ priv fn Module.with_modes(mut m: Module, mut o: Operation, bounds: Vec<str>, giv
             let letter = if ends != "" { "M" } else { "L" }
             params.push("$letter: LockMode + std.Copy")
             head.arguments[i].typ = letter
-            passed.push("${a.name}.number()")
+            passed.push("$ANY_LOCK.of(${a.name})")
         } else if a.how == "move" && a.typ == "$ends<AnyLock>" {
             head.arguments[i].typ = "$ends<L>"
             before = "    let ${a.name}_ = move ${a.name}\n"
@@ -510,9 +513,14 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
     let p = plan(names, all, claims)
     p.holds = holds(names, headers_, all)
     p.seldom = move seldom
-    let s = Install { plan: move p, names: move names, bound: move below }
-    let m = Module { used: Set.new(), kinds: Map.new(), c_types: Map.new(), begun: Set.new(), operations: [], generic: "", left_out: [], full: 0, partial: 0 }
+    let taken: Set<str> = Set.new()
+    for name in p.shapes.keys_view() { taken.insert(name.clone()) }
+    for v in all { for c in v.claims { taken.insert(c.during.clone()); taken.insert(c.finishes.clone()); taken.insert(c.begins.clone()) } }
+    let numbers = Numbers.new(headers_, facts, all[own].families, below, taken)
+    let s = Install { plan: move p, names: move names, bound: move below, headers: headers_.clone(), numbers: move numbers }
+    let m = Module { used: Set.new(), kinds: Map.new(), c_types: Map.new(), begun: Set.new(), numbers: Set.new(), operations: [], generic: "", left_out: [], full: 0, partial: 0 }
     m.thing("MemoryContext", "std.ffi.MutPtr<pgsys.MemoryContextData>")
+    m.kinds.insert(ANY_LOCK.clone(), Held.Number("i32"))
     for c in claims { m.offer(s, c) }
     let (called, pieces) = m.callbacks(s, headers_, facts, callbacks)
     let types = m.types(s, all[own].modes)
@@ -528,15 +536,17 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
             if o.service != at { continue }
             let why = ""
             let behind = if o.is_bare { o.clone() } else { o.unlent() }
+            let first = if o.is_bare { behind.modes_first() } else { "" }
             let body = behind.body(m.kinds, s.bound.get_view(o.function) ?? continue, mut direct, mut why)
             if body == "" { m.left_out.push("${o.name}: $why"); services.push("// Left out: ${o.name}: $why\n"); continue }
             let (head, before) = if o.loans.is_empty() { (o.clone(), "") } else { o.lending() }
+            let modes = head.modes()
             let about = o.about.replace("    ///", "///")
-            let start = "pub fn $state.${o.name}"
+            let start = "pub fn $state.${o.name}$modes"
             // Only code with `pgsys.Raw` can use a bare address, so it calls C itself.
-            if o.is_bare { services.push("$about$start${spelled_out("${head.signature(" needs { $state, pgsys.Raw }", false)} {\n$before${body.replace("\n    ", "\n")[4..body.replace("\n    ", "\n").len()]}}\n", o.name)}"); continue }
+            if o.is_bare { services.push("$about$start${spelled_out("${head.signature(" needs { $state, pgsys.Raw }", false)} {\n$before$first${body.replace("\n    ", "\n")[4..body.replace("\n    ", "\n").len()]}}\n", o.name)}"); continue }
             if section.takes(o.function, "${part(state, inside.len())}.${o.name}()") { inside.push(o.plain(behind, body)); m.left_out.push("${o.name}: `critical` does it"); continue }
-            let passed = [if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } for a in o.taken()]
+            let passed = [a.passed() for a in o.taken()]
             services.push("$about$start${spelled_out("${head.signature(" needs { $state }", false)} {\n$before    ${o.opened("${part(state, inside.len())}.${o.name}(${std.text.join(passed, ", ")})${if o.throws { "?" } else { "" }}")}\n}\n", o.name)}")
             inside.push(o.plain(behind, body))
         }
@@ -544,7 +554,8 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
         if section.whole(state) { services.push(section.block(state, part(state, inside.len()))); inside.push(section.failed()) }
         services.push(in_parts(state, inside))
     }
-    services.push(m.getting(headers_))
+    services.push(m.getting(s, headers_))
+    services.push(m.number_types(s))
     let text = "${HEAD}$SUPPORT$types"
     if direct != "" { text.push("/// Calls that write into Blood variables.\npub extern service Direct {\n$direct}\n") }
     text.push(called)
@@ -563,7 +574,7 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
 const BEHIND: str = "{ priv first: std.cell.Cell<u8> }"
 /// `x.get()` for all that points at a struct: a copy of the struct. That `x` is still there is all it takes, so it is safe.
 /// Pointers in the copy are as C has them, since no contract says how long they last.
-priv fn Module.getting(m: Module, h: headers.Model) -> str {
+priv fn Module.getting(mut m: Module, s: Install, h: headers.Model) -> str {
     let (inside, functions): (Vec<(str, str)>, str) = ([], "")
     let names: Vec<str> = [n.clone() for n in m.used.items_view()]
     names.sort()
@@ -571,7 +582,7 @@ priv fn Module.getting(m: Module, h: headers.Model) -> str {
         let c = m.c_types.lookup(name) ?? continue
         if !c.starts_with("std.ffi.MutPtr<pgsys.") { continue }
         let of = c[21..c.len() - 1].clone()
-        if h.records.get_view(of) is .Some(r) { if !r.defined { continue } } else { continue }
+        if h.records.get_view(of) is .Some(r) { if !r.defined { continue }; functions.push(m.number_members(s, name, r)) } else { continue }
         functions.push("pub fn ${method(name, "get")}(x: $name) -> pgsys.$of needs { Fields } { ${part("Fields", inside.len())}.$name(x) }\n")
         inside.push(("    fn $name(x: $name) -> pgsys.$of;\n", "    fn $name(x: $name) -> pgsys.$of { ${method(name, "raw")}(x).read() }\n"))
     }
@@ -588,15 +599,7 @@ priv fn Module.types(mut m: Module, s: Install, modes: Map<str, str>) -> str {
     // Lock modes and who has at least which.
     let demanded: Map<u64, str> = Map.new()
     for name in m.used.items_view() { if s.plan.shapes.get_view(name) is .Some(k) { k.demanded.for_each { n, mode => demanded.insert(n, mode.clone()) } } }
-    text.push("pub trait LockMode { fn number(m: Self) -> i32 }\n/// A mode that is chosen when the program runs, so no type says what it allows.\n@derive(Copy) pub struct AnyLock { pub mode: i32 }\nimpl LockMode for AnyLock { fn number(m: Self) -> i32 { m.mode } }\n")
-    let least: Vec<u64> = [n for n in demanded.keys_view()]
-    least.sort()
-    for n in least { text.push("pub trait AtLeast${rules.type_name(mode_words(demanded.lookup(n) ?? ""))} {}\n") }
-    for n in 0u64..20u64 {
-        let .Some(mode) = modes.lookup("$n") else { continue }
-        text.push("@derive(Copy) pub struct $mode {}\nimpl LockMode for $mode { fn number(m: Self) -> i32 { $n } }\n")
-        for l in least { if n >= l { text.push("impl AtLeast${rules.type_name(mode_words(demanded.lookup(l) ?? ""))} for $mode {}\n") } }
-    }
+    text.push(lock_modes(modes, demanded))
     let names: Vec<str> = [n.clone() for n in m.used.items_view()]
     names.sort()
     for name in names {
