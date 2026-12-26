@@ -129,6 +129,8 @@ pub fn pages(table: pgsys.Oid) -> i64 needs { pgapi.Transaction } fails { aorta.
 
 `table_open` does not ask whether the user may read the table. A query does.
 
+A lock mode, an option or a flag of Postgres has a type of its own in `pgapi`, with its constants, so one in place of another does not compile. Flags are joined with `pgapi.HASH_ELEM.or(pgapi.HASH_BLOBS)`. `.number()` gives the integer, and `pgapi.Relkind.from_number(n)` takes one that you have.
+
 ## An aggregate
 
 A struct is what Postgres keeps for a group while it reads the rows:

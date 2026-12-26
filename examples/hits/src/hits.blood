@@ -59,7 +59,7 @@ pub fn hit(mut place: aorta.Session<Place>, name: view str) -> i64 needs { Setti
 /// Others can count at the same time, so it is C's atomic addition that adds.
 fn known(p: Place, key: std.ffi.MutPtr<()>) -> Option<i64> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
     let lock = pgapi.LWLock.lent(p, p.lock)
-    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_SHARED)?
+    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgapi.LW_SHARED)?
     defer pgapi.Backend.LWLockRelease(move held)?
     let c = pgsys.hash_search(p.table, key, pgsys.HASH_FIND, std.ffi.MutPtr.null())?
     if c.is_null() { .None } else { .Some(pgsys.pg_atomic_add_fetch_u64(count_of(c), 1).to_i64()) }
@@ -67,7 +67,7 @@ fn known(p: Place, key: std.ffi.MutPtr<()>) -> Option<i64> needs { pgapi.Backend
 /// A new counter needs the table for itself. Another session may have made it in between.
 fn made(p: Place, key: std.ffi.MutPtr<()>) -> i64 needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
     let lock = pgapi.LWLock.lent(p, p.lock)
-    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_EXCLUSIVE)?
+    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgapi.LW_EXCLUSIVE)?
     defer pgapi.Backend.LWLockRelease(move held)?
     let c = pgsys.hash_search(p.table, key, pgsys.HASH_FIND, std.ffi.MutPtr.null())?
     if c.is_null() {
@@ -87,7 +87,7 @@ pub fn hits(mut place: aorta.Session<Place>, row: (str, i64) -> () fails E) need
 }
 fn all(p: Place) -> Vec<(str, i64)> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
     let lock = pgapi.LWLock.lent(p, p.lock)
-    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_SHARED)?
+    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgapi.LW_SHARED)?
     defer pgapi.Backend.LWLockRelease(move held)?
     let out: Vec<(str, i64)> = []
     let here = aorta.here()

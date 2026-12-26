@@ -44,7 +44,7 @@ The answers are a file of their own, so that a new analysis never loses one. Not
 
 ## What an inferred contract looks like
 
-The first line of `contracts.jsonl` has the versions that were read and the numbers of the lock modes. Then there is a line for each function, and after them one for each callback.
+The first line of `contracts.jsonl` has the versions that were read and the numbers of the lock modes. Then there is a line for each function, after them one for each callback, and after those one for each family of numbers.
 
 ```json
 {"majors":[17,18,19],"function":"heap_copytuple","header":"access/htup_details.h","c_type":"HeapTuple (HeapTuple)",
@@ -69,7 +69,8 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 - `ends_nothing` says that nothing the call can reach frees memory, closes something, takes something from an owner or changes which lightweight locks are held. Counts and spinlocks do not show there. `bindgen` does not use it yet.
 - `reads` and `writes` of a parameter are how many bytes the call touches from the pointer on, beyond what its type says: `bytes`, `only_if` all of a list hold. With `zero`, a string ends it. That is all of it only if `measured` is true. If `measured` is missing, nobody knows. `aorta show` prints them where `measured` is true.
 - Callbacks have lines of their own, by hook, struct member or parameter: whether one is required, what Postgres does without it, whether it may raise an error, and what its arguments are worth. They are inferred only. `reviewed.jsonl` has no form for them, so a mistake there is mended in the analyzer.
-- Every key is explained where it is defined, in `tool/rules/src/contract.blood`.
+- A family of numbers, `{"majors":[17,18],"family":"HashFlags","flags":true,"constants":["HASH_ELEM",..],"used":["hash_create.3",..]}`, has constants that are not interchangeable with other numbers, and in `used` the parameters, counted from 0, and results that take only those though C calls them an integer. `flags` says that they are bits, which can be combined. `named_by` says that the name is an enum's or a type's of C. `tool/families` finds them: a parameter is in one if all that callers pass and all that the function compares it with is of that family. A bare number, arithmetic, or a second family makes it an integer. They are inferred only.
+- Every key is explained where it is defined, in `tool/rules/src/contract.blood`, and `family.blood` for the families.
 
 ## What a rule becomes in Blood
 
@@ -87,6 +88,9 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `writes_into` | the same, or `mut` of a `Handle<T>` if nobody has to end the thing, but only for what an extension makes itself. What the server shares, as a relation, nobody has alone, nor what lends parts of itself that stay in use, as the state of an executor. An argument that can be NULL stays an `Option` |
 | `transaction`, `snapshot` | the function needs the service `Transaction`; with `anytime` it needs `Backend` |
 | a lock in `needs` | the argument has to be the guard that locking it gave |
+| a C type that is an enum, or a place in `used` of a family | a type of its own around the same integer, with its constants: `pgapi.MAIN_FORKNUM`. Another number does not compile. `case()` is for a `match`, `number()` gives the integer, and `from_number(n)` an `Option` |
+| the same with `flags` | such a type whose constants are joined with `.or` and asked for with `.has`. `none()` is no flag |
+| a C type `LOCKMODE`, or a place in the family of that name | one of the lock mode types, `AccessShareLock {}`, or an `AnyLock` |
 | `raw` | the function stays in `pgapi`, needs `pgsys.Raw`, and gives bare addresses. Its comment has the reason |
 | `documents` | sentences in the comment, which also says whether the rule was read or inferred |
 
