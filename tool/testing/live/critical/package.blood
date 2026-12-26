@@ -1,0 +1,2 @@
+/// Functions that fail in a critical section, which takes the server down. ../src/critical_tests.blood calls them.
+Package { name: "critical", src: "src", ffi: Ffi {}, deps: [Dep { name: "pgsys", allow_ffi: true }] }

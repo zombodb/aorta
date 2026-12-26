@@ -1,0 +1,59 @@
+/// What `pgapi.critical` promises, in servers that go down for it: critical/ is the extension.
+namespace live
+
+fn in_server(major: str, sql: str) -> str needs { std.sys.Process, std.sys.Env } { command(["connect", major.clone(), "-C", "critical", "--", "-qAtXc", sql.clone()]).1.trim().clone() }
+fn log_of(major: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let said = did(["status", major.clone(), "--json", "-C", "critical"])
+    let at = (said.find("\"log\":\"") ?? return "") + 7
+    let file = said[at..(std.text.find_from(said, "\"", at) ?? said.len())].clone()
+    text_of(file).clone()
+}
+/// What `sql` gives, once the server that has just gone down is there again.
+fn after_recovery(major: str, sql: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let out = ""
+    for _ in 0..100 {
+        out = in_server(major, sql)
+        if !out.contains("error:") && !out.contains("FATAL:") { break }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    out
+}
+
+test "a failure in a critical section takes the server down, and it recovers what was committed" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        defer { let _ = did(["stop", "-C", "critical"]) }
+        for major in ["15", "16", "17", "18", "19"] {
+            let out = did(["run", major.clone(), "--no-psql", "-C", "critical"])
+            std.test.expect(if out.starts_with("code(") { out } else { "" }, "")
+            let _ = in_server(major, "drop table if exists kept; create table kept (n int)")
+            std.test.expect(in_server(major, "set client_min_messages = error; select steady(1), steady(9)"), "few 1 2 1 0|many 1 2 1 0")
+            let rounds: u64 = 0
+            for (call, says) in [
+                ("an_error()", "PANIC:  invalid input syntax for type integer: \"no number\"")
+                ("a_caught_error()", "PANIC:  invalid input syntax for type integer: \"no number\"")
+                ("own_failure()", "PANIC:  code in a critical section failed")
+                ("a_trap(3)", "PANIC:  Blood trap: ")
+                ("an_allocation()", "allowInCritSection")
+            ] {
+                rounds += 1
+                let _ = in_server(major, "insert into kept values ($rounds)")
+                let had = log_of(major).len()
+                let gone = in_server(major, "begin; insert into kept values (100); select $call")
+                std.test.expect("$major $call ${if gone.contains("came back") || gone.contains("caught") { gone } else { "gone" }}", "$major $call gone")
+                std.test.expect(after_recovery(major, "select count(*), max(n) from kept"), "$rounds|$rounds")
+                let log = log_of(major)
+                let new = log[std.num.min(had, log.len())..log.len()].clone()
+                std.test.expect(if new.contains(says) && new.contains("automatic recovery in progress") { "$major $call" } else { "$major $call: $new" }, "$major $call")
+            }
+        }
+    }
+}
+test "aorta check tells what must not be in a critical section, and what could go wrong" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        let (status, out) = command(["check", "18", "-C", "critical"])
+        assert status == "code(1)"
+        std.test.expect(if out.contains("Not in a critical section") { "" } else { out }, "")
+        assert out.contains("[PG0109]") && out.contains("warning: an error of Postgres is never caught here") && out.contains("[PG0110]")
+        assert out.contains("note: a critical section.") && out.contains("pgapi.Backend.pg_strtoint32")
+    }
+}
