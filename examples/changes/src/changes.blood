@@ -7,15 +7,15 @@ namespace changes
 pub fn plugin(table: std.ffi.MutPtr<pgsys.OutputPluginCallbacks>) needs { pgapi.OutputPluginCallbacks_table, pgsys.Raw } { table.write(pgapi.OutputPluginCallbacks_table.fill(table.read())) }
 
 pub layer Start: pgapi.OutputPluginCallbacks_startup_cb_calls needs { pgsys.Raw } {
-    fn startup_cb(ctx: pgapi.LogicalDecodingContext, opt: pgapi.OutputPluginOptions, is_init: bool) fails { aorta.Error } {
+    fn startup_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, opt: pgapi.OutputPluginOptions, is_init: bool) fails { aorta.Error } {
         opt.raw().write(pgsys.OutputPluginOptions { output_type: pgsys.OUTPUT_PLUGIN_TEXTUAL_OUTPUT, receive_rewrites: false })
     }
 }
 
 pub layer Each: pgapi.OutputPluginCallbacks_calls needs { pgapi.Transaction, pgapi.Backend, pgapi.Fields, aorta.Mem, pgsys.Raw } {
-    fn begin_cb(ctx: pgapi.LogicalDecodingContext, txn: pgapi.ReorderBufferTXN) fails { aorta.Error } {}
-    fn commit_cb(ctx: pgapi.LogicalDecodingContext, txn: pgapi.ReorderBufferTXN, commit_lsn: pgsys.XLogRecPtr) fails { aorta.Error } {}
-    fn change_cb(ctx: pgapi.LogicalDecodingContext, txn: pgapi.ReorderBufferTXN, relation: pgapi.Relation, change: pgapi.ReorderBufferChange) fails { aorta.Error } {
+    fn begin_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, txn: pgapi.ReorderBufferTXN) fails { aorta.Error } {}
+    fn commit_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, txn: pgapi.ReorderBufferTXN, commit_lsn: pgsys.XLogRecPtr) fails { aorta.Error } {}
+    fn change_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, txn: pgapi.ReorderBufferTXN, relation: pgapi.Relation, change: pgapi.ReorderBufferChange) fails { aorta.Error } {
         let c = change.get()
         let (old, new) = (tuple(c.data.tp.oldtuple), tuple(c.data.tp.newtuple))
         let what = match c.action { pgsys.REORDER_BUFFER_CHANGE_INSERT => "insert", pgsys.REORDER_BUFFER_CHANGE_UPDATE => "update", _ => "delete" }
@@ -24,13 +24,11 @@ pub layer Each: pgapi.OutputPluginCallbacks_calls needs { pgapi.Transaction, pga
             if !old.is_null() { line.push(",\"old\":${json(relation, old)?}") }
             if !new.is_null() { line.push(",\"new\":${json(relation, new)?}") }
             line.push("}")
-            // These two take back what was read from `ctx` before, so they want the only handle.
-            let all = pgapi.exclusive(ctx)
-            defer pgapi.done(move all)
-            pgapi.Backend.OutputPluginPrepareWrite(mut all, true)?
-            let out = pgapi.handle<pgapi.StringInfo>(pgapi.StringInfo.lent(ctx, ctx.get().out))
+            // This and the write below change `ctx`, so what was read from it before cannot be used after them.
+            pgapi.Backend.OutputPluginPrepareWrite(mut ctx, true)?
+            let out = pgapi.handle<pgapi.StringInfo>(pgapi.StringInfo.lent(ctx.it(), ctx.it().get().out))
             pgapi.Backend.appendStringInfoString(mut out, cx.c_string(line)?)?
-            pgapi.Backend.OutputPluginWrite(mut all, true)?
+            pgapi.Backend.OutputPluginWrite(mut ctx, true)?
         }? }?
     }
 }

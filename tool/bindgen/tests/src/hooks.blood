@@ -14,124 +14,122 @@ fn ran(n: u64) needs { pgsys.Raw } fails { aorta.Error } { let at = tallies()?.a
     at.write(at.read() + 1) }
 
 pub layer OnShmemRequest: pgapi.shmem_request_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.shmem_request) -> pgapi.Chained fails { aorta.Error } { ran(0)?; h.prev()? }
+    fn call(mut h: pgapi.shmem_request, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(0)?; h.prev(move before)? }
 }
 pub layer OnShmemStartup: pgapi.shmem_startup_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.shmem_startup) -> pgapi.Chained fails { aorta.Error } { ran(1)?; h.prev()? }
+    fn call(mut h: pgapi.shmem_startup, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(1)?; h.prev(move before)? }
 }
 pub layer OnClientAuthentication: pgapi.ClientAuthentication_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.ClientAuthentication) -> pgapi.Chained fails { aorta.Error } { ran(2)?; h.prev()? }
+    fn call(mut h: pgapi.ClientAuthentication, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(2)?; h.prev(move before)? }
 }
 pub layer OnPostParseAnalyze: pgapi.post_parse_analyze_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.post_parse_analyze) -> pgapi.Chained fails { aorta.Error } { ran(3)?; h.prev()? }
+    fn call(mut h: pgapi.post_parse_analyze, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(3)?; h.prev(move before)? }
 }
 pub layer OnObjectAccess: pgapi.object_access_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.object_access) -> pgapi.Chained fails { aorta.Error } { ran(4)?; h.prev()? }
+    fn call(mut h: pgapi.object_access, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(4)?; h.prev(move before)? }
 }
 pub layer OnObjectAccessHookStr: pgapi.object_access_hook_str_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.object_access_hook_str) -> pgapi.Chained fails { aorta.Error } { ran(5)?; h.prev()? }
+    fn call(mut h: pgapi.object_access_hook_str, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(5)?; h.prev(move before)? }
 }
 pub layer OnCheckPassword: pgapi.check_password_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.check_password) -> pgapi.Chained fails { aorta.Error } { ran(6)?; h.prev()? }
+    fn call(mut h: pgapi.check_password, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(6)?; h.prev(move before)? }
 }
 pub layer OnSetRelPathlist: pgapi.set_rel_pathlist_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.set_rel_pathlist) -> pgapi.Chained fails { aorta.Error } { ran(7)?; h.prev()? }
+    fn call(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(7)?; h.prev(move before)? }
 }
 pub layer OnSetJoinPathlist: pgapi.set_join_pathlist_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.set_join_pathlist) -> pgapi.Chained fails { aorta.Error } { ran(8)?; h.prev()? }
+    fn call(mut h: pgapi.set_join_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(8)?; h.prev(move before)? }
 }
 pub layer OnCreateUpperPaths: pgapi.create_upper_paths_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.create_upper_paths) -> pgapi.Chained fails { aorta.Error } { ran(9)?; h.prev()? }
+    fn call(mut h: pgapi.create_upper_paths, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(9)?; h.prev(move before)? }
 }
 @pg.only(min: 15, max: 18)
 pub layer OnGetRelationInfo: pgapi.get_relation_info_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.get_relation_info) -> pgapi.Chained fails { aorta.Error } { ran(10)?; h.prev()? }
+    fn call(mut h: pgapi.get_relation_info, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(10)?; h.prev(move before)? }
 }
 @pg.only(min: 19)
 pub layer OnBuildSimpleRel: pgapi.build_simple_rel_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.build_simple_rel) -> pgapi.Chained fails { aorta.Error } { ran(11)?; h.prev()? }
+    fn call(mut h: pgapi.build_simple_rel, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(11)?; h.prev(move before)? }
 }
 @pg.only(min: 19)
 pub layer OnJoinPathSetup: pgapi.join_path_setup_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.join_path_setup) -> pgapi.Chained fails { aorta.Error } { ran(12)?; h.prev()? }
+    fn call(mut h: pgapi.join_path_setup, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(12)?; h.prev(move before)? }
 }
 @pg.only(min: 19)
 pub layer OnJoinrelSetup: pgapi.joinrel_setup_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.joinrel_setup) -> pgapi.Chained fails { aorta.Error } { ran(13)?; h.prev()? }
+    fn call(mut h: pgapi.joinrel_setup, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(13)?; h.prev(move before)? }
 }
 @pg.only(min: 19)
 pub layer OnPlannerSetup: pgapi.planner_setup_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.planner_setup) -> pgapi.Chained fails { aorta.Error } { ran(14)?; h.prev()? }
+    fn call(mut h: pgapi.planner_setup, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(14)?; h.prev(move before)? }
 }
 @pg.only(min: 19)
 pub layer OnPlannerShutdown: pgapi.planner_shutdown_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.planner_shutdown) -> pgapi.Chained fails { aorta.Error } { ran(15)?; h.prev()? }
+    fn call(mut h: pgapi.planner_shutdown, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(15)?; h.prev(move before)? }
 }
 @pg.only(min: 18)
 pub layer OnExplainPerNode: pgapi.explain_per_node_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.explain_per_node) -> pgapi.Chained fails { aorta.Error } { ran(16)?; h.prev()? }
+    fn call(mut h: pgapi.explain_per_node, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(16)?; h.prev(move before)? }
 }
 @pg.only(min: 18)
 pub layer OnExplainPerPlan: pgapi.explain_per_plan_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.explain_per_plan) -> pgapi.Chained fails { aorta.Error } { ran(17)?; h.prev()? }
+    fn call(mut h: pgapi.explain_per_plan, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(17)?; h.prev(move before)? }
 }
 @pg.only(min: 18)
 pub layer OnExplainValidateOptions: pgapi.explain_validate_options_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.explain_validate_options) -> pgapi.Chained fails { aorta.Error } { ran(18)?; h.prev()? }
+    fn call(mut h: pgapi.explain_validate_options, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(18)?; h.prev(move before)? }
 }
 pub layer OnFmgr: pgapi.fmgr_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.fmgr) -> pgapi.Chained fails { aorta.Error } { ran(19)?; h.prev()? }
+    fn call(mut h: pgapi.fmgr, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } { ran(19)?; h.prev(move before)? }
 }
 pub layer OnNeedsFmgr: pgapi.needs_fmgr_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.needs_fmgr) -> bool fails { aorta.Error } {
+    fn call(mut h: pgapi.needs_fmgr, move before: pgapi.Before) -> bool fails { aorta.Error } {
         ran(20)?
-        let oid = h.fn_oid
-        let before = h.prev()?
-        if before is .Some(_) { ran(40)? }
-        before ?? (act()? == "fmgr" && oid.v >= 16384)
+        let answer = h.prev(move before)?
+        if answer is .Some(_) { ran(40)? }
+        answer ?? (act()? == "fmgr" && h.fn_oid.v >= 16384)
     }
 }
 pub layer OnExecutorCheckPerms: pgapi.ExecutorCheckPerms_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.ExecutorCheckPerms) -> bool fails { aorta.Error } { ran(21)?; h.prev()? ?? true }
+    fn call(mut h: pgapi.ExecutorCheckPerms, move before: pgapi.Before) -> bool fails { aorta.Error } { ran(21)?; h.prev(move before)? ?? true }
 }
 pub layer OnGetAttavgwidth: pgapi.get_attavgwidth_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.get_attavgwidth) -> i32 fails { aorta.Error } { ran(22)?; h.prev()? ?? 0 }
+    fn call(mut h: pgapi.get_attavgwidth, move before: pgapi.Before) -> i32 fails { aorta.Error } { ran(22)?; h.prev(move before)? ?? 0 }
 }
 pub layer OnGetIndexStats: pgapi.get_index_stats_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.get_index_stats) -> bool fails { aorta.Error } { ran(23)?; h.prev()? ?? false }
+    fn call(mut h: pgapi.get_index_stats, move before: pgapi.Before) -> bool fails { aorta.Error } { ran(23)?; h.prev(move before)? ?? false }
 }
 pub layer OnGetRelationStats: pgapi.get_relation_stats_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.get_relation_stats) -> bool fails { aorta.Error } { ran(24)?; h.prev()? ?? false }
+    fn call(mut h: pgapi.get_relation_stats, move before: pgapi.Before) -> bool fails { aorta.Error } { ran(24)?; h.prev(move before)? ?? false }
 }
 pub layer OnRowSecurityPolicyHookPermissive: pgapi.row_security_policy_hook_permissive_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.row_security_policy_hook_permissive, cx: pgapi.MemoryContext) -> Option<view pgapi.List> fails { aorta.Error } { ran(25)?; h.prev(cx)? ?? .None }
+    fn call(mut h: pgapi.row_security_policy_hook_permissive, move before: pgapi.Before, cx: pgapi.MemoryContext) -> Option<view pgapi.List> fails { aorta.Error } { ran(25)?; h.prev(move before, cx)? ?? .None }
 }
 pub layer OnRowSecurityPolicyHookRestrictive: pgapi.row_security_policy_hook_restrictive_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.row_security_policy_hook_restrictive, cx: pgapi.MemoryContext) -> Option<view pgapi.List> fails { aorta.Error } { ran(26)?; h.prev(cx)? ?? .None }
+    fn call(mut h: pgapi.row_security_policy_hook_restrictive, move before: pgapi.Before, cx: pgapi.MemoryContext) -> Option<view pgapi.List> fails { aorta.Error } { ran(26)?; h.prev(move before, cx)? ?? .None }
 }
 pub layer OnExplainGetIndexName: pgapi.explain_get_index_name_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.explain_get_index_name, cx: pgapi.MemoryContext) -> view pgapi.CString fails { aorta.Error } {
+    fn call(mut h: pgapi.explain_get_index_name, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.CString fails { aorta.Error } {
         ran(27)?
-        let id = h.indexId
-        match h.prev(cx)? { .Some(name) => name, .None => pgapi.CString.lent(cx, pgsys.get_rel_name(id)?) }
+        match h.prev(move before, cx)? { .Some(name) => name, .None => pgapi.CString.lent(cx, pgsys.get_rel_name(h.indexId)?) }
     }
 }
 pub layer OnJoinSearch: pgapi.join_search_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.join_search, cx: pgapi.MemoryContext) -> view pgapi.RelOptInfo fails { aorta.Error } {
+    fn call(mut h: pgapi.join_search, move before: pgapi.Before, cx: pgapi.MemoryContext) -> pgapi.Exclusive<pgapi.RelOptInfo> fails { aorta.Error } {
         ran(28)?
-        let (root, levels, rels) = (h.root.raw(), h.levels_needed, match h.initial_rels { .Some(l) => l.raw(), .None => std.ffi.MutPtr.null<pgsys.List>() })
-        match h.prev(cx)? { .Some(rel) => rel, .None => pgapi.RelOptInfo.lent(cx, pgsys.standard_join_search(root, levels, rels)?) }
+        if h.prev(move before, cx)? is .Some(rel) { return move rel }
+        let rels = match h.initial_rels { .Some(l) => l.raw(), .None => std.ffi.MutPtr.null<pgsys.List>() }
+        pgapi.exclusive(pgapi.RelOptInfo.lent(cx, pgsys.standard_join_search(h.root.it().raw(), h.levels_needed, rels)?))
     }
 }
 @pg.only(min: 15, max: 16)
 pub layer OnExplainOneQuery: pgapi.ExplainOneQuery_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.ExplainOneQuery) -> pgapi.Chained fails { aorta.Error } {
+    fn call(mut h: pgapi.ExplainOneQuery, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         ran(29)?
-        let (query, options, es) = (h.query.raw(), h.cursorOptions, h.es.raw())
+        if h.prev(move before)? is .Some(done) { return done }
         let text = match h.queryString { .Some(t) => t.raw(), .None => std.ffi.MutPtr.null() }
-        if h.prev()? is .Some(done) { return done }
-        let plan = pgsys.pg_plan_query(query, text, options, std.ffi.MutPtr.null())?
-        pgsys.ExplainOnePlan(plan, std.ffi.MutPtr.null(), es, text, std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null())?
+        let plan = pgsys.pg_plan_query(h.query.raw(), text, h.cursorOptions, std.ffi.MutPtr.null())?
+        pgsys.ExplainOnePlan(plan, std.ffi.MutPtr.null(), h.es.it().raw(), text, std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null(), std.ffi.MutPtr.null())?
         pgapi.Chained.by_hand()
     }
 }

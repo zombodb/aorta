@@ -204,17 +204,17 @@ Then add this to `src/contacts.blood`:
 ```blood
 /// Refuses a `delete` that has no `where`.
 pub layer Careful: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields, pgsys.Raw } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         let query = h.parse.get()
         if query.commandType == pgsys.CMD_DELETE && query.jointree.read().quals.is_null() {
             fail aorta.Error.new(pgsys.ERRCODE_CARDINALITY_VIOLATION, "this deletes every row: add a WHERE clause")
         }
-        h.prev(cx)?
+        h.prev(move before, cx)?
     }
 }
 ```
 
-There is nothing to register: a `layer` for `pgapi.planner_hook` is found and installed. `h` has the parameters of Postgres's `planner`, and `h.prev(cx)` calls the previous hook, or Postgres itself if there is none.
+There is nothing to register: a `layer` for `pgapi.planner_hook` is found and installed. `h` has the parameters of Postgres's `planner`, and `before` is the previous hook, or Postgres itself if there is none: `h.prev(move before, cx)` calls it.
 
 **`needs`** says what a function uses beyond its parameters. `pgapi.Chain` is the right to call the previous hook, `pgapi.Fields` to read Postgres's structs, and `pgsys.Raw` to follow a bare pointer. So a signature shows what code can do, and `initials` above, which needs nothing, cannot touch the server at all. If you leave one out, the compiler names it. Take out `pgapi.Fields`:
 
@@ -230,18 +230,18 @@ src/contacts.blood:49:21: this call needs `pgapi.Fields`, which the enclosing de
 1 mistake
 ```
 
-**`move`** means that the function takes `h` for itself, and that using it up is the end of it. `h.prev` does that. So a hook that runs the planner twice does not compile. Put `h.prev(cx)?` there two times:
+**`move`** means that the function takes `before` for itself, and that using it up is the end of it. `h.prev` does that. So a hook that runs the planner twice does not compile. Put `h.prev(move before, cx)?` there two times:
 
-<!-- do: sed 's/^        h.prev(cx)?$/        let plan = h.prev(cx)?;&/' kept | tr ';' '\n' > src/contacts.blood -->
+<!-- do: sed 's/^        h.prev(move before, cx)?$/        let plan = h.prev(move before, cx)?;&/' kept | tr ';' '\n' > src/contacts.blood -->
 ```sh
 aorta check
 ```
 ```text
-src/contacts.blood:55:9: use of moved value `h` [use_after_move]
-  55 |         h.prev(cx)?
-     |         ^
-  src/contacts.blood:54:20: `h` moved here
-  hint: use `h` before that. Text, a list and the like can also be moved as a copy, `h.clone()`. What stands for something of Postgres has no copy, and is gone once it is closed or freed
+src/contacts.blood:55:21: use of moved value `before` [use_after_move]
+  55 |         h.prev(move before, cx)?
+     |                     ^
+  src/contacts.blood:54:32: `before` moved here
+  hint: use `before` before that. Text, a list and the like can also be moved as a copy, `before.clone()`. What stands for something of Postgres has no copy, and is gone once it is closed or freed
 
 1 mistake
 ```

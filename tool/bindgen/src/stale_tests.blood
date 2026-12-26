@@ -1,0 +1,175 @@
+/// What earlier calls gave is stale after some calls. Whoever has the thing gets it by a handle, so that Blood sees it.
+namespace bindgen
+
+priv const STALE_HEADER: str = """
+#include "postgres.h"
+#define PG_VERSION_NUM 180007
+typedef struct MemoryContextData { int id; } MemoryContextData;
+typedef MemoryContextData *MemoryContext;
+extern MemoryContext CurrentMemoryContext;
+extern void *MemoryContextAlloc(MemoryContext c, unsigned long n);
+typedef struct Planner { int n; } Planner;
+typedef struct Rel { int n; } Rel;
+typedef struct Item { int n; } Item;
+typedef struct Sheet { int n; } Sheet;
+typedef struct Tree { int n; } Tree;
+typedef struct Pair { int n; } Pair;
+typedef struct Kit { int n; } Kit;
+typedef struct Stub { int n; } Stub;
+extern Rel *planner_rel(Planner *planner, int n);
+extern Item *rel_item(Rel *rel);
+extern void planner_grow(Planner *planner);
+extern void planner_shrink(Planner *planner);
+extern void planner_join(Planner *planner, Rel *rel);
+extern void planner_drop(Planner *planner, Item *item);
+extern void planner_note(Planner *planner, Sheet *sheet);
+extern void rel_grow(Rel *rel);
+extern void rel_shrink(Rel *rel);
+extern void rel_perhaps(Rel *rel);
+extern int rel_read(Rel *rel);
+extern int item_read(Item *item);
+extern Sheet *sheet_first(Planner *planner);
+extern Sheet *sheet_last(Planner *planner);
+extern void sheet_wipe(Sheet *sheet);
+extern Tree *tree_make(void);
+extern Pair *pair_other(Pair *pair);
+extern Kit *kit_make(void);
+extern void kit_free(Kit *kit);
+extern void kit_fill(Kit *kit);
+extern void pair_join(Pair *pair, Pair *other);
+extern void pair_swap(Pair *pair, Pair *other);
+extern void tree_grow(Tree *tree);
+extern Item *tree_item(Tree *tree);
+extern void stub_grow(Stub *stub);
+typedef void (*plan_hook_type)(Planner *planner, Rel *rel, Sheet *sheet, int n);
+extern plan_hook_type plan_hook;
+typedef struct Routine { int (*estimate)(Planner *planner, Rel *rel, Sheet *sheet); int (*pack)(Kit *kit); } Routine;
+"""
+priv const STALE_SERVER: str = """
+#include "access/things.h"
+MemoryContext CurrentMemoryContext;
+void *MemoryContextAlloc(MemoryContext c, unsigned long n) { return 0; }
+Rel *planner_rel(Planner *planner, int n) { return 0; }
+Item *rel_item(Rel *rel) { return 0; }
+void planner_grow(Planner *planner) { }
+void planner_shrink(Planner *planner) { }
+void planner_join(Planner *planner, Rel *rel) { }
+void planner_drop(Planner *planner, Item *item) { }
+void planner_note(Planner *planner, Sheet *sheet) { }
+void rel_grow(Rel *rel) { }
+void rel_shrink(Rel *rel) { }
+void rel_perhaps(Rel *rel) { }
+int rel_read(Rel *rel) { return 0; }
+int item_read(Item *item) { return 0; }
+Sheet *sheet_first(Planner *planner) { return 0; }
+Sheet *sheet_last(Planner *planner) { return 0; }
+void sheet_wipe(Sheet *sheet) { }
+Tree *tree_make(void) { return 0; }
+Pair *pair_other(Pair *pair) { return 0; }
+Kit *kit_make(void) { return 0; }
+void kit_free(Kit *kit) { }
+void kit_fill(Kit *kit) { }
+void pair_join(Pair *pair, Pair *other) { }
+void pair_swap(Pair *pair, Pair *other) { }
+void tree_grow(Tree *tree) { }
+Item *tree_item(Tree *tree) { return 0; }
+void stub_grow(Stub *stub) { }
+plan_hook_type plan_hook;
+"""
+/// One contract. `more` are its fields after the usual ones.
+priv fn rule(name: str, c_type: str, result: str, params: str, more: str) -> str {
+    "{\"majors\":[18],\"function\":\"$name\",\"header\":\"access/things.h\",\"c_type\":\"$c_type\",\"result\":\"$result\",\"state\":\"anytime\",\"state_grade\":\"proved\",\"throws\":\"no\",\"params\":[$params]$more}"
+}
+priv fn thing(name: str, more: str) -> str { "{\"name\":\"$name\",\"null\":\"never\",\"null_grade\":\"proved\"$more}" }
+priv const CHANGES: str = ",\"changes\":true"
+priv fn from(name: str) -> str { ",\"null\":\"never\",\"from\":[\"$name\"]" }
+
+test "what Postgres hands over comes by a handle if calls make its earlier results stale" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let given = [rules.ArgumentClaim { name: "planner", null: "never" }, rules.ArgumentClaim { name: "rel", null: "maybe" }, rules.ArgumentClaim { name: "sheet", null: "never" }]
+        let called = rules.CallbackClaim { majors: [18], callback: "plan_hook", kind: "hook", header: "access/things.h", c_type: "void (Planner *, Rel *, Sheet *, int)", result: "void", state: "transaction", context: "several", critical: "not seen", interrupts_held: "not seen", lwlocks_held: "not seen", error: "may", params: [given[0].clone(), given[1].clone(), given[2].clone(), rules.ArgumentClaim { name: "n" }] }
+        let member = rules.CallbackClaim { callback: "Routine.estimate", kind: "member", needed: "required", c_type: "int (Planner *, Rel *, Sheet *)", result: "value", params: given.to_vec(), ..called.clone() }
+        let owned = rules.CallbackClaim { callback: "Routine.pack", c_type: "int (Kit *)", params: [rules.ArgumentClaim { name: "kit", null: "never" }], ..member.clone() }
+        let lines: Vec<str> = [
+            "{\"format\":1,\"read\":[\"18.1\"],\"modes\":[]}"
+            rule("planner_rel", "Rel *(Planner *, int)", "borrowed", "${thing("planner", "")},{\"name\":\"n\"}", from("planner"))
+            rule("rel_item", "Item *(Rel *)", "borrowed", thing("rel", ""), from("rel"))
+            rule("planner_grow", "void (Planner *)", "void", thing("planner", CHANGES), "")
+            rule("planner_shrink", "void (Planner *)", "void", thing("planner", CHANGES), "")
+            rule("planner_join", "void (Planner *, Rel *)", "void", "${thing("planner", CHANGES)},${thing("rel", "")}", "")
+            rule("planner_drop", "void (Planner *, Item *)", "void", "${thing("planner", CHANGES)},${thing("item", "")}", "")
+            rule("planner_note", "void (Planner *, Sheet *)", "void", "${thing("planner", "")},${thing("sheet", "")}", "")
+            rule("rel_grow", "void (Rel *)", "void", thing("rel", CHANGES), "")
+            rule("rel_shrink", "void (Rel *)", "void", thing("rel", CHANGES), "")
+            rule("rel_perhaps", "void (Rel *)", "void", "{\"name\":\"rel\",\"null\":\"maybe\",\"null_grade\":\"proved\"$CHANGES}", "")
+            rule("rel_read", "int (Rel *)", "value", thing("rel", ""), "")
+            rule("item_read", "int (Item *)", "value", thing("item", ""), "")
+            rule("sheet_first", "Sheet *(Planner *)", "borrowed", thing("planner", ""), from("planner"))
+            rule("sheet_last", "Sheet *(Planner *)", "borrowed", thing("planner", ""), from("planner"))
+            rule("sheet_wipe", "void (Sheet *)", "void", thing("sheet", CHANGES), "")
+            rule("kit_make", "Kit *(void)", "allocated", "", ",\"null\":\"never\"")
+            rule("kit_free", "void (Kit *)", "void", thing("kit", ",\"ends\":\"memory\""), "")
+            rule("kit_fill", "void (Kit *)", "void", thing("kit", CHANGES), "")
+            rule("pair_other", "Pair *(Pair *)", "borrowed", thing("pair", ""), from("pair"))
+            rule("pair_join", "void (Pair *, Pair *)", "void", "${thing("pair", CHANGES)},${thing("other", "")}", "")
+            rule("pair_swap", "void (Pair *, Pair *)", "void", "${thing("pair", CHANGES)},${thing("other", "")}", "")
+            rule("tree_make", "Tree *(void)", "allocated", "", ",\"null\":\"never\"")
+            rule("tree_item", "Item *(Tree *)", "borrowed", thing("tree", ""), from("tree"))
+            rule("stub_grow", "void (Stub *)", "void", thing("stub", CHANGES), "")
+            rule("tree_grow", "void (Tree *)", "void", thing("tree", CHANGES), "")
+            std.json.encode(called)
+            std.json.encode(member)
+            std.json.encode(owned)
+        ]
+        let _ = bind_small(t.path(), Small { headers: [("access/things.h", STALE_HEADER)], server: STALE_SERVER, contracts: std.text.join(lines, "\n") })?
+        let said = blood("check", t.path())?
+        if said != "" { std.sys.Stdio.eprintln(said) }
+        assert said == ""
+        let api = std.sys.Fs.read_text("${t.path()}/out/src/pgapi.blood")?
+        // Two change a planner and none gives one out. Two change a rel, and one finds one. One changes a tree, and one makes one.
+        assert missing(api, """
+fn planner_grow(mut planner: Exclusive<Planner>);
+fn rel_grow(mut rel: Exclusive<Rel>);
+fn rel_read(rel: Rel) -> i32;
+pub fn Backend.planner_rel(planner: Planner, n: i32) -> Exclusive<Rel> from { planner } needs { Backend } {
+pub fn Backend.rel_item(rel: Rel) -> view Item from { rel } needs { Backend } {
+pub fn Backend.tree_make(cx: MemoryContext) -> Exclusive<Tree> from { cx } needs { Backend } {
+fn tree_grow(mut tree: Exclusive<Tree>);
+""") == []
+        // What can come from the planner, also by way of a rel, would still be in use when the planner changes. And an `Option` stays a view.
+        assert missing(api, """
+fn planner_join(planner: Planner, rel: Rel);
+fn planner_drop(planner: Planner, item: Item);
+fn rel_perhaps(rel: Option<view Rel>);
+/// What an earlier call returned from planner is not valid any more after this one. The compiler does not check that.
+/// What an earlier call returned from rel is not valid any more after this one. The compiler does not check that.
+""") == []
+        // More functions find a sheet than change one, so nobody has to write more to read it.
+        assert missing(api, """
+fn sheet_wipe(sheet: Sheet);
+pub fn Backend.sheet_first(planner: Planner) -> view Sheet from { planner } needs { Backend } {
+""") == []
+        // No function finds anything in a stub.
+        assert api.contains("fn stub_grow(stub: Stub);")
+        // No function could take the handle of a pair, since the other argument can come from it.
+        assert missing(api, """
+fn pair_join(pair: Pair, other: Pair);
+pub fn Backend.pair_other(pair: Pair) -> view Pair from { pair } needs { Backend } {
+""") == []
+        // Who makes a kit owns it. A callback that is given one has the same handle, as it is only memory, but does not own it.
+        assert missing(api, """
+pub fn Backend.kit_make(cx: MemoryContext) -> OwnedKit from { cx } needs { Backend } {
+fn kit_fill(mut kit: Handle<Kit>);
+fn pack(mut kit: Handle<Kit>) -> i32 fails { aorta.Error };
+""") == []
+        // A hook and a function in a table get the handles, and what was there before a hook gets them whole.
+        assert missing(api, """
+pub linear struct plan { pub planner: Exclusive<Planner>, pub rel: Option<Exclusive<Rel>>, pub sheet: view Sheet, pub n: i32 }
+fn call(mut h: plan, move before: Before) -> Chained fails { aorta.Error };
+fn plan_hook_prev(move before: Before, mut h: plan) fails { aorta.Error };
+fn estimate(mut planner: Exclusive<Planner>, mut rel: Option<Exclusive<Rel>>, sheet: Sheet) -> i32 fails { aorta.Error };
+""") == []
+    }
+}

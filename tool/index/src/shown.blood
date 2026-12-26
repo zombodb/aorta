@@ -15,7 +15,9 @@ namespace index
 @derive(Eq, Show, std.Json) pub struct Candidate { pub format: u32 = 1, pub event: str = "candidate", pub name: str, pub kind: str, pub signature: str }
 
 /// Operations that others are made of, and what aorta itself calls.
-priv fn inner_part(n: Name) -> bool { n.full.ends_with("_any") || n.full.contains("_calls.") || n.full.contains("_calls_anytime.") || n.full.contains("_table.") || n.full.starts_with("pgsys.h_") || n.full.starts_with("pgapi.Fields.") }
+priv fn inner_part(n: Name) -> bool { n.full.ends_with("_any") || n.full.contains("_calls.") || n.full.contains("_calls_anytime.") || n.full.contains("_table.") || n.full.starts_with("pgsys.h_") || n.full.starts_with("pgapi.Fields.") || of_a_hook(n) }
+/// How the glue makes the parameters of a hook, and puts them away.
+priv fn of_a_hook(n: Name) -> bool { n.full.starts_with("pgapi.") && (n.full.starts_with("pgapi.given_") || n.full.starts_with("pgapi.over_") || n.full.ends_with(".given") || n.full.ends_with(".over")) }
 priv fn rank(n: Name) -> u64 {
     let place: u64 = if n.full.starts_with("pgapi.") { 0 } else if n.full.starts_with("aorta.") { 1 } else { 2 }
     place * 2 + (if n.kind is .Field | .Variant { 1 } else { 0 })
@@ -80,8 +82,10 @@ pub fn claim_for(texts: Contracts, function: str, major: u32) -> Option<rules.Cl
 /// The texts of rules/contracts.jsonl and rules/reviewed.jsonl.
 pub struct Contracts { pub inferred: str, pub reviewed: str = "" }
 
-/// A parameter: its name, its type, and whether the call takes it over.
-priv struct Param { name: str, typ: str, moved: bool }
+/// A parameter: its name, its type, and whether the call takes it over or may change it.
+priv struct Param { name: str, typ: str, moved: bool, changed: bool }
+/// `Exclusive<PlannerInfo>`, also in an `Option`: the only handle to something.
+priv fn is_handle(typ: str) -> bool { let t = typ.strip_prefix("Option<") ?? typ; t.starts_with("Exclusive<") || t.starts_with("Handle<") }
 priv fn params_of(sig: str) -> Vec<Param> {
     let open = sig.find("(") ?? return []
     let end = closing(sig, open) ?? return []
@@ -89,7 +93,7 @@ priv fn params_of(sig: str) -> Vec<Param> {
     for p in parts_in("{${sig[open + 1..end - 1]}}") {
         let colon = p.find(": ") ?? continue
         let name = p[0..colon].clone()
-        out.push(Param { name: (name.strip_prefix("move ") ?? name.strip_prefix("mut ") ?? name).clone(), typ: p[colon + 2..p.len()].clone(), moved: name.starts_with("move ") })
+        out.push(Param { name: (name.strip_prefix("move ") ?? name.strip_prefix("mut ") ?? name).clone(), typ: p[colon + 2..p.len()].clone(), moved: name.starts_with("move "), changed: name.starts_with("mut ") })
     }
     out
 }
@@ -125,6 +129,8 @@ priv fn Names.given_away(x: Names, result: str) -> Vec<Given> {
         if p.contains("view ") || core.len() < 2 { continue }      // `T` is whatever the caller has
         let name = if all.len() == 1 { "r" } else if core.starts_with("Held") { "held" } else { std.text.lower(core) }
         let g = Given { ends: x.enders(core, name), lent: if x.known("pgapi.$core.let_go") { "pgapi.$core.let_go(move $name)" } else { "" }, name, memory: (match x.find("pgapi.$core") { .Some(t) => t.kind == .Struct && !t.sig.contains("linear struct"), .None => false }) }
+        // Nobody has to end the thing itself.
+        if g.ends.is_empty() && g.lent.is_empty() && (p.strip_prefix("Option<") ?? p).starts_with("Exclusive<") && x.known("pgapi.done") { g.ends.push("pgapi.done(move ${g.name})") }
         if !g.ends.is_empty() || !g.lent.is_empty() { out.push(move g) }
     }
     out
@@ -227,6 +233,10 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
             out.rules.push("$what is only memory: it is freed with ${(row_of(n.sig, "from") ?? "its context").replace(", ", " and ")}, or earlier by $by.")
             continue
         }
+        if g.ends.len() == 1 && g.ends[0].starts_with("pgapi.done(") {
+            out.rules.push("$what is the only handle to it, for functions that change it: ${g.name}.it() is the thing itself, for those that only look. The handle has to be put away, or it does not compile: ${g.ends[0]}. Best with `defer`, right after the call.")
+            continue
+        }
         out.rules.push(if g.ends.is_empty() { "$what is yours, and has to be ended, for which pgapi has no function: `${g.lent}` gives the pointer for one of pgsys." }
             else { "$what is yours, and has to be ended, or it does not compile: ${std.text.join(g.ends[0..std.num.min(g.ends.len(), 3)].to_vec(), ", or ")}.${if g.chosen() { "" } else { " Best with `defer`, right after the call." }}" })
     }
@@ -244,6 +254,7 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
     for p in params_of(n.sig) {
         let said: Vec<str> = []
         if p.moved { said.push("is taken over: it ends with this call") }
+        if p.changed && is_handle(p.typ) { out.rules.push("The call can change what ${p.name} stands for, so it takes the only handle to it. What you got from ${p.name} before cannot be used afterwards, or it does not compile: get it again.") }
         if p.typ.starts_with("Option<") { said.push("can be .None, for NULL") }
         if c is .Some(k) { if k.params.find({ a => a.name == p.name }) is .Some(a) {
             if !typed && a.null == "never" { said.push("must not be NULL") }
@@ -280,7 +291,7 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
     let mark = if n.sig.contains("fails {") && !fails_of(n).is_empty() { "?" } else { "" }
     let block = !all.is_empty() && is_block(all[all.len() - 1])
     let plain = if block { all[0..all.len() - 1].to_vec() } else { all.clone() }
-    let args = [if p.moved && !dotted { "move ${p.name}" } else { p.name.clone() } for p in (if dotted { plain[1..plain.len()].to_vec() } else { plain.clone() })]
+    let args = [if p.moved && !dotted { "move ${p.name}" } else if p.changed { "mut ${p.name}" } else { p.name.clone() } for p in (if dotted { plain[1..plain.len()].to_vec() } else { plain.clone() })]
     let call = "${if dotted { "${all[0].name}.$owner" } else { n.full.clone() }}(${std.text.join(args, ", ")})${if block { " { ${takes_of(params_of(n.sig))}=> () }" } else { "" }}$mark"
     let owned: Vec<Given> = if n.full.starts_with("std.") { [] } else { x.given_away(given) }
     let end = if owned.is_empty() || owned[0].memory { "" } else { owned[0].line() }
@@ -293,8 +304,10 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
         let core = core_of(p.typ)
         if core == "MemoryContext" { out.call.push("// ${p.name}: a parameter `cx: pgapi.MemoryContext` of your function, or pgapi.here().cx()"); continue }
         if core == "CString" { out.call.push("// ${p.name}: cx.c_string(text)?"); continue }
+        if p.changed && is_handle(p.typ) && x.known("pgapi.exclusive") { out.call.push("// ${p.name}: what a hook, a callback or another call gave as `${p.typ}`, declared with `mut`; or pgapi.${if p.typ.contains("Handle<") { "handle" } else { "exclusive" }}(p), where p is a pgapi.$core that nothing else uses, with pgsys.Raw") ; continue }
         let from = if n.full.starts_with("pgapi.") && x.known("pgapi.$core") { x.lenders(core) } else { "" }
         if !from.is_empty() { out.call.push("// ${p.name}: $from"); continue }
+        if n.full.starts_with("pgapi.") && core.len() > 1 && (x.all.any { m => m.sig.contains("Exclusive<$core>") && !of_a_hook(m) }) { out.call.push("// ${p.name}: x.it(), where x is what a hook, a callback or another call gave as `Exclusive<$core>`"); continue }
         for f in ["pgapi.$core.lent", "pgapi.lent_$core"] { if n.full.starts_with("pgapi.") && x.find(f) is .Some(l) { out.call.push("// ${p.name}: $f(cx, p), where p is a ${params_of(l.sig)[1].typ} that lasts as long as cx") } }
     }
     let needs: Vec<str> = []
@@ -380,6 +393,23 @@ test "a function with an owner, and what is not known" {
     assert x.named("nothing").is_empty() && claim_for(contracts, "table_try", 17).is_none()
     assert s.unchecked[1].contains("Nobody has reviewed them")
     let whole = "{\"c_type\":\"Relation (Oid)\",\"documents\":[\"Close it.\"],\"evidence\":[{\"file\":\"a.c\",\"symbol\":\"table_try\"}],\"function\":\"table_try\",\"majors\":[18],\"set\":{\"result\":\"owned\",\"release\":[\"table_close\"]},\"whole\":true}\n"
+    x.read("pgapi.blood", """
+        namespace pgapi
+        pub fn exclusive<T: ?Discard>(x: view T) -> Exclusive<T> from { x } needs { pgsys.Raw } {
+        pub fn done<T: ?Discard>(move x: Exclusive<T>) {
+        pub linear struct Plan { priv first: u8 }
+        pub fn given_hook(move rel: Exclusive<Rel>) -> hook {
+        pub service Transaction {
+            fn plan_rel(mut plan: Exclusive<Plan>, n: i32) -> Exclusive<Rel> from { plan };
+            fn plan_read(plan: Plan);
+        }
+        """, false)
+    let handle = x.shown(x.named("plan_rel")[0], contracts, 18)
+    assert handle.rules.any { r => r.starts_with("The call can change what plan stands for, so it takes the only handle to it. What you got from plan before cannot be used afterwards") }
+    assert handle.rules.any { r => r.starts_with("The result is the only handle to it, for functions that change it: r.it() is the thing itself") }
+    assert handle.call[0..2] == ["let r = pgapi.Transaction.plan_rel(mut plan, n)", "defer pgapi.done(move r)"]
+    assert handle.call[2].starts_with("// plan: what a hook, a callback or another call gave as `Exclusive<Plan>`")
+    assert x.shown(x.named("plan_read")[0], contracts, 18).call[1] == "// plan: x.it(), where x is what a hook, a callback or another call gave as `Exclusive<Plan>`"
     let read = x.shown(found[0], Contracts { inferred, reviewed: whole }, 18)
     assert read.rules[read.rules.len() - 1] == "These rules were read from the C code." && read.unchecked.len() == 1
 }

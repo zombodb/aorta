@@ -16,13 +16,13 @@ pub layer Changed: callbacks.DefineCustomBoolVariable_assign_hook needs { pgapi.
 }
 
 pub layer Hide: pgapi.planner_hook needs { pgapi.Chain, pgapi.Transaction, pgapi.Backend, pgsys.Raw, callbacks.query_tree_walker_impl_walker_given } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         // Postgres's own checks of foreign keys must see every row, or a cascade would leave some behind.
         if !pgapi.Backend.InNoForceRLSOperation() && aorta.c_text(pgsys.GetConfigOption(text(c"hidden.show"), false, false)?.raw()) == "off" {
             let mark = Mark { column: text(c"deleted_at") }
             let _ = visit(std.ffi.MutPtr.from_raw(h.parse.raw().raw()), mut mark)?
         }
-        h.prev(cx)?
+        h.prev(move before, cx)?
     }
 }
 

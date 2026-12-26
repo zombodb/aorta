@@ -8,9 +8,9 @@ pub fn plugin(cb: std.ffi.MutPtr<pgsys.OutputPluginCallbacks>) needs { pgapi.Out
     cb.write(pgapi.OutputPluginCallbacks_table.fill(cb.read()))
 }
 pub layer Changes: pgapi.OutputPluginCallbacks_calls {
-    fn begin_cb(ctx: pgapi.LogicalDecodingContext, txn: pgapi.ReorderBufferTXN) { }
-    fn change_cb(ctx: pgapi.LogicalDecodingContext, txn: pgapi.ReorderBufferTXN, relation: pgapi.Relation, change: pgapi.ReorderBufferChange) { }
-    fn commit_cb(ctx: pgapi.LogicalDecodingContext, txn: pgapi.ReorderBufferTXN, commit_lsn: pgsys.XLogRecPtr) { }
+    fn begin_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, txn: pgapi.ReorderBufferTXN) { }
+    fn change_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, txn: pgapi.ReorderBufferTXN, relation: pgapi.Relation, change: pgapi.ReorderBufferChange) { }
+    fn commit_cb(mut ctx: pgapi.Exclusive<pgapi.LogicalDecodingContext>, txn: pgapi.ReorderBufferTXN, commit_lsn: pgsys.XLogRecPtr) { }
 }
 
 @pg.test(conf: "wal_level=logical, output_plugin_libraries=runtime_tests") pub fn decodes_with_a_plugin() needs { aorta.testing.Server } fails { aorta.Error } {

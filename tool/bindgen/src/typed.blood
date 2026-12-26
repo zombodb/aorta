@@ -64,7 +64,7 @@ fn Plan.field(p: Plan, kind: str) -> str { if p.shapes.get_view(kind) is .Some(s
 fn Plan.only(p: Plan, kind: str) -> str { if p.changing(kind) && !p.is_plain(kind) { p.field(kind) } else { "" } }
 /// The same for what goes with its memory context, so that nobody has to end it.
 fn Plan.handle(p: Plan, kind: str) -> str { if p.changing(kind) && p.is_plain(kind) { p.field(kind) } else { "" } }
-priv fn Plan.is_plain(p: Plan, kind: str) -> bool { if p.shapes.get_view(kind) is .Some(s) { s.groups.is_empty() } else { true } }
+fn Plan.is_plain(p: Plan, kind: str) -> bool { if p.shapes.get_view(kind) is .Some(s) { s.groups.is_empty() } else { true } }
 
 fn Module.leave(mut m: Module, name: str, why: str) { m.left_out.push("$name: $why") }
 
@@ -217,6 +217,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
                 else if words.len() == 3 && k.guards.find_index({ g => g.constant == words[1] }) is .Some(g) { t = "$kind${k.guards[g].suffix}" }
                 else if (a.filled == "object" || changes) && s.plan.changing(kind) { how = "mut "; t = if s.plan.is_plain(kind) { "Handle<$kind>" } else { "Exclusive<$kind>" } }
                 else if a.filled == "object" || changes && k.single() { how = "mut " }
+                else if !lasting.contains(a.name) && s.plan.changes_handle(s.names, c, i) { how = "mut "; t = "Exclusive<$kind>" }
                 else if a.changes is .Some(true) { c_changes = name.clone() }
                 else if a.filled == "filled" { t = "${kind}Filled" }
             }
@@ -273,7 +274,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
         }
         "allocated" if is_pointer => {
             m.thing(base, below.result)
-            o.core = "view $base"
+            o.core = s.plan.given(base)
             if shape.frees != "" { o.core = s.plan.owned(base, shape.frees); m.kinds.insert(o.core.clone(), Held.Owner { inner: base.clone(), modes: [], linear: false, only: s.plan.handle(base) }) }
         }
         _ if replaced != "" => {
@@ -281,7 +282,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
             o.core = s.plan.owned(base, shape.frees)
             m.kinds.insert(o.core.clone(), Held.Owner { inner: base.clone(), modes: [], linear: false, only: s.plan.handle(base) })
         }
-        _ => if below.result == "pgsys.Datum" { o.core = "LentDatum" } else if is_pointer { m.thing(base, below.result); o.core = "view $base" } else { o.core = below.result.clone(); borrows = false }
+        _ => if below.result == "pgsys.Datum" { o.core = "LentDatum" } else if is_pointer { m.thing(base, below.result); o.core = s.plan.given(base) } else { o.core = below.result.clone(); borrows = false }
     }
     // New memory lasts as long as the context it is in.
     o.in_context = borrows && (c.result == "allocated" || c.from.contains("(the context)") || c.result == "static" || c.result == "owned" && shape.leased && o.lenders.is_empty())
@@ -308,7 +309,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
     if o.in_context { o.arguments.push(Argument { name: "cx", how: "", typ: "MemoryContext" }); o.lenders.push("cx") }
     o.gives_thing = borrows
     if !borrows { o.lenders = [] }
-    if borrows && o.core.starts_with("view ") && o.lenders.is_empty() { m.leave(c.function, "nothing says what its result is part of"); return }
+    if borrows && (o.core.starts_with("view ") || o.core.starts_with("Exclusive<")) && o.lenders.is_empty() { m.leave(c.function, "nothing says what its result is part of"); return }
 
     for x in lasting { o.about.push("    /// OPEN: how long it keeps $x.\n") }
     for x in kept_open { o.about.push("    /// OPEN: it keeps a pointer to $x, which it also changes, and nobody has read for how long.\n") }
@@ -528,7 +529,7 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
             // Only code with `pgsys.Raw` can use a bare address, so it calls C itself.
             if o.is_bare { services.push("$about$start${spelled_out("${head.signature(" needs { $state, pgsys.Raw }", false)} {\n$before${body.replace("\n    ", "\n")[4..body.replace("\n    ", "\n").len()]}}\n", o.name)}"); continue }
             if section.takes(o.function, "${part(state, inside.len())}.${o.name}()") { inside.push(o.plain(behind, body)); m.left_out.push("${o.name}: `critical` does it"); continue }
-            let passed = [if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } for a in o.arguments]
+            let passed = [if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } for a in o.taken()]
             services.push("$about$start${spelled_out("${head.signature(" needs { $state }", false)} {\n$before    ${o.opened("${part(state, inside.len())}.${o.name}(${std.text.join(passed, ", ")})${if o.throws { "?" } else { "" }}")}\n}\n", o.name)}")
             inside.push(o.plain(behind, body))
         }

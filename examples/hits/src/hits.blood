@@ -18,16 +18,16 @@ const NAME: u64 = 64                                    // bytes, with the zero 
 fn text(s: std.ffi.CStr) -> std.ffi.MutPtr<u8> needs { std.Unsafe } { std.ffi.MutPtr.from_raw(s.as_ptr()) }
 
 pub layer Ask: pgapi.shmem_request_hook needs { Settings, pgapi.Chain, pgapi.Backend, pgsys.Raw } {
-    fn call(move h: pgapi.shmem_request) -> pgapi.Chained fails { aorta.Error } {
+    fn call(mut h: pgapi.shmem_request, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         let here = aorta.here()
         pgapi.Backend.RequestAddinShmemSpace(pgapi.Backend.hash_estimate_size(Settings.max().to_i64(), std.mem.size_of<Counter>())?)?
         pgapi.Backend.RequestNamedLWLockTranche(pgapi.CString.lent(here, text(c"hits")), 1)?
-        h.prev()?
+        h.prev(move before)?
     }
 }
 pub layer Make: pgapi.shmem_startup_hook needs { Settings, pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.shmem_startup) -> pgapi.Chained fails { aorta.Error } {
-        let done = h.prev()?
+    fn call(mut h: pgapi.shmem_startup, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let done = h.prev(move before)?
         let _ = found()?
         done
     }
