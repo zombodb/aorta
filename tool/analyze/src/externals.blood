@@ -20,7 +20,7 @@ abort abs accept accept4 access acos acosh aligned_alloc asctime asctime_r asin 
 backtrace backtrace_symbols backtrace_symbols_fd bcmp bind bzero calloc cbrt ceil chdir chmod chown clearerr clock clock_gettime
 close closedir closelog connect copyfile copy_file_range cos cosh ctime ctime_r difftime dirfd dlclose dlerror dlopen dlsym dup dup2
 epoll_create epoll_create1 epoll_ctl epoll_wait erf erfc eventfd execl execv execve execvp exit _exit _Exit exp expm1 explicit_bzero
-fabs fallocate fchmod fchown fclose fcntl fdatasync fdopen feof ferror fflush fgetc fgets fileno floor flock fmod fopen fork
+fabs fallocate fchmod fchown fclose fcntl fdatasync fdopen feof ferror fflush fgetc fgets fileno floor flock fls fmod fopen fork
 fprintf fputc fputs fread free freeaddrinfo freeifaddrs freelocale freopen frexp fscanf fseek fseeko fstat fstatat fsync ftell ftello
 ftruncate fwrite gai_strerror getaddrinfo getauxval getc getchar getcwd getegid getenv geteuid getgid getgrgid getgrnam gethostname
 getifaddrs getnameinfo getopt getopt_long getpagesize getpeereid getpeername getpgrp getpid getppid getpwnam getpwuid getpwuid_r
