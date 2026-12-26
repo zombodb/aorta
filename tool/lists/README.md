@@ -13,6 +13,7 @@ Each `TREE` is a source tree. It need not be built, and no compiler reads it: th
 15 16 17 18 19	Query.rtable	RangeTblEntry *
 15 16 17 18 19	PlannedStmt.subplans	Plan * or NULL
 15 16 17 18 19	lappend(datum)	T *
+15 16 17 18 19	list_copy()	T
 15 16 17 18 19	ExecutorCheckPerms_hook(#0)	RangeTblEntry *
 15 16 17 18 19	Query.setOperations	is SetOperationStmt *
 ```
@@ -26,7 +27,7 @@ Each `TREE` is a source tree. It need not be built, and no compiler reads it: th
 | `evidence.blood` | Goes through each function: what `lappend` and `list_make` put into a list, as what `lfirst`, `linitial`, `foreach_node` and the others are read, and from where to where a list goes |
 | `decide.blood` | One answer for each list |
 
-`T *` is whatever the caller has: every `T *` of one function is the same type, and `U *` is another one. `or NULL`: some elements are NULL. `#0` is the first parameter of a callback. `is` stands before a field `Node *`, which holds one node and no list.
+`T` is whatever the caller has: every `T` of one function is the same type, and `U` is another one. `T *` is no number, since the function takes the elements for pointers. `or NULL`: some elements are NULL. `#0` is the first parameter of a callback. `is` stands before a field `Node *`, which holds one node and no list.
 
 What readers and writers say of a list itself counts first. Where nobody says anything, the answer comes from the lists that go in or out: `select_rtable_names_for_explain` returns a field into which another function puts what `pstrdup` gave.
 

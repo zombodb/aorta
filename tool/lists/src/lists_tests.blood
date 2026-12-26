@@ -12,6 +12,8 @@ const LISTS: str = """
     extern bool list_member(const List *list, const void *datum);
     extern void list_tidy(List *list);
     extern void list_tidier(List *list);
+    extern void list_free(List *list);
+    extern void list_free_deep(List *list);
     static inline void *list_nth(const List *list, int n) { return lfirst(list_nth_cell(list, n)); }
     static inline ListCell *list_nth_cell(const List *list, int n) { return &list->elements[n]; }
     static inline int list_length(const List *l) { return l ? l->length : 0; }
@@ -23,6 +25,9 @@ const LISTS_CODE: str = """
     List *list_concat(List *list1, const List *list2) { if (list1 == NIL) return list_copy(list2); memcpy(&list1->elements[list1->length], &list2->elements[0], 8); return list1; }
     List *list_minus(const List *list1, const List *list2) { List *result = NIL; foreach(cell, list1) { if (!list_member(list2, lfirst(cell))) result = lappend(result, lfirst(cell)); } return result; }
     bool list_member(const List *list, const void *datum) { foreach(cell, list) { if (equal(lfirst(cell), datum)) return true; } return false; }
+    static void list_free_private(List *list, bool deep) { if (deep) { for (int i = 0; i < list->length; i++) pfree(lfirst(&list->elements[i])); } pfree(list); }
+    void list_free(List *list) { list_free_private(list, false); }
+    void list_free_deep(List *list) { list_free_private(list, true); }
     void list_tidier(List *list) { ListCell *all = list->elements; int i = 0; while (all[i].oid_value) i++; }
     void list_tidy(List *list) { int i = 0; while (list->elements[i].oid_value) i++; }
     """
@@ -152,7 +157,9 @@ test "what only an extension reads can be something else in another" {
 }
 test "the functions of lists themselves take any, and give the same" {
     let all = read()
-    for home in ["lappend(list)", "lappend(datum)", "lappend()", "list_copy(oldlist)", "list_copy()", "list_concat(list1)", "list_concat(list2)", "list_concat()", "list_nth(list)", "list_nth()", "list_length(l)", "list_minus(list1)", "list_minus()"] { assert all.lookup(home) == .Some("T *") }
+    for home in ["list_copy(oldlist)", "list_copy()", "list_concat(list1)", "list_concat(list2)", "list_concat()", "list_length(l)", "list_nth_cell(list)", "list_free(list)"] { assert all.lookup(home) == .Some("T") }
+    // These take the elements for pointers, so a list of numbers will not do.
+    for home in ["lappend(list)", "lappend(datum)", "lappend()", "list_nth(list)", "list_nth()", "list_minus(list1)", "list_minus()", "list_member(list)", "list_free_deep(list)"] { assert all.lookup(home) == .Some("T *") }
     assert all.lookup("list_minus(list2)") == .Some("U *") && all.lookup("lappend_oid(list)") == .Some("Oid") && all.lookup("list_tidy(list)") == .Some("Oid") && all.lookup("list_tidier(list)") == .Some("Oid")
     // No body here says what this one does.
     assert all.lookup("list_copy_deep()") == .Some("") && all.lookup("list_member(datum)").is_none()

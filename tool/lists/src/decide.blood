@@ -152,8 +152,10 @@ pub fn Source.public_answers(s: Source, e: Evidence) -> Map<str, str> {
         let result = s.results.lookup(name) ?? continue
         if s.same.get_view(name) is .Some(groups) {
             for g in 0..groups.len() {
+                // Nothing that the call gives says what is in its result.
+                let alone = groups[g].slots.len() == 1 && groups[g].slots[0] == RESULT
                 for k in groups[g].slots {
-                    let a = if groups[g].typ is .Some(t) { t.name.clone() } else { "${["T", "U", "V", "W"][std.num.min(g, 3)]} *" }
+                    let a = if groups[g].typ is .Some(t) { t.name.clone() } else if alone { "" } else { "${["T", "U", "V", "W"][std.num.min(g, 3)]}${if groups[g].pointers { " *" } else { "" }}" }
                     if k == RESULT { out.insert("$name()", a) } else if k < params.len() { out.insert("$name(${params[k].name})", a) }
                 }
             }

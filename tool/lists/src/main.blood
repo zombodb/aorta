@@ -9,7 +9,7 @@ priv struct Options {
 }
 
 priv const PLACES: str = "src/include src/backend src/pl contrib src/test/modules"
-pub const TITLE: str = "# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element. `T *` is any that the call chooses. `is` stands before what one `Node *` points at."
+pub const TITLE: str = "# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element. `T` is any that the call chooses, and `T *` any but a number. `is` stands before what one `Node *` points at."
 
 priv fn read_version(tree: str, why: str) -> (u32, Map<str, str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, base.Stop, std.Malformed } {
     let configure = std.sys.Fs.read_text("$tree/configure")?

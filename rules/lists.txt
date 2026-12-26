@@ -1,4 +1,4 @@
-# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element. `T *` is any that the call chooses. `is` stands before what one `Node *` points at.
+# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element. `T` is any that the call chooses, and `T *` any but a number. `is` stands before what one `Node *` points at.
 15 16 17 18 19	A_ArrayExpr.elements	Node *
 15 16 17 18 19	A_Expr.name	String *
 15 16 17 18 19	A_Indirection.indirection	Node *
@@ -1078,10 +1078,10 @@
 15 16 17 18 19	find_mergeclauses_for_outer_pathkeys(pathkeys)	PathKey *
 15 16 17 18 19	find_mergeclauses_for_outer_pathkeys(restrictinfos)	RestrictInfo *
 15 16 17 18 19	find_nonnullable_vars()	Node * or NULL
-15 16 17 18 19	for_both_cell_setup(list1)	T *
-15 16 17 18 19	for_both_cell_setup(list2)	U *
-15 16 17 18 19	for_each_cell_setup(lst)	T *
-15 16 17 18 19	for_each_from_setup(lst)	T *
+15 16 17 18 19	for_both_cell_setup(list1)	T
+15 16 17 18 19	for_both_cell_setup(list2)	U
+15 16 17 18 19	for_each_cell_setup(lst)	T
+15 16 17 18 19	for_each_from_setup(lst)	T
 15 16 17 18 19	func_get_detail(fargnames)	char *
 15 16 17 18 19	func_get_detail(fargs)	Node *
 15 16 17 18 19	func_get_detail(funcname)	String *
@@ -1212,13 +1212,13 @@
 15 16 17 18 19	list_append_unique_ptr()	T *
 15 16 17 18 19	list_append_unique_ptr(datum)	T *
 15 16 17 18 19	list_append_unique_ptr(list)	T *
-15 16 17 18 19	list_cell_number(l)	T *
-15 16 17 18 19	list_concat()	T *
-15 16 17 18 19	list_concat(list1)	T *
-15 16 17 18 19	list_concat(list2)	T *
-15 16 17 18 19	list_concat_copy()	T *
-15 16 17 18 19	list_concat_copy(list1)	T *
-15 16 17 18 19	list_concat_copy(list2)	T *
+15 16 17 18 19	list_cell_number(l)	T
+15 16 17 18 19	list_concat()	T
+15 16 17 18 19	list_concat(list1)	T
+15 16 17 18 19	list_concat(list2)	T
+15 16 17 18 19	list_concat_copy()	T
+15 16 17 18 19	list_concat_copy(list1)	T
+15 16 17 18 19	list_concat_copy(list2)	T
 15 16 17 18 19	list_concat_unique()	T *
 15 16 17 18 19	list_concat_unique(list1)	T *
 15 16 17 18 19	list_concat_unique(list2)	T *
@@ -1231,29 +1231,28 @@
 15 16 17 18 19	list_concat_unique_ptr()	T *
 15 16 17 18 19	list_concat_unique_ptr(list1)	T *
 15 16 17 18 19	list_concat_unique_ptr(list2)	T *
-15 16 17 18 19	list_copy()	T *
-15 16 17 18 19	list_copy(oldlist)	T *
-15 16 17 18 19	list_copy_deep()	U *
+15 16 17 18 19	list_copy()	T
+15 16 17 18 19	list_copy(oldlist)	T
 15 16 17 18 19	list_copy_deep(oldlist)	T *
-15 16 17 18 19	list_copy_head()	T *
-15 16 17 18 19	list_copy_head(oldlist)	T *
-15 16 17 18 19	list_copy_tail()	T *
-15 16 17 18 19	list_copy_tail(oldlist)	T *
+15 16 17 18 19	list_copy_head()	T
+15 16 17 18 19	list_copy_head(oldlist)	T
+15 16 17 18 19	list_copy_tail()	T
+15 16 17 18 19	list_copy_tail(oldlist)	T
 15 16 17 18 19	list_deduplicate_oid(list)	Oid
 15 16 17 18 19	list_delete()	T *
 15 16 17 18 19	list_delete(list)	T *
-15 16 17 18 19	list_delete_cell()	T *
-15 16 17 18 19	list_delete_cell(list)	T *
-15 16 17 18 19	list_delete_first()	T *
-15 16 17 18 19	list_delete_first(list)	T *
-15 16 17 18 19	list_delete_first_n()	T *
-15 16 17 18 19	list_delete_first_n(list)	T *
+15 16 17 18 19	list_delete_cell()	T
+15 16 17 18 19	list_delete_cell(list)	T
+15 16 17 18 19	list_delete_first()	T
+15 16 17 18 19	list_delete_first(list)	T
+15 16 17 18 19	list_delete_first_n()	T
+15 16 17 18 19	list_delete_first_n(list)	T
 15 16 17 18 19	list_delete_int()	int
 15 16 17 18 19	list_delete_int(list)	int
-15 16 17 18 19	list_delete_last()	T *
-15 16 17 18 19	list_delete_last(list)	T *
-15 16 17 18 19	list_delete_nth_cell()	T *
-15 16 17 18 19	list_delete_nth_cell(list)	T *
+15 16 17 18 19	list_delete_last()	T
+15 16 17 18 19	list_delete_last(list)	T
+15 16 17 18 19	list_delete_nth_cell()	T
+15 16 17 18 19	list_delete_nth_cell(list)	T
 15 16 17 18 19	list_delete_oid()	Oid
 15 16 17 18 19	list_delete_oid(list)	Oid
 15 16 17 18 19	list_delete_ptr()	T *
@@ -1270,9 +1269,9 @@
 15 16 17 18 19	list_difference_ptr()	T *
 15 16 17 18 19	list_difference_ptr(list1)	T *
 15 16 17 18 19	list_difference_ptr(list2)	U *
-15 16 17 18 19	list_free(list)	T *
+15 16 17 18 19	list_free(list)	T
 15 16 17 18 19	list_free_deep(list)	T *
-15 16 17 18 19	list_head(l)	T *
+15 16 17 18 19	list_head(l)	T
 15 16 17 18 19	list_insert_nth()	T *
 15 16 17 18 19	list_insert_nth(datum)	T *
 15 16 17 18 19	list_insert_nth(list)	T *
@@ -1286,13 +1285,8 @@
 15 16 17 18 19	list_intersection_int()	int
 15 16 17 18 19	list_intersection_int(list1)	int
 15 16 17 18 19	list_intersection_int(list2)	int
-15 16 17 18 19	list_last_cell(list)	T *
-15 16 17 18 19	list_length(l)	T *
-15 16 17 18 19	list_make1_impl()	T *
-15 16 17 18 19	list_make2_impl()	T *
-15 16 17 18 19	list_make3_impl()	T *
-15 16 17 18 19	list_make4_impl()	T *
-15 16 17 18 19	list_make5_impl()	T *
+15 16 17 18 19	list_last_cell(list)	T
+15 16 17 18 19	list_length(l)	T
 15 16 17 18 19	list_member(list)	T *
 15 16 17 18 19	list_member_int(list)	int
 15 16 17 18 19	list_member_oid(list)	Oid
@@ -1300,14 +1294,14 @@
 16 17 18 19	list_member_xid(list)	xid
 15 16 17 18 19	list_nth()	T *
 15 16 17 18 19	list_nth(list)	T *
-15 16 17 18 19	list_nth_cell(list)	T *
+15 16 17 18 19	list_nth_cell(list)	T
 15 16 17 18 19	list_nth_int(list)	int
 15 16 17 18 19	list_nth_oid(list)	Oid
-15 16 17 18 19	list_second_cell(l)	T *
-15 16 17 18 19	list_sort(list)	T *
-15 16 17 18 19	list_tail(l)	T *
-15 16 17 18 19	list_truncate()	T *
-15 16 17 18 19	list_truncate(list)	T *
+15 16 17 18 19	list_second_cell(l)	T
+15 16 17 18 19	list_sort(list)	T
+15 16 17 18 19	list_tail(l)	T
+15 16 17 18 19	list_truncate()	T
+15 16 17 18 19	list_truncate(list)	T
 15 16 17 18 19	list_union()	T *
 15 16 17 18 19	list_union(list1)	T *
 15 16 17 18 19	list_union(list2)	T *
@@ -1320,7 +1314,7 @@
 15 16 17 18 19	list_union_ptr()	T *
 15 16 17 18 19	list_union_ptr(list1)	T *
 15 16 17 18 19	list_union_ptr(list2)	T *
-15 16 17 18 19	lnext(l)	T *
+15 16 17 18 19	lnext(l)	T
 15 16 17 18 19	local_relopts.options	local_relopt *
 15 16 17 18 19	logicalrep_read_truncate()	Oid
 15 16 17 18 19	logicalrep_workers_find()	LogicalRepWorker *
