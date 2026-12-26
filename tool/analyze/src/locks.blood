@@ -26,6 +26,12 @@ pub struct Holding {
     /// The functions that put a lock in the list, the parameter that is the lock, and the one that says how. Their types are
     /// those of a lock and of the names of the modes.
     pub takers: Vec<(u64, u64, u64)> = []
+    /// For each of them, the modes in which nobody else can hold the lock. See modes.blood.
+    pub alone: Vec<Vec<i64>> = []
+    /// The functions that answer whether this process holds a lock: the parameter that is the lock, and the one that says how.
+    pub askers: Map<u64, (u64, Option<u64>)> = Map.new()
+    /// The lock that a caller must have for a parameter. See needs.blood.
+    pub wanted: Map<(u64, u64), Vec<Wanted>> = Map.new()
 }
 
 /// A way to the end of the function, or something that happens to a lock.
@@ -57,6 +63,11 @@ priv fn Graph.lock_name(g: Graph, id: u64, m: Mark) -> str { g.lock_said(id, m.l
 /// What is stored beside `at`: a parameter that says how the lock is taken.
 priv fn beside(t: Terms, s: Steps, at: u64) -> Option<u64> {
     for b in s.blocks { for m in b.moves { if m is .Store { at: next, is, .. } && t.nodes[next] is .Offset { of, .. } && of == at && t.nodes[is] is .Param(_) { return .Some(is) } } }
+    .None
+}
+/// How many bytes further on that is.
+priv fn beside_by(t: Terms, s: Steps, at: u64) -> Option<i64> {
+    for b in s.blocks { for m in b.moves { if m is .Store { at: next, is, .. } && t.nodes[next] is .Offset { of, by } && of == at && t.nodes[is] is .Param(_) { return .Some(by) } } }
     .None
 }
 
@@ -528,7 +539,36 @@ fn Graph.find_locks(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: 
     for id in 0..count { for b in all[id].blocks { for m in b.moves {
         if k.does(t, id, all[id], m) is .Some(mark) && mark.taken && t.nodes[mark.lock] is .Param(l) && t.nodes[mark.mode] is .Param(p) { k.held.takers.push((id, l, p)) }
     } } }
+    for l in k.lists {
+        let how: Option<i64> = .None
+        for s in all { for b in s.blocks { for m in b.moves { if m is .Store { at, width: 64, .. } && t.nodes[at] is .Index { of, .. } && of == l.array && beside_by(t, s, at) is .Some(by) { how = .Some(by) } } } }
+        let how = how ?? continue
+        for id in 0..count { if asks_for(mut t, all[id], l.array, how, l.counter, g.functions[id].params.len()) is .Some(a) { k.held.askers.insert(id, a) } }
+    }
+    for (id, l, p) in k.held.takers.clone() {
+        let found: Vec<Vec<i64>> = []
+        for b in all[id].blocks { for m in b.moves {
+            let .Call { function, args, .. } = m else { continue }
+            let .Some(lock) = args.find_index({ a => a != UNNAMED && t.nodes[a] == .Param(l) }) else { continue }
+            let .Some(mode) = args.find_index({ a => a != UNNAMED && t.nodes[a] == .Param(p) }) else { continue }
+            let one = alone_in(mut t, all[function], lock, mode, args.len())
+            if !one.is_empty() && !found.contains(one) { found.push(one) }
+        } }
+        k.held.alone.push(if found.len() == 1 { found[0].clone() } else { [] })
+    }
     k.held
+}
+
+/// The names of the modes in which whoever holds a lock is alone.
+priv fn Graph.alone(g: Graph) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..g.holding.takers.len() {
+        let (f, _, p) = g.holding.takers[i]
+        let types = g.types.params.lookup(g.functions[f].name) ?? []
+        for n in g.holding.alone[i] { if p < types.len() && g.types.constant(types[p], n) is .Some(name) && !out.contains(name) { out.push(name) } }
+    }
+    out.sort()
+    out
 }
 
 /// How a lock is taken, as C calls it.
@@ -555,6 +595,15 @@ pub fn Graph.lock_claims(g: Graph, id: u64) -> (Vec<rules.LockClaim>, bool) {
         only_if.sort()
         out.push(rules.LockClaim { lock, does: if f.mark.taken { "takes" } else { "gives back" }, mode: if f.mark.taken { g.mode_name(id, f.mark.mode) } else { "" }, only_if, maybe: if maybe { .Some(true) } else { .None }, by: g.functions[f.mark.by].name.clone() })
     }
+    // Who asserts that the lock is held has to be called with it. What only may be asserted is left out, as in `assert_claims`.
+    for c in g.demands.clauses[id] {
+        let .Some((which, mode)) = g.holding.asked(g.terms, c.demand) else { continue }
+        let guards = [g.said(id, y) ?? "" for y in g.terms.lists[c.guards]]
+        if c.weak || guards.contains("") { more = true; continue }
+        let .Some(lock) = g.lock_said(id, which) else { more = true; continue }
+        guards.sort()
+        out.push(rules.LockClaim { lock, does: "needs", mode: match mode { .Some(m) => g.mode_name(id, m), .None => "" }, only_if: guards, by: g.functions[c.why.by].name.clone() })
+    }
     let (zero, other) = (g.holding.after[id].0.clone(), g.holding.after[id].1.clone())
     for (answer, marks, against) in [("0", zero.clone(), other.clone()), ("other", other.clone(), zero.clone())] {
         for m in marks {
@@ -562,7 +611,7 @@ pub fn Graph.lock_claims(g: Graph, id: u64) -> (Vec<rules.LockClaim>, bool) {
             let .Some(lock) = g.lock_said(id, m.lock) else { more = true; continue }
             if !m.sure && m.by != id { more = true; continue }
             let both = against.any({ x => x.lock == m.lock && x.taken && x.sure == m.sure })
-            let one = rules.LockClaim { lock, does: "holds after", mode: g.mode_name(id, m.mode), answer: if both { "" } else { answer.clone() }, maybe: if m.sure { .None } else { .Some(true) }, by: g.functions[m.by].name.clone() }
+            let one = rules.LockClaim { lock, does: "holds after", mode: g.mode_name(id, m.mode), alone: if m.sure && m.mode != UNNAMED && g.terms.nodes[m.mode] is .Param(_) { g.alone() } else { [] }, answer: if both { "" } else { answer.clone() }, maybe: if m.sure { .None } else { .Some(true) }, by: g.functions[m.by].name.clone() }
             if !out.any({ x => x.does == one.does && x.lock == one.lock && x.answer == one.answer && x.maybe == one.maybe && x.mode == one.mode }) { out.push(one) }
         }
     }
@@ -582,6 +631,8 @@ pub fn Graph.locks_in_words(g: Graph, id: u64) -> str {
     for (when, marks) in [("", if zero == other { zero.clone() } else { [] }), (" after 0", if zero == other { [] } else { zero.clone() }), (" after another answer", if zero == other { [] } else { other.clone() })] {
         for m in marks { out.push("  leaves ${g.lock_name(id, m)} ${if m.taken { "held" } else { "free" }}$when${if m.sure { "" } else { ", perhaps" }}\n") }
     }
+    if g.holding.askers.lookup(id) is .Some((l, m)) { out.push("  answers whether ${g.functions[id].params[l]} is held${if m is .Some(q) { " in mode ${g.functions[id].params[q]}" } else { "" }}\n") }
+    if g.holding.takers.find_index({ k => k.0 == id }) is .Some(i) { for n in g.holding.alone[i] { out.push("  whoever has it in mode $n is alone\n") } }
     if g.holding.open[id] { out.push("  may do more with locks\n") }
     out
 }

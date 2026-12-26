@@ -357,6 +357,12 @@ priv fn Terms.changed(mut t: Terms, x: u64, once: bool, change: (Terms, u64) -> 
     y
 }
 
+/// `x` with `is` in place of its part `part`.
+pub fn Terms.with_part(mut t: Terms, x: u64, part: u64, is: u64) -> u64 {
+    let known: Map<u64, u64> = Map.new()
+    t.changed(x, false, { t, y => if y == part { .New(is) } else { .Same } }, mut known)
+}
+
 /// Whether the value `v` is somewhere in `x`.
 pub fn Terms.has(t: Terms, x: u64, v: u64) -> bool {
     if !t.open[x] { return false }
