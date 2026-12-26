@@ -196,7 +196,7 @@ priv fn base_trait(b: str, mut done: Set<str>, mut code: str) {
 }
 
 /// The types `name` begins with, outermost first, ending in `NodeTag`. Empty if it is not a node.
-priv fn bases_of(m: headers.Model, name: str) -> Vec<str> {
+fn bases_of(m: headers.Model, name: str) -> Vec<str> {
     let out: Vec<str> = []
     let at = name.clone()
     loop {

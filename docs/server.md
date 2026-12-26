@@ -85,29 +85,56 @@ So code that compiles can still use such a function wrongly. Before you rely on 
 
 ## What a `List` holds
 
-C does not say it, and neither does the type: `pgsys.list_nth` gives an address, and one that is read as the wrong thing ends the server process. `aorta show` says what Postgres itself puts into a list and takes out of it, for a field, a parameter or a result:
-
-```text
-$ aorta show Query.rtable
-  - It is a List of `RangeTblEntry *`. That is how Postgres's own source uses it.
-$ aorta show select_rtable_names_for_explain
-  - The result is a List of `char *`. That is how Postgres's own source uses it.
-```
-
-So an element of `rtable` is a `pgsys.RangeTblEntry`:
+In C a `List *` does not say what is in it, and reading one as the wrong thing ends the server process. In `pgapi` it says so: `rtable` of a `Query` is a `pgapi.List<pgapi.RangeTblEntry>`, and `find_all_inheritors` gives a list of `pgsys.Oid`. To put anything else into one, or to read it as something else, does not compile.
 
 ```blood
-fn first_table(query: std.ffi.MutPtr<pgsys.Query>) -> pgsys.Oid needs { pgsys.Raw } fails { aorta.Error } {
-    let t: std.ffi.MutPtr<pgsys.RangeTblEntry> = std.ffi.MutPtr.from_raw(pgsys.list_nth(query.read().rtable, 0)?.raw())
-    t.read().relid
+/// The tables that a query reads, also those in its subqueries.
+fn tables(q: view pgapi.Query) -> Vec<pgsys.Oid> needs { pgapi.Fields } {
+    let found: Vec<pgsys.Oid> = []
+    let .Some(all) = q.rtable() else { return found }
+    for i in 0..all.len() {
+        let t = all.at(i)
+        if t.get().rtekind == pgsys.RTE_RELATION { found.push(t.get().relid) }
+        if t.subquery() is .Some(sub) { for o in tables(sub) { found.push(o) } }
+    }
+    found
 }
 ```
 
-Three things to know:
+- **Each field that points to a node or a list has a function**: `q.rtable()`, `q.jointree()`, `t.subquery()`. It follows the pointer, and the result is `.None` for NULL. All it needs is `pgapi.Fields`. Do not keep what it gives while you call something that changes the field.
+- **The empty list of Postgres is NULL**, so here it is `.None`, both where you get a list and where you pass one.
+- **A list can have NULLs in it.** Where Postgres's source shows that, the type is `pgapi.List<pgapi.Nullable<pgapi.Plan>>`, and `l.at_or_null(i)` asks you to test.
 
-- **`char *` and `String *` are not the same.** A `String` is a node with a `char *` in it, `sval`.
-- **`Node *`** means nodes of several kinds, or that nobody can say which. Ask with `pgsys.cast`, which looks at the tag of the node.
-- Where `show` says nothing about a list, nothing is known. An element can be NULL in some lists, and `show` does not say that either: `select_rtable_names_for_explain` has a NULL for each table that the plan does not use.
+| | a list of nodes | a list of numbers | copies |
+|---|---|---|---|
+| read one | `l.at(i)` | `l.number(i)` | nothing |
+| to a `Vec` | `l.to_vec()` | `l.numbers()` | 8 bytes for each node, its pointer, or 4 for each number |
+| from a `Vec` or an array | `pgapi.List.from<pgapi.Var>(cx, xs)?` | `pgapi.List.from_numbers<pgsys.Oid>(cx, xs)?` | 8 bytes for each. The nodes stay where they are |
+
+The functions of C are there as well: `pgapi.Backend.lappend(move l, x, cx)?` takes only what the list holds.
+
+**A node of any kind** is a `pgapi.Node`. Ask what it is. Extensions can add nodes of their own, so there is always something else:
+
+```blood
+fn columns(l: view pgapi.List<pgapi.Node>) -> i32 needs { pgapi.Fields } {
+    let n: i32 = 0
+    for i in 0..l.len() { if l.at(i).to<pgapi.Var>() is .Some(v) { n += 1 } else if l.at(i).to<pgapi.Const>() is .Some(c) {} else { return -1 } }
+    n
+}
+```
+
+The other way needs no question: `v.as_node()` is a `Var` as a node, `l.nodes()` a list of them as a list of nodes, and `l.nullable()` a list for a function that also takes one with NULLs.
+
+**A plain `pgapi.List`** is one of which nobody knows what it holds. It can be passed on, and nothing can be read from it. If you know better, say so with `pgapi.List.of<pgapi.Var>(l)`, which needs `pgsys.Raw`: if you are wrong, the server process ends.
+
+What a list holds comes from a program that reads how Postgres uses it. Where different kinds go in, or where it depends on the phase of a query, the type is the wider one. In `pgsys` a list is still an address, and `aorta show` says what it holds:
+
+```text
+$ aorta show pgsys.Query.rtable
+  - It is a List of `RangeTblEntry *`. That is how Postgres's own source uses it.
+```
+
+`char *` and `String *` are not the same there: a `String` is a node with a `char *` in it, `sval`.
 
 ## The address of a C function
 

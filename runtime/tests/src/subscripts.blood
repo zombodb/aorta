@@ -20,7 +20,7 @@ pub fn six_subscript(cx: aorta.Context, _unused: std.ffi.MutPtr<()>) -> std.ffi.
 }
 pub layer SixSubscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExecSteps_table, pgsys.Raw } {
     /// The subscript becomes an int4, and so does the result.
-    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List, pstate: pgapi.ParseState, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
+    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List<pgapi.A_Indices>, pstate: pgapi.ParseState, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
         let (s, p, int4) = (sbsref.raw(), pstate.raw(), pgsys.Oid { v: pgsys.INT4OID.to_u32() })
         if isSlice { fail aorta.Error.new(pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "a six has no slices") }
         if indirection.raw().read().length != 1 { fail aorta.Error.new(pgsys.ERRCODE_ARRAY_SUBSCRIPT_ERROR, "a six has one subscript") }

@@ -6,12 +6,12 @@ pub fn bloodstore_subscript(cx: aorta.Context, _unused: std.ffi.MutPtr<()>) -> s
     // Of a map that is NULL every value is NULL, and no key makes reading fail. Assigning to a key that is NULL does.
     cx.place(pgapi.SubscriptRoutines_table.fill(pgsys.SubscriptRoutines { fetch_strict: true, fetch_leakproof: true, ..cx.zeroed<pgsys.SubscriptRoutines>()?.read() }))?
 }
-pub layer Subscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExecSteps_table, pgsys.Raw } {
+pub layer Subscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExecSteps_table, pgapi.Fields, pgsys.Raw } {
     /// There is one subscript, and it is a text. So is what it gives.
-    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List, pstate: pgapi.ParseState, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
+    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List<pgapi.A_Indices>, pstate: pgapi.ParseState, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
         let (s, p, text) = (sbsref.raw(), pstate.raw(), pgsys.Oid { v: pgsys.TEXTOID.to_u32() })
-        if isSlice || indirection.raw().read().length != 1 { fail wrong_at(p, std.ffi.MutPtr.from_raw(indirection.raw().raw()), pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "bloodstore allows only one subscript")? }
-        let written = std.ffi.MutPtr.from_raw<pgsys.A_Indices>(pgsys.list_nth(indirection.raw(), 0).raw()).read().uidx
+        if isSlice || indirection.len() != 1 { fail wrong_at(p, std.ffi.MutPtr.from_raw(indirection.raw().raw()), pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "bloodstore allows only one subscript")? }
+        let written = indirection.at(0).get().uidx
         let e = pgsys.transformExpr(p, written, p.read().p_expr_kind)?
         let e = pgsys.coerce_to_target_type(p, e, pgsys.exprType(e)?, text, -1, pgsys.COERCION_ASSIGNMENT, pgsys.COERCE_IMPLICIT_CAST, -1)?
         if e.is_null() { fail wrong_at(p, written, pgsys.ERRCODE_DATATYPE_MISMATCH, "bloodstore subscript must have type text")? }

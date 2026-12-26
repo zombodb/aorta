@@ -1,6 +1,6 @@
 # lists
 
-Works out what each `List` of Postgres holds, such as `RangeTblEntry *` in `Query.rtable`. The headers say it in comments at best, and a program that reads a `char *` as a `String *` crashes. The result is `rules/lists.txt`, which `aorta show` prints. It runs when Aorta is developed, never on a user's machine.
+Works out what each `List` of Postgres holds, such as `RangeTblEntry *` in `Query.rtable`. The headers say it in comments at best, and a program that reads a `char *` as a `String *` crashes. The result is `rules/lists.txt`. `bindgen` makes the types of `pgapi` from it, `List<RangeTblEntry>`, and `aorta show` prints it for `pgsys`. It runs when Aorta is developed, never on a user's machine.
 
 ```sh
 cd tool && blood build lists.main --release -o lists.out

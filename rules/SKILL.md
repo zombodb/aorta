@@ -34,7 +34,7 @@ infer -> pick -> read -> refute -> import and test -> sample -> repair the analy
 | [`instead.txt`](instead.txt) | what to write in Blood for a macro that cannot be a function; `aorta show` prints it | by hand |
 | [`since.txt`](since.txt) | the symbols that each minor added to the server | `tool/linux/since` |
 | [`core.txt`](core.txt) | the few macros and functions that the runtime itself needs | by hand |
-| [`lists.txt`](lists.txt) | what each `List` holds: a field, a parameter or a result. `aorta show` prints it | `tool/lists`, never by hand |
+| [`lists.txt`](lists.txt) | what each `List` holds, and what a `Node *` that is always one kind points at: a field, a parameter, a result, or a parameter of a callback. In `pgapi` it becomes the type, `List<RangeTblEntry>`, and with `or NULL` a `List<Nullable<..>>`. A list without a line stays the plain `List`, from which nothing can be read | `tool/lists`, never by hand |
 
 The answers are a file of their own, so that a new analysis never loses one. Nothing joins the two on disk: `bindgen` reads both.
 

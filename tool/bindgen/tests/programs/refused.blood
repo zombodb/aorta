@@ -391,3 +391,36 @@ pub fn columns_after_release() needs { pgapi.Transaction } fails { aorta.Error }
     pgapi.Transaction.ReleaseTupleDesc(move d)
     pgapi.Transaction.DecrTupleDescRefCount(move d)
 }
+
+// one kind of node put into a list of another: type_mismatch
+pub fn a_const_among_variables(all: pgapi.OwnedList<pgapi.Var>, c: view pgapi.Const, cx: view pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.lappend(move all, c, cx)? }
+// an OID put into a list of integers: type_mismatch
+pub fn an_oid_among_integers(all: pgapi.OwnedList<i32>, o: pgsys.Oid, cx: view pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.lappend_oid(move all, o, cx)? }
+// a NULL put into a list whose readers do not look for one: type_mismatch
+pub fn a_null_among_variables(all: pgapi.OwnedList<pgapi.Var>, cx: view pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.lappend(move all, .None, cx)? }
+// an element read as another kind: type_mismatch
+pub fn a_table_read_as_a_column(q: view pgapi.Query) needs { pgapi.Fields } { if q.rtable() is .Some(all) { let t: view pgapi.TargetEntry = all.at(0) } }
+// a list of numbers read as pointers: trait_impl
+pub fn an_integer_read_as_a_pointer(all: view pgapi.List<i32>) needs { pgapi.Fields } { let x = all.at(0) }
+// a list of nodes read as numbers: type_argument
+pub fn a_node_read_as_a_number(all: view pgapi.List<pgapi.Var>) needs { pgapi.Fields } { let x = all.numbers() }
+// an element of a list of which nobody knows what it holds: trait_impl
+pub fn an_element_of_a_plain_list(all: view pgapi.List) needs { pgapi.Fields } { let x = all.at(0) }
+// a plain list given for one that says what it holds: type_mismatch
+pub fn a_plain_list_for_a_typed_one(all: view pgapi.List, cx: view pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.extract_actual_clauses(.Some(all), false, cx)? }
+// the word that it holds this, by one who does not answer for it: service_wiring
+pub fn the_word_of_nobody(all: view pgapi.List) needs { pgapi.Fields } { let x = pgapi.List.of<pgapi.Var>(all) }
+// a list with NULLs read as if it had none: trait_impl
+pub fn a_hole_read_as_a_plan(p: view pgapi.PlannedStmt) needs { pgapi.Fields } { if p.subplans() is .Some(all) { let x = all.at(0) } }
+// a node taken for a kind that has no tag of its own, so nobody can ask for it: trait_impl
+pub fn a_node_as_a_base(n: view pgapi.Node) needs { pgapi.Fields } { let x = n.to<pgapi.Plan>() }
+// a node of any kind given for one kind, without asking: type_mismatch
+pub fn a_node_not_asked(all: view pgapi.List<pgapi.Node>) needs { pgapi.Fields } { let v: view pgapi.Var = all.at(0) }
+// an element that outlives its list: view_escapes
+pub fn an_element_without_its_list(cx: view pgapi.MemoryContext, all: view pgapi.List<pgapi.Var>) -> view pgapi.Var from { cx } needs { pgapi.Fields } { all.at(0) }
+// a list that outlives what it holds: view_escapes
+pub fn a_list_without_its_elements(cx: view pgapi.MemoryContext, v: view pgapi.Var) -> Option<view pgapi.List<pgapi.Var>> from { cx } needs { pgapi.Backend } fails { aorta.Error } { pgapi.List.from<pgapi.Var>(cx, [v])? }
+// a callback that takes the tables it is given for their numbers: type_mismatch
+pub layer Misread: pgapi.FdwRoutine_ExecForeignTruncate_calls {
+    fn ExecForeignTruncate(rels: Option<view pgapi.List<pgsys.Oid>>, behavior: u32, restart_seqs: bool) fails { aorta.Error } {}
+}

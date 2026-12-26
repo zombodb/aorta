@@ -118,7 +118,7 @@ pub fn a_bitmap(cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.B
     pgapi.Backend.tbm_free(move tbm)
 }
 /// `lappend` takes the list and gives it back.
-pub fn a_list_that_grows(cx: view pgapi.MemoryContext) -> Option<pgapi.OwnedList> from { cx } needs { pgapi.Backend } fails { aorta.Error } {
+pub fn a_list_that_grows(cx: view pgapi.MemoryContext) -> Option<pgapi.OwnedList<i32>> from { cx } needs { pgapi.Backend } fails { aorta.Error } {
     let all = pgapi.Backend.lappend_int_from_none(0, cx)?
     for i in 1i32..3i32 { all = pgapi.Backend.lappend_int(move all, i, cx)? }
     .Some(all)
@@ -142,4 +142,48 @@ pub fn ended_and_left(library: view pgapi.CString, function: view pgapi.CString,
     let p = pgapi.Transaction.CreateParallelContext(library, function, 2)?
     pgapi.Backend.DestroyParallelContext(move p)
     let _ = pgapi.Backend.makeStringInfo(cx)?
+}
+
+/// The list of a query has the tables of it, and a loop over it copies nothing.
+pub fn the_tables(q: view pgapi.Query) -> u64 needs { pgapi.Fields } {
+    let .Some(tables) = q.rtable() else { return 0 }
+    let n: u64 = 0
+    for i in 0..tables.len() { let t: view pgapi.RangeTblEntry = tables.at(i); if t.subquery() is .Some(sub) { n += the_tables(sub) } else { n += 1 } }
+    n
+}
+/// A list of one kind of node grows by that kind, and is one of nodes, and a plain one, wherever that is asked for.
+pub fn variables(cx: view pgapi.MemoryContext) -> i32 needs { pgapi.Fields, pgapi.Backend, pgapi.Transaction } fails { aorta.Error } {
+    let v = pgapi.Backend.makeVar(1, 1, pgsys.Oid { v: 23 }, -1, pgsys.Oid { v: 0 }, 0, cx)?
+    let all = pgapi.Backend.lappend_from_none(v, cx)?
+    all = pgapi.Backend.lappend(move all, v, cx)?
+    let list: view pgapi.List<pgapi.Var> = all.list()
+    let _ = columns_of(list.nodes())
+    pgapi.Backend.list_length(.Some(list.plain()))
+}
+/// What is in a list goes into a `Vec`, and back into a list.
+pub fn there_and_back(cx: view pgapi.MemoryContext, vars: view pgapi.List<pgapi.Var>, ids: view pgapi.List<pgsys.Oid>) needs { pgapi.Fields, pgapi.Backend } fails { aorta.Error } {
+    let all: Vec<view pgapi.Var> = vars.to_vec()
+    let _: Option<view pgapi.List<pgapi.Var>> = pgapi.List.from<pgapi.Var>(cx, all)?
+    let numbers: Vec<pgsys.Oid> = ids.numbers()
+    let _: Option<view pgapi.List<pgsys.Oid>> = pgapi.List.from_numbers<pgsys.Oid>(cx, numbers)?
+}
+/// Of a node of any kind one asks what it is, and there is always something else.
+pub fn columns_of(all: view pgapi.List<pgapi.Node>) -> i32 needs { pgapi.Fields } {
+    let n: i32 = 0
+    for i in 0..all.len() { let x = all.at(i); if x.to<pgapi.Var>() is .Some(v) { n += v.get().varattno.to_i32() } else if x.to<pgapi.Const>() is .Some(_) { n += 1 } else { n -= 1 } }
+    n
+}
+/// The empty list is `.None`, and where C puts NULLs into a list, reading it says so.
+pub fn holes(p: view pgapi.PlannedStmt) -> u64 needs { pgapi.Fields } {
+    let .Some(plans) = p.subplans() else { return 0 }
+    let n: u64 = 0
+    for i in 0..plans.len() { if plans.at_or_null(i) is .None { n += 1 } }
+    n
+}
+/// A callback gets lists that say what they hold.
+pub layer Emptied: pgapi.FdwRoutine_ExecForeignTruncate_calls needs { pgapi.Fields, pgapi.Transaction } {
+    fn ExecForeignTruncate(rels: Option<view pgapi.List<pgapi.Relation>>, behavior: u32, restart_seqs: bool) fails { aorta.Error } {
+        let .Some(all) = rels else { return }
+        for i in 0..all.len() { let _ = pgapi.Transaction.RelationGetNumberOfBlocksInFork(all.at(i), 0)? }
+    }
 }

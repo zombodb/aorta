@@ -2,7 +2,7 @@
 namespace bindgen
 
 /// Headers besides `postgres.h`, the C file that is the server, and what else a request can say.
-pub struct Small { pub headers: Vec<(str, str)>, pub server: str = "", pub rules: str = "", pub flags: Vec<str> = [], pub contracts: str = "", pub reviewed: str = "", pub macros: str = "", pub more: More = More {} }
+pub struct Small { pub headers: Vec<(str, str)>, pub server: str = "", pub rules: str = "", pub flags: Vec<str> = [], pub contracts: str = "", pub lists: str = "", pub reviewed: str = "", pub macros: str = "", pub more: More = More {} }
 
 priv const POSTGRES_H: str = """
 #pragma once
@@ -20,7 +20,7 @@ extern int always_too(void);
 """
 priv const AORTA_H: str = "#include \"postgres.h\"\n#define AORTA_WRAP(...) __VA_ARGS__; return NULL\n"
 /// As much of `runtime/aorta` as generated code names.
-priv const AORTA_BLOOD: str = "namespace aorta\npub extern service Core { fn aorta_fault() = \"aorta_fault\"; @c_symbol(\"aorta_slot\") fn slot() -> std.ffi.MutPtr<u64>; }\npub fn waiting() -> std.ffi.MutPtr<()> { std.ffi.MutPtr.null() }\npub struct Error { }\npub fn ok(e: u64) fails { Error } { if e != 0 { fail Error {} } }\n"
+priv const AORTA_BLOOD: str = "namespace aorta\npub extern service Core { fn aorta_fault() = \"aorta_fault\"; @c_symbol(\"aorta_slot\") fn slot() -> std.ffi.MutPtr<u64>; }\npub fn waiting() -> std.ffi.MutPtr<()> { std.ffi.MutPtr.null() }\npub struct Error { }\npub fn ok(e: u64) fails { Error } { if e != 0 { fail Error {} } }\n@derive(Copy) @repr(C) priv struct Slice<T> { v: [T] }\npub fn lend_slice<L: ?Discard, T: Copy>(at: L, p: u64, n: u64) -> [T] from { at } needs { std.Unsafe } { std.ffi.Ptr.from_raw<Slice<T>>(p).read().v }\n"
 
 /// Bindings in DIR/out, as `bind` makes them. The result is its warnings.
 pub fn bind_small(dir: str, s: Small) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {
@@ -37,7 +37,7 @@ pub fn bind_small(dir: str, s: Small) -> Vec<str> needs { std.sys.Fs, std.sys.Pr
     bind(request(dir, s))?
 }
 pub fn request(dir: str, s: Small) -> Request {
-    Request { major: 18, out: "$dir/out", include_dir: "$dir/inc", postgres: "$dir/postgres", cppflags: s.flags.clone(), fixed: ["$dir/fixed", "bindgen/base"], rules: s.rules.clone(), contracts: s.contracts.clone(), macros: s.macros.clone(), more: s.more.clone(), reviewed: s.reviewed.clone() }
+    Request { major: 18, out: "$dir/out", include_dir: "$dir/inc", postgres: "$dir/postgres", cppflags: s.flags.clone(), fixed: ["$dir/fixed", "bindgen/base"], rules: s.rules.clone(), contracts: s.contracts.clone(), lists: s.lists.clone(), macros: s.macros.clone(), more: s.more.clone(), reviewed: s.reviewed.clone() }
 }
 
 pub fn cc(args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {

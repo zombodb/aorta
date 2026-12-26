@@ -17,7 +17,9 @@ pub fn bindings(p: base.Paths, i: postgres.Install, more: bindgen.More) -> Bindi
     let reviewed = base.read("${base.above(p.rules)}/reviewed.jsonl")?
     parts.push(base.read(p.rules)?)
     parts.push(contracts.clone())
+    let lists = base.read("${base.above(p.rules)}/lists.txt")?
     parts.push(reviewed.clone())
+    parts.push(lists.clone())
     let macros = base.read("${base.above(p.rules)}/macros.txt")?
     parts.push(macros.clone())
     let asan = std.sys.Env.var("AORTA_ASAN") is .Some(_)
@@ -29,7 +31,7 @@ pub fn bindings(p: base.Paths, i: postgres.Install, more: bindgen.More) -> Bindi
         for f in included(clang, i, more)? { parts.push(f.clone()); parts.push(base.read(f)?) }
     }
     let dir = "${p.shared}/bindings/${base.key_of(parts)}"
-    let r = bindgen.Request { major: i.major.to_u64(), out: dir.clone(), include_dir: i.include_dir.clone(), postgres: "${i.bin}/postgres", cppflags: i.cppflags.clone(), fixed: p.fixed.clone(), rules: base.read(p.rules)?, clang: clang.clone(), macros, contracts, reviewed, more: more.clone() }
+    let r = bindgen.Request { major: i.major.to_u64(), out: dir.clone(), include_dir: i.include_dir.clone(), postgres: "${i.bin}/postgres", cppflags: i.cppflags.clone(), fixed: p.fixed.clone(), rules: base.read(p.rules)?, clang: clang.clone(), macros, contracts, reviewed, lists, more: more.clone() }
     let b = Bindings { dir: dir.clone(), flags: r.flags(), blood: p.run_blood_with(clang, []) }
     if asan { for f in ASAN { b.flags.push(f.clone()) } }
     let _ = base.once(dir) {

@@ -15,7 +15,7 @@ pub struct Typed {
 }
 
 /// What the generator knows of one install.
-struct Install { names: Names, plan: Plan, bound: Map<str, Below> }
+struct Install { names: Names, plan: Plan, bound: Map<str, Below>, lists: Lists }
 
 /// The module as it grows.
 struct Module {
@@ -283,6 +283,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
         }
         _ => if below.result == "pgsys.Datum" { o.core = "LentDatum" } else if is_pointer { m.thing(base, below.result); o.core = "view $base" } else { o.core = below.result.clone(); borrows = false }
     }
+    m.hold(s, mut o, c, types, result)
     // New memory lasts as long as the context it is in.
     o.in_context = borrows && (c.result == "allocated" || c.from.contains("(the context)") || c.result == "static" || c.result == "owned" && shape.leased && o.lenders.is_empty())
     if is_true_or_false(c) && c.params.find_index({ a => a.filled == "object" }) is .Some(i) { o.object = rules.argument_name(c.params[i].name); o.filled = "${s.names.kind(types[i])}Filled"; borrows = true }
@@ -362,6 +363,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
         first.arguments = [o.arguments[i].clone() for i in 0..o.arguments.len() if i != at]
         first.lenders = [l.clone() for l in o.lenders if l != o.arguments[at].name]
         first.gives = [match g { .Given(i) => if i == at { Give.Null } else if i > at { Give.Given(i - 1) } else { Give.Given(i) }, _ => g.clone() } for g in o.gives]
+        first.settle()
         m.operations.push(first)
     }
     if moded || ends_moded != "" { m.with_modes(mut o, bounds, moded, ends_moded) }
@@ -496,43 +498,48 @@ fn in_parts(name: str, inside: Vec<(str, str)>) -> str {
 }
 
 /// `all` is what is known of every major, and `major` the one to write the module for.
-pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>, all: Vec<rules.Contracts>, major: u32, more: Vec<headers.Function>, callbacks: Vec<rules.CallbackClaim>) -> Typed {
+pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>, all: Vec<rules.Contracts>, major: u32, more: Vec<headers.Function>, callbacks: Vec<rules.CallbackClaim>, lists: str) -> Typed {
     let .Some(own) = all.find_index({ v => rules.major_of(v.version) == major }) else { return Typed { text: "", left_out: ["pgapi: nothing is known about Postgres $major"], full: 0, partial: 0, callbacks: [], misfits: [] } }
     let below = bound_functions(headers_, facts, bound, more)
     let Fitting { claims, report } = fitting(headers_, facts, below, more, all, own)
     let names = Names.new(headers_, all)
-    let s = Install { plan: plan(names, all, claims), names: move names, bound: move below }
+    let planned = plan(names, all, claims)
+    let s = Install { lists: read_lists(lists, major, headers_, facts, names, planned), plan: move planned, names: move names, bound: move below }
     let m = Module { used: Set.new(), kinds: Map.new(), c_types: Map.new(), begun: Set.new(), operations: [], generic: "", left_out: [], full: 0, partial: 0 }
     m.thing("MemoryContext", "std.ffi.MutPtr<pgsys.MemoryContextData>")
+    m.all_nodes(s, headers_, facts)
     for c in claims { m.offer(s, c) }
     let (called, pieces) = m.callbacks(s, headers_, facts, callbacks)
     let types = m.types(s, all[own].modes)
+    types = "$THINGS$types${m.elements(headers_, facts)}"
 
     let direct = ""
     let services = ""
     let names_ = SERVICES.split_whitespace()
     for at in 0..names_.len() {
         let state = names_[at].clone()
-        let inside: Vec<(str, str)> = []
+        let inside: Vec<(str, str)> = if at == 0 && m.used.contains(THE_LIST) { making_lists(facts) } else { [] }
         for o in m.operations {
             if o.service != at { continue }
             let why = ""
-            let behind = if o.is_bare { o.clone() } else { o.unlent() }
+            let behind = if o.is_bare { o.clone() } else { o.erased().unlent() }
             let body = behind.body(m.kinds, s.bound.get_view(o.function) ?? continue, mut direct, mut why)
             if body == "" { m.left_out.push("${o.name}: $why"); services.push("// Left out: ${o.name}: $why\n"); continue }
             let (head, before) = if o.loans.is_empty() { (o.clone(), "") } else { o.lending() }
             let about = o.about.replace("    ///", "///")
-            let start = "pub fn $state.${o.name}"
+            let start = "pub fn $state.${o.name}${o.type_parameters()}"
             // Only code with `pgsys.Raw` can use a bare address, so it calls C itself.
             if o.is_bare { services.push("$about$start${spelled_out("${head.signature(" needs { $state, pgsys.Raw }", false)} {\n$before${body.replace("\n    ", "\n")[4..body.replace("\n    ", "\n").len()]}}\n", o.name)}"); continue }
-            let passed = [if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } for a in o.arguments]
-            services.push("$about$start${spelled_out("${head.signature(" needs { $state }", false)} {\n$before    ${o.opened("${part(state, inside.len())}.${o.name}(${std.text.join(passed, ", ")})${if o.throws { "?" } else { "" }}")}\n}\n", o.name)}")
+            let passed: Vec<str> = []
+            for a in o.arguments { let (open, given) = m.erase(o, a); before.push(open); passed.push(given) }
+            services.push("$about$start${spelled_out("${head.signature(" needs { $state }", false)} {\n$before    ${o.given_back("${part(state, inside.len())}.${o.name}(${std.text.join(passed, ", ")})${if o.throws { "?" } else { "" }}")}\n}\n", o.name)}")
             inside.push(("    fn ${o.name}${behind.signature("", false)};\n", "    fn ${o.name}${behind.signature("", true)} {\n$body    }\n"))
         }
         if at == 2 && inside.is_empty() { continue }
         services.push(in_parts(state, inside))
     }
     services.push(m.getting(headers_))
+    services.push(m.nodes_within(s, headers_, facts))
     let text = "${HEAD}$SUPPORT$types"
     if direct != "" { text.push("/// Calls that write into Blood variables.\npub extern service Direct {\n$direct}\n") }
     text.push(called)
@@ -546,13 +553,12 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
     Typed { text: move text, left_out: m.left_out.clone(), full: m.full, partial: m.partial, callbacks: move pieces, misfits: move report }
 }
 
-/// What is in the struct of a handle, of which there are only views. The `Cell` tells the compiler that others change what is
-/// there: C, and writes through `raw()`. Without it a release build drops such a write.
-const BEHIND: str = "{ priv first: std.cell.Cell<u8> }"
+/// What is in the struct of a handle, of which there are only views.
+const BEHIND: str = "{ priv thing: AtAddress }"
 /// `x.get()` for all that points at a struct: a copy of the struct. That `x` is still there is all it takes, so it is safe.
 /// Pointers in the copy are as C has them, since no contract says how long they last.
 priv fn Module.getting(m: Module, h: headers.Model) -> str {
-    let (inside, functions): (Vec<(str, str)>, str) = ([], "")
+    let (inside, functions): (Vec<(str, str)>, str) = (if m.used.contains(THE_LIST) { reading_lists() } else { [] }, "")
     let names: Vec<str> = [n.clone() for n in m.used.items_view()]
     names.sort()
     for name in names {
@@ -596,7 +602,8 @@ priv fn Module.types(mut m: Module, s: Install, modes: Map<str, str>) -> str {
             text.push("pub linear struct $name { priv p: $c, priv lease: view Anchor }\npub fn ${method(name, "raw")}(x: $name) -> $c { x.p }\n/// For what `pgsys` gave.\npub fn ${method(name, "adopt")}(p: $c) -> $name needs { pgsys.Raw } { $name { p, lease: standing<Anchor>(1) } }\n/// The end of a loan: nothing happens in C.\npub fn ${method(name, "let_go")}(move x: $name) -> $c needs { pgsys.Raw } { let $name { p, .. } = move x\n    p }\n")
         } else {
             m.kinds.insert(name.clone(), Held.Lent)
-            text.push("pub linear struct $name $BEHIND\npub fn ${method(name, "raw")}(x: $name) -> $c needs { pgsys.Raw } { std.ffi.MutPtr.from_raw(address_of<$name>(x)) }\n/// What `pgsys` gave, for as long as `at` lasts.\npub fn ${method(name, "lent")}<L: ?Discard>(at: L, p: $c) -> view $name from { at } needs { pgsys.Raw } { at_address<L, $name>(at, p.raw()) }\n")
+            let (any, own, all) = if name == THE_LIST { ("<T: ?Discard>", "$name<T>", "<T = Pointer>") } else { ("", name.clone(), "") }
+            text.push("pub linear struct $name$all $BEHIND\npub fn ${method(name, "raw")}$any(x: $own) -> $c needs { pgsys.Raw } { std.ffi.MutPtr.from_raw(address_of<$own>(x)) }\n/// What `pgsys` gave, for as long as `at` lasts.\npub fn ${method(name, "lent")}<L: ?Discard>(at: L, p: $c) -> view $name from { at } needs { pgsys.Raw } { at_address<L, $name>(at, p.raw()) }\n")
         }
         let held: Vec<u64> = [n for n in k.demanded.keys_view()]
         held.sort()
@@ -641,13 +648,15 @@ priv fn Module.types(mut m: Module, s: Install, modes: Map<str, str>) -> str {
         let field = k.field()
         let moded = !k.moded.is_empty() && k.enders.any({ e => k.moded.contains(e) && s.plan.owned(inner, e) == own })
         let (l, mode) = if moded { ("<L>", ", priv mode: Option<L>") } else { ("", "") }
+        let of_any = inner == THE_LIST
+        if of_any { l = "<T>"; inner = "$inner<T>" }
         let held = ""
         for (n, t) in modes.view_of() { held.push(", priv held_$n: view $t") }
         // `aorta show` says the same of a result.
         let ends = [std.text.join([e.clone() for e in g if s.bound.get_view(e) is .Some(_)], ", or ") for g in k.groups if g.any({ e => s.plan.owned(inner, e) == own })]
         if linear && !ends.is_empty() && ends[0] != "" { text.push("/// It has to be ended: ${ends[0]}.\n") }
         if !linear { text.push("/// It is only memory: it is freed with its context${if s.bound.get_view(k.frees) is .Some(_) { ", or earlier by ${k.frees}" } else { "" }}.\n") }
-        text.push("pub ${if linear { "linear " } else { "" }}struct $own$l { ${if only == "" { "priv r: view $inner" } else { "pub $only: ${if linear { "Exclusive" } else { "Handle" }}<$inner>" }}$held, priv lease: view Anchor$mode }\npub fn $own.$field$l(o: $own$l) -> view $inner from { o } { ${if only == "" { "o.r" } else { "o.$only.v" }} }\n")
+        text.push("pub ${if linear { "linear " } else { "" }}struct $own${if of_any { "<T = Pointer>" } else { l }} { ${if only == "" { "priv r: view $inner" } else { "pub $only: ${if linear { "Exclusive" } else { "Handle" }}<$inner>" }}$held, priv lease: view Anchor$mode }\npub fn $own.$field${if of_any { "<T: ?Discard>" } else { l }}(o: $own$l) -> view $inner from { o } { ${if only == "" { "o.r" } else { "o.$only.v" }} }\n")
         for (n, _) in modes.view_of() {
             let words = mode_words(k.demanded.lookup(n) ?? "")
             text.push("pub fn $own.${std.text.join(words, "_")}<L: AtLeast${rules.type_name(words)}>(o: $own<L>) -> view $inner${rules.type_name(words)} from { o } { o.held_$n }\n")
@@ -659,8 +668,8 @@ priv fn Module.types(mut m: Module, s: Install, modes: Map<str, str>) -> str {
 /// Adds `src/pgapi.blood`, `src/pgapi_2.blood` and so on to a package that `bind` has made, from rules/contracts.jsonl, and `callbacks.json` beside it: a
 /// `Piece` a line. The result is
 /// whether it has `Direct`, which the bundle `pgsys.Headers` must then name, and lines for report.txt.
-pub fn write_typed(out: str, m: headers.Model, f: headers.Facts, bound: Map<str, bool>, contracts: Vec<rules.Contracts>, major: u32, more: Vec<headers.Function>, callbacks: Vec<rules.CallbackClaim>) -> (bool, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, headers.Stuck } {
-    let t = emit(m, f, bound, contracts, major, more, callbacks)
+pub fn write_typed(out: str, m: headers.Model, f: headers.Facts, bound: Map<str, bool>, contracts: Vec<rules.Contracts>, major: u32, more: Vec<headers.Function>, callbacks: Vec<rules.CallbackClaim>, lists: str) -> (bool, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, headers.Stuck } {
+    let t = emit(m, f, bound, contracts, major, more, callbacks, lists)
     let files = in_files(t.text)
     for i in 0..files.len() { written(out, if i == 0 { "pgapi" } else { "pgapi_${i + 1}" }, files[i])? }
     std.sys.write_text("$out/typed.txt", "full\t${t.full}\npartial\t${t.partial}\nleft out\t${t.left_out.len()}\n${std.text.join(t.left_out, "\n")}\n")?

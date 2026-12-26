@@ -62,6 +62,8 @@ pub struct Operation {
     pub is_bare: bool = false
     /// Pairs of arguments: the first keeps the second. A service's operation cannot say so, so a function around it does.
     pub loans: Vec<(str, str)> = []
+    /// The letters for what any list can hold, and which of them are pointers.
+    pub letters: Vec<str> = [], pub pointers: Vec<str> = []
 }
 
 priv fn Operation.answer(o: Operation) -> str {
@@ -125,7 +127,7 @@ pub fn reaches(loans: Vec<(str, str)>, from: str, to: str) -> bool { for (a, b) 
     false
 }
 /// Whether a type is one of `pgapi`, of which there are views.
-priv fn is_ours(t: str) -> bool { !t.contains(".") && !t.starts_with("Option<") && !t.starts_with("Lasting<") && !is_number(t) && t != "bool" && t != "LentDatum" }
+priv fn is_ours(t: str) -> bool { !plain(t).contains(".") && !t.starts_with("Option<") && !t.starts_with("Lasting<") && !is_number(t) && t != "bool" && t != "LentDatum" }
 
 /// The function that says what the arguments keep, for an operation whose service has it as `inner`.
 pub fn Operation.lending(o: Operation) -> (Operation, str) {
@@ -179,23 +181,24 @@ fn plain(t: str) -> str { t.split("<")[0].clone() }
 
 /// What C gets for `e` of type `t`: an expression and its type, which is "address" for a bare address.
 priv fn behind(kinds: Map<str, Held>, t: str, e: str) -> (str, str) {
+    if t.starts_with("view ") { return behind(kinds, t[5..t.len()].clone(), e) }
     if t.starts_with("Handle<") { return behind(kinds, t[7..t.len() - 1].clone(), "$e.v") }
     if t.starts_with("Exclusive<") { return behind(kinds, t[10..t.len() - 1].clone(), "$e.v") }
     match kinds.lookup(plain(t)) {
-        .Some(.Lent) => ("address_of<$t>($e)", "address")
+        .Some(.Lent) => ("address_of<${in_full(t)}>($e)", "address")
         .Some(.Whole(c)) => ("$e.p", c)
-        .Some(.Owner { inner, only, .. }) => behind(kinds, inner, if only == "" { "$e.r" } else { "$e.$only.v" })
+        .Some(.Owner { inner, only, .. }) => behind(kinds, "$inner${type_arguments(t)}", if only == "" { "$e.r" } else { "$e.$only.v" })
         .Some(.Within { field, inner, .. }) => behind(kinds, inner, "$e.$field")
         .None => (e.clone(), t.clone())
     }
 }
 /// The same for something that the operation takes over: the statements that take it apart, then the expression.
-priv fn taken(kinds: Map<str, Held>, t: str, e: str) -> (str, str, str) {
+fn taken(kinds: Map<str, Held>, t: str, e: str) -> (str, str, str) {
     match kinds.lookup(plain(t)) {
         .Some(.Whole("()")) => ("let ${plain(t)} { .. } = move $e\n", "", "()")
         .Some(.Whole(c)) => ("let ${plain(t)} { p: ${e}_, .. } = move $e\n", "${e}_", c)
         .Some(.Owner { inner, only, linear, .. }) => {
-            let (x, c) = behind(kinds, inner, "${e}_")
+            let (x, c) = behind(kinds, "$inner${type_arguments(t)}", "${e}_")
             (if only == "" { "let ${plain(t)} { r: ${e}_, .. } = move $e\n" } else { "let ${plain(t)} { $only: only_$e, .. } = move $e\n        let ${if linear { "Exclusive" } else { "Handle" }} { v: ${e}_ } = move only_$e\n" }, x, c)
         }
         .Some(.Within { field, inner, owned }) => {
@@ -245,16 +248,17 @@ priv fn raised(kinds: Map<str, Held>, t: str, c: str, lent: bool) -> str {
     if t == "LentDatum" { return "LentDatum { datum: r_, at: standing<Anchor>(1) }" }
     if t.starts_with("Address<") { let v = raised(kinds, "view ${t[8..t.len() - 1]}", c, true); return if v == "" { "" } else { "Address { v: $v }" } }
     if t.starts_with("view ") {
-        return if lent && kinds.lookup(t[5..t.len()]) is .Some(.Lent) && c.starts_with("std.ffi.") { "standing<${t[5..t.len()]}>(r_.raw())" } else { "" }
+        let inner = plain(t[5..t.len()].clone())
+        return if lent && kinds.lookup(inner) is .Some(.Lent) && c.starts_with("std.ffi.") { "standing<${t[5..t.len()]}>(r_.raw())" } else { "" }
     }
     match kinds.lookup(plain(t)) {
         .Some(.Whole(own)) => { let e = as_c("r_", c, own); if e == "" { "" } else { "$t { p: $e, lease: standing<Anchor>(1) }" } }
         .Some(.Owner { inner, modes, only, linear }) => {
             if !c.starts_with("std.ffi.") { return "" }
-            let thing = "standing<$inner>(r_.raw())"
+            let thing = "standing<$inner${type_arguments(t)}>(r_.raw())"
             let out = "${plain(t)} { ${if only == "" { "r: $thing" } else { "$only: ${if linear { "Exclusive" } else { "Handle" }} { v: $thing }" }}, "
             for (n, held) in modes.view_of() { out.push("held_$n: standing<$held>(r_.raw()), ") }
-            "${out}lease: standing<Anchor>(1)${if t.contains("<") { ", mode: .None" } else { "" }} }"
+            "${out}lease: standing<Anchor>(1)${if t.ends_with("<AnyLock>") { ", mode: .None" } else { "" }} }"
         }
         _ => ""
     }
@@ -368,7 +372,7 @@ fn wrong<T: ?Discard>() -> T { assert false
 /// Says that a `A` borrows from `b`. It never runs.
 fn no_such<B: ?Discard, A: ?Discard>(b: B) -> view A from { b } { assert false
     no_such<B, A>(b) }
-pub linear struct Anchor { priv id: std.cell.Cell<u8> }
+pub linear struct Anchor { priv id: std.cell.Cell<()> }
 /// A number that may point at something, for as long as that lasts.
 @derive(Copy) pub struct LentDatum { pub datum: pgsys.Datum, priv at: view Anchor }
 /// The memory context that is current now, for as long as this is in scope. Whoever calls `here` promises that it lasts.

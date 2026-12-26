@@ -208,16 +208,18 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
             passed.push("mut w_[0][0]")
         } else if address || !below.starts_with("std.ffi.") && rules.scalar(types[i]) is .None && (a.null != "" || s.plan.is_single(kind)) {
             m.thing(kind, below)
-            t = kind.clone()
-            field = "view $kind"
+            let e = if kind == THE_LIST { m.element(s, "${k.callback}(#$i)") } else { "" }
+            t = m.holding(kind, e)
+            field = "view $t"
             let whole = s.plan.is_single(kind) || !address
             let make = if whole { "pgapi.${method(kind, "adopt")}($value)" } else { "pgapi.${method(kind, "lent")}(here_, $value)" }
+            if e != "" { make = "pgapi.$kind.of<${m.outside(e)}>($make)" }
             let gone = "let _ = pgapi.${method(kind, "let_go")}"
             if a.null == "maybe" && address {
-                let some = if whole { "$kind" } else { "view $kind" }
+                let some = if whole { kind.clone() } else { "view $t" }
                 t = "Option<$some>"
-                field = "Option<view $kind>"
-                before.push("let h$i: Option<${some.replace(kind, "pgapi.$kind")}> = if a$i == 0 { .None } else { .Some($make) }; ")
+                field = "Option<view ${m.holding(kind, e)}>"
+                before.push("let h$i: Option<${m.outside(some)}> = if a$i == 0 { .None } else { .Some($make) }; ")
                 if whole { before.push("defer { match move h$i { .Some(x_) => { $gone(move x_) }, .None => {} } }; ") }
             } else {
                 before.push("let h$i = $make; ")
@@ -245,7 +247,7 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
         o.gives_thing = true
         o.nullable = k.null == "maybe"
         let raw = if single { "pgapi.${method(kind, "let_go")}(move r_).raw()" } else { "pgapi.${method(kind, "raw")}(r_).raw()" }
-        o.core = if single { kind.clone() } else { "view $kind" }
+        o.core = if single { kind.clone() } else { "view ${m.holding(kind, if kind == THE_LIST { m.element(s, "${k.callback}()") } else { "" })}" }
         back = if o.nullable { "match ${if single { "move " } else { "" }}r_ { .Some(x_) => ${raw.replace("r_", "x_")}, .None => 0 }" } else { raw }
         // It lives in the memory that is current at the call, unless it is part of an argument.
         if o.lenders.is_empty() || k.from.contains("(the context)") {
