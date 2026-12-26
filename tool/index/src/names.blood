@@ -37,7 +37,6 @@ pub fn Names.find(x: Names, full: str) -> Option<Name> { match x.by.get_cloned(f
 pub fn Names.known(x: Names, full: str) -> bool { x.by.contains(full) }
 pub fn Names.below(x: Names, full: str) -> Vec<str> { x.under.get_cloned(full) ?? [] }
 
-priv const WORDS: str = "fn struct enum const service bundle layer trait type union test"
 /// The names that a file declares. `own`: also what is private, for the author's files.
 pub fn Names.read(mut x: Names, file: str, text: str, own: bool) {
     let space = ""
@@ -45,7 +44,7 @@ pub fn Names.read(mut x: Names, file: str, text: str, own: bool) {
     // The service, trait, struct or enum whose body the lines are in.
     let inside: Option<Name> = .None
     let n: u64 = 0
-    for raw in text.split("\n") {
+    for raw in text.split_views("\n") {
         n += 1
         let line = raw.trim()
         if line.starts_with("///") { let said = line[3..line.len()].clone(); doc.push(if said.starts_with("     ") { said.trim_end().clone() } else { said.trim().clone() }); continue }
@@ -105,22 +104,29 @@ priv fn part_of_bundle(full: str) -> bool {
 /// The kind and the name of a declaration.
 priv fn declared(line: str, own: bool) -> Option<(Kind, str)> {
     if !own && !line.starts_with("pub ") { return .None }
-    let words = line.split(" ")
-    for i in 0..std.num.min(words.len(), 5) {
-        if !(WORDS.split(" ").any { w => w == words[i] }) {
-            if !("pub priv linear extern shareable inline".split(" ").any { w => w == words[i] }) { return .None }
-            continue
-        }
-        let at = (line.find("${words[i]} ") ?? return .None) + words[i].len() + 1
-        if words[i] == "test" {
-            let rest = line[at..line.len()].clone()
-            let quoted = rest.split("\"")
-            return if quoted.len() > 2 { .Some((.Test, quoted[1].clone())) } else { .None }
+    let from: u64 = 0
+    for _ in 0..5 {
+        let space = std.text.find_from(line, " ", from) ?? return .None
+        let at = space + 1
+        let kind: Kind = match line[from..space] {
+            "pub" | "priv" | "linear" | "extern" | "shareable" | "inline" => { from = at; continue }
+            "fn" => .Fn
+            "struct" | "type" | "union" => .Struct
+            "enum" => .Enum
+            "const" => .Const
+            "service" | "bundle" | "trait" => .Service
+            "layer" => .Layer
+            "test" => {
+                let start = (std.text.find_from(line, "\"", at) ?? return .None) + 1
+                let end = std.text.find_from(line, "\"", start) ?? return .None
+                return .Some((.Test, line[start..end].clone()))
+            }
+            _ => return .None
         }
         let end = at
         while end < line.len() && (source.word_byte(line.byte(end)) || line.byte(end) == '.') { end += 1 }
         if end == at { return .None }
-        return .Some((match words[i] { "fn" => .Fn, "enum" => .Enum, "const" => .Const, "service" | "bundle" | "trait" => .Service, "layer" => .Layer, _ => .Struct }, line[at..end].clone()))
+        return .Some((kind, line[at..end].clone()))
     }
     .None
 }
@@ -177,9 +183,10 @@ pub fn parts_in(line: str) -> Vec<str> {
 
 /// What `blood map --sig std` prints: a line for each file, and under it the declarations with full names.
 pub fn Names.read_map(mut x: Names, text: str) {
-    for l in text.split("\n") {
+    for l in text.split_views("\n") {
         if !l.starts_with("  ") { continue }
-        if declared(l.trim(), false) is .Some((kind, name)) { x.add(Name { full: name, kind, sig: head_of(l.trim()), doc: "", file: "", line: 0 }) }
+        let line = l.trim()
+        if declared(line, false) is .Some((kind, name)) { x.add(Name { full: name, kind, sig: head_of(line), doc: "", file: "", line: 0 }) }
     }
 }
 
