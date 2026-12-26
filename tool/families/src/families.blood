@@ -354,6 +354,7 @@ pub fn find(mut source: Source, index: str, modes: Vec<str>) -> Vec<rules.Family
         if c[0] == "fn" { let (result, params) = rules.split_type(c[2]); f.declared.insert(c[1].clone(), (result.clone(), params)) }
         if c[0] == "alias" || c[0] == "typedef" { f.aliases.insert(c[1].clone(), c[2].clone()) }
         if c[0] != "fn" && c[0] != "field" { named.insert(c[1].clone()) }
+        if c[0] == "enum" { named.insert(c[2].clone()) }
     }
     for i in 0..f.s.enums.len() { f.enum_names.insert(f.s.enums[i].name.clone(), i) }
     for n in 0..f.s.blocks.len() { for i in 0..f.s.blocks[n].1.len() { let c = f.s.blocks[n].1[i]; if f.s.numbers.contains(c) && !f.s.enum_of.contains(c) && !f.spot.contains(c) { f.spot.insert(c, (n, i)) } } }

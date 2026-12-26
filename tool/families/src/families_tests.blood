@@ -134,8 +134,12 @@ test "macros that become an enum have its name before, and C's name for a type c
     assert told(all[1].families) == told(all[0].families)
     assert all[0].families[0].named_by == "enum" && all[0].families[1].named_by == "type"
 }
-test "a parameter that is of another family in the next version stays with each" {
+test "a parameter that is of another family in the next version is of none, unless its function has another type there" {
     let all: Vec<rules.Contracts> = [version("18.1", "f", [family("Old", "A_ONE A_TWO", "f.0")]), version("19.0", "f", [family("New", "B_ONE B_TWO", "f.0")])]
+    let other = all.clone()
+    settle(mut other)
+    assert told(other[0].families) == "" && told(other[1].families) == ""
+    all[1].claims[0].c_type = "int (long, int)"
     settle(mut all)
     assert told(all[0].families) == "Old: A_ONE A_TWO: f.0" && told(all[1].families) == "New: B_ONE B_TWO: f.0"
 }
@@ -148,6 +152,15 @@ test "a family that is open in the newest version has its name from another" {
     let all: Vec<rules.Contracts> = [version("17.1", "f g", [family("Row", "A_ONE A_TWO", "f.0 g.0")]), version("18.1", "f g", [family("", "A_TWO A_WRONG", "", "f.0")])]
     settle(mut all)
     assert told(all[0].families) == "Row: A_ONE A_TWO: g.0"
+}
+test "a name that something else has in one version is not used in any" {
+    let code = "void turn(int side)\n{\n\tif (side == SIDE_LEFT)\n\t\tleft();\n}\nvoid a(void) { turn(SIDE_LEFT); turn(SIDE_RIGHT); }\n"
+    let old = found("#define SIDE_LEFT 1\n#define SIDE_RIGHT 2\n", code, "void turn(int)", "enum\ttokens\tSide\t265\n")
+    let new = found("#define SIDE_LEFT 1\n#define SIDE_RIGHT 2\n", code, "void turn(int)")
+    assert told(old) == "SideKind: SIDE_LEFT SIDE_RIGHT: turn.0" && told(new) == "Side: SIDE_LEFT SIDE_RIGHT: turn.0"
+    let all: Vec<rules.Contracts> = [version("15.1", "turn", move old), version("16.1", "turn", move new)]
+    settle(mut all)
+    assert told(all[0].families) == "SideKind: SIDE_LEFT SIDE_RIGHT: turn.0" && told(all[1].families) == told(all[0].families)
 }
 test "two minors have what either has" {
     assert told(both([family("A", "A_ONE", "f.0")], [family("A", "A_TWO", "g.0"), family("B", "B_ONE", "h.0")])) == "A: A_TWO A_ONE: f.0 g.0\nB: B_ONE: h.0"
