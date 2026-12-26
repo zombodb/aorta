@@ -1,0 +1,211 @@
+namespace analyze
+
+/// The shape of `detoast_attr` and of those that call it.
+const BACK: str = """
+source_filename = "src/backend/a.c"
+declare ptr @palloc(i64 noundef)
+define ptr @detoast(ptr %a) {
+entry:
+  %0 = load i8, ptr %a, align 1
+  %1 = and i8 %0, 1
+  %short = icmp ne i8 %1, 0
+  br i1 %short, label %new, label %next
+next:
+  %2 = load i8, ptr %a, align 1
+  %3 = and i8 %2, 3
+  %packed = icmp eq i8 %3, 2
+  br i1 %packed, label %new, label %plain
+plain:
+  ret ptr %a
+new:
+  %call = call ptr @palloc(i64 64)
+  ret ptr %call
+}
+define ptr @copy(ptr %a) {
+entry:
+  %0 = load i8, ptr %a, align 1
+  %1 = and i8 %0, 3
+  %extended = icmp ne i8 %1, 0
+  br i1 %extended, label %far, label %near
+far:
+  %call = call ptr @detoast(ptr %a)
+  ret ptr %call
+near:
+  %call1 = call ptr @palloc(i64 64)
+  ret ptr %call1
+}
+define ptr @unasked(ptr %a) {
+entry:
+  %call = call ptr @detoast(ptr %a)
+  ret ptr %call
+}
+define ptr @changed_between(ptr %a) {
+entry:
+  %0 = load i8, ptr %a, align 1
+  %1 = and i8 %0, 3
+  %extended = icmp ne i8 %1, 0
+  br i1 %extended, label %far, label %near
+far:
+  store i8 0, ptr %a, align 1
+  %call = call ptr @detoast(ptr %a)
+  ret ptr %call
+near:
+  %call1 = call ptr @palloc(i64 64)
+  ret ptr %call1
+}
+define ptr @again(ptr %a, i32 %n) {
+entry:
+  %0 = load i8, ptr %a, align 1
+  %1 = and i8 %0, 3
+  %extended = icmp ne i8 %1, 0
+  br i1 %extended, label %far, label %near
+far:
+  %more = icmp sgt i32 %n, 0
+  br i1 %more, label %turn, label %last
+turn:
+  %less = sub i32 %n, 1
+  %call = call ptr @again(ptr %a, i32 %less)
+  ret ptr %call
+last:
+  ret ptr %a
+near:
+  %call1 = call ptr @palloc(i64 64)
+  ret ptr %call1
+}
+"""
+
+priv fn reaches_argument(name: str) -> bool {
+    let g = Graph.new()
+    g.add(Module.parse(BACK.clone()), false)
+    g.align()
+    g.link(Map.new())
+    let c = g.contracts()
+    let id = g.find(name) ?? 0
+    c.made[id].any({ m => m is .Param { .. } })
+}
+
+test "an argument is not handed back where the conditions rule it out" {
+    assert reaches_argument("detoast")
+    assert reaches_argument("unasked")
+    assert !reaches_argument("copy")
+}
+
+test "what was asked before a change says nothing after it" {
+    assert reaches_argument("changed_between")
+}
+
+test "a function that calls itself can still hand its argument back" {
+    assert reaches_argument("again")
+}
+
+test "conditions on the bits of one byte are taken together" {
+    let t = Terms.new()
+    let p = t.param(0)
+    let b = t.load(p, 8, 0)
+    let low = t.sum(.And, b, t.number(1, 8), 8)
+    let two = t.sum(.And, b, t.number(3, 8), 8)
+    let even = t.test(.Eq, low, ZERO, 8)
+    let some = t.test(.Ne, two, ZERO, 8)
+    let not_two = t.test(.Ne, two, t.number(2, 8), 8)
+    let two_of_them: Vec<u64> = [even, some]
+    assert t.bytes_agree(mut two_of_them) && two_of_them == [even, some]
+    let all: Vec<u64> = [even, some, not_two]
+    assert !t.bytes_agree(mut all)
+    let one = t.test(.Eq, b, t.number(1, 8), 8)
+    let with_less: Vec<u64> = [some, one, not_two]
+    assert t.bytes_agree(mut with_less) && with_less == [one]
+}
+
+/// One that returns NULL only with a flag, those who call it with and without, one that reads through what it hands back, one that
+/// calls itself, and one that hands on what memory holds.
+const MISSING: str = """
+source_filename = "src/backend/e.c"
+@Table = global ptr null, align 8
+declare void @stop()
+declare ptr @palloc(i64)
+define ptr @look_up(i32 %id, i32 %flags) {
+entry:
+  %is = icmp eq i32 %id, 0
+  br i1 %is, label %none, label %some
+none:
+  %bit = and i32 %flags, 1
+  %fine = icmp eq i32 %bit, 0
+  br i1 %fine, label %raise, label %out
+raise:
+  call void @stop()
+  unreachable
+some:
+  %x = call ptr @palloc(i64 8)
+  br label %out
+out:
+  %y = phi ptr [ null, %none ], [ %x, %some ]
+  ret ptr %y
+}
+define ptr @must_be_there(i32 %id) {
+  %x = call ptr @look_up(i32 %id, i32 0)
+  ret ptr %x
+}
+define ptr @may_be_missing(i32 %id) {
+  %x = call ptr @look_up(i32 %id, i32 1)
+  ret ptr %x
+}
+define ptr @checked(i32 %id) {
+entry:
+  %x = call ptr @look_up(i32 %id, i32 1)
+  %is = icmp eq ptr %x, null
+  br i1 %is, label %raise, label %out
+raise:
+  call void @stop()
+  unreachable
+out:
+  ret ptr %x
+}
+define ptr @read_first(i32 %id) {
+  %x = call ptr @look_up(i32 %id, i32 1)
+  %y = load i32, ptr %x, align 4
+  ret ptr %x
+}
+define ptr @again_and_again(i32 %n) {
+entry:
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %last, label %more
+last:
+  %x = call ptr @look_up(i32 %n, i32 2)
+  ret ptr %x
+more:
+  %less = add nsw i32 %n, -1
+  %y = call ptr @again_and_again(i32 %less)
+  ret ptr %y
+}
+define zeroext i1 @is_there(i32 %id) {
+  %x = call ptr @look_up(i32 %id, i32 1)
+  %is = icmp ne ptr %x, null
+  ret i1 %is
+}
+define ptr @if_there(i32 %id) {
+entry:
+  %is = call zeroext i1 @is_there(i32 %id)
+  br i1 %is, label %yes, label %out
+yes:
+  %x = call ptr @palloc(i64 8)
+  br label %out
+out:
+  %y = phi ptr [ null, %entry ], [ %x, %yes ]
+  ret ptr %y
+}
+define ptr @from_table() {
+  %x = load ptr, ptr @Table, align 8
+  ret ptr %x
+}
+"""
+
+test "a result is NULL only if the conditions on some way there allow it" {
+    let g = Graph.new()
+    let m = Module.parse(MISSING.clone())
+    g.add(m, false)
+    let c = g.contracts()
+    let wrong: Vec<str> = [name.clone() for name in "must_be_there checked read_first again_and_again".split_whitespace() if !(c.nulls[g.find(name) ?? 0] is .Never)]
+    assert wrong == []
+    let surely: Vec<str> = [name.clone() for name in "look_up may_be_missing if_there from_table".split_whitespace() if c.nulls[g.find(name) ?? 0] is .Never]
+    assert surely == []
+}

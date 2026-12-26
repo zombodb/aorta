@@ -1,0 +1,423 @@
+/// What a function puts into its own variables and into new memory, and so what it can read from there again.
+///
+/// `hash_search` hands `&bucket` to a function that stores an address in the table there, and returns what it reads from it: the
+/// result is in the table. An object is a local variable, the new memory of one call, or all that one argument leads to. What is
+/// stored anywhere in an object counts as being in all of it.
+namespace analyze
+
+/// Something that a pointer in a function can point at.
+@derive(std.Eq)
+pub enum Object {
+    /// What argument `at` points at itself, or something that is read through it.
+    Given { at: u64, deep: bool }
+    /// The new memory that the call at this instruction returns or leaves somewhere.
+    New(u64)
+    Global
+    Static
+    Unknown
+}
+
+/// Where a pointer comes from, and how many loads lie between. `FAR` is that many or more.
+@derive(std.Eq)
+pub struct Pointer { pub from: From, pub loads: u64 }
+
+const FAR: u64 = 3
+
+priv fn Pointer.further(p: Pointer, by: u64) -> Pointer { Pointer { from: p.from.clone(), loads: if p.loads + by > FAR { FAR } else { p.loads + by } } }
+
+/// As an instruction shows it: a call is not resolved.
+@derive(std.Eq)
+pub enum From { Given(u64), Result(u64), Own(u64), Global, Static, Unknown }
+
+pub struct Contents {
+    pub result: Vec<Pointer> = []
+    /// Each store of a pointer, or of a number that can be one: where it goes, and what it is.
+    pub stores: Vec<(Vec<Pointer>, Vec<Pointer>)> = []
+    /// By instruction and position.
+    pub args: Map<(u64, u64), Vec<Pointer>> = Map.new()
+    /// Its variables.
+    pub own: Vec<u64> = []
+}
+
+/// What a call does with objects, for its callers: what its result can be, what is in its new memory, and what it stores in what
+/// each argument points at, and in what that leads to. In these, `New` is any new memory of it. `away`: what it leaves where
+/// nobody can follow it, in a global variable or with code that nobody knows. `makes`: the calls that its new memory comes from, by
+/// their place in `sites`, and whether it is in the result. None if there are too many to tell them apart.
+pub struct Moves { pub makes: Option<Vec<(u64, bool)>> = .None, pub away: Vec<Object> = [], pub result: Vec<Object> = [], pub inside: Vec<Object> = [], pub near: Vec<Vec<Object>> = [], pub far: Vec<Vec<Object>> = [] }
+
+/// C library functions that store no pointer through their arguments.
+const PLAIN: str = """
+memcpy memmove memset memcmp memchr memrchr strlen strnlen strcmp strncmp strcasecmp strncasecmp strcoll strcpy strncpy strcat
+strncat strlcpy strlcat strchr strrchr strstr strspn strcspn strpbrk strdup strerror strftime snprintf sprintf vsnprintf printf
+fprintf fputs fputc fputs puts fwrite fread fgets fgetc getc putc read write pread pwrite open close stat lstat fstat unlink
+rename opendir readdir closedir gettimeofday time localtime_r gmtime_r clock_gettime atoi atol atof isspace isalpha isdigit
+abort exit _exit free sigemptyset sigfillset sigaddset sigdelset sigprocmask pthread_sigmask poll kill
+"""
+
+/// Whether a call has a pointer as its type.
+priv fn gives_pointer(call: str) -> bool { let .Some((at, _)) = callee_at(call, 0) else { return true }; call[0..at].ends_with("ptr ") }
+
+/// Whether a value of the type that `text` starts with is, or has in it, a pointer or a number as large as one.
+priv fn can_hold_pointer(text: str) -> bool {
+    for t in ["void", "i1 ", "i8 ", "i16 ", "i32 ", "float ", "double ", "x86_fp80 ", "metadata "] { if text.starts_with(t) { return false } }
+    true
+}
+
+/// Every origin of `value`. The functions that some call gets a pointer from go to `pointers`.
+pub fn Flow.where_from(f: Flow, m: Module, mut pointers: Set<str>, value: str) -> Vec<Pointer> {
+    let out: Vec<Pointer> = []
+    let seen: Set<(str, u64)> = Set.new()
+    let queue: Vec<(str, u64)> = [(value.clone(), 0)]
+    while (try queue.pop()).ok() is .Some((v, loads)) {
+        if !seen.insert((v.clone(), loads)) { continue }
+        if v == "null" || v == "undef" || v == "poison" || v != "" && !v.starts_with("%") && !v.starts_with("@") { continue }
+        let next: From = .Unknown
+        if v == "" { next = if loads > 0 { .Global } else { .Static } }
+        else if v.starts_with("@") { next = if m.constants.contains(v) || m.functions.contains(v) { .Static } else { .Global } }
+        else if f.body.parts.lookup(v) is .Some(p) { next = .Given(p) }
+        else if f.body.definitions.lookup(v) is .Some(at) {
+            let text = f.body.instructions[at].text
+            let op = op_of(text).to_owned()
+            let word = op[0..std.text.find_byte_in(op, 0, op.len(), ' ')].clone()
+            if word == "phi" { for (_, x) in phi_inputs(op) { queue.push((x.clone(), loads)) }; continue }
+            if word == "select" { let args = rules.split_args(op); queue.push((arg_value(args[1]), loads)); queue.push((arg_value(args[2]), loads)); continue }
+            if word == "getelementptr" { queue.push((arg_value(rules.split_args(op)[1]), loads)); continue }
+            if word == "load" { queue.push((arg_value(rules.split_args(op)[1]), if loads == FAR { FAR } else { loads + 1 })); continue }
+            if CONVERSIONS.split_whitespace().contains(word) { queue.push((converted(op), loads)); continue }
+            if word == "extractvalue" { queue.push((arg_value(rules.split_args(op)[0]), loads)); continue }
+            if word == "insertvalue" { for part in rules.split_args(op)[0..2] { queue.push((arg_value(part), loads)) }; continue }
+            if ARITHMETIC.split_whitespace().contains(word) { for part in rules.split_args(op) { queue.push((arg_value(part), loads)) }; continue }
+            if word == "insertelement" || word == "shufflevector" { for part in rules.split_args(op)[0..2] { queue.push((arg_value(part), loads)) }; continue }
+            if word == "extractelement" { queue.push((arg_value(rules.split_args(op)[0]), loads)); continue }
+            if word == "cmpxchg" || word == "atomicrmw" { queue.push((arg_value(rules.split_args(op)[0]), if loads == FAR { FAR } else { loads + 1 })); continue }
+            if word == "alloca" { next = .Own(at) }
+            else if parse_call(text) is .Some(call) {
+                // What the processor computes is a number.
+                if call.callee is .Named(n) && n.starts_with("llvm.ptrmask") { queue.push((arg_value(call.args[0]), loads)); continue }
+                if call.callee is .Named(n) && n.starts_with("llvm.") { continue }
+                if call.callee is .Named(n) && gives_pointer(text) { let _ = pointers.insert(n.clone()) }
+                next = .Result(at)
+            }
+            // A comparison and the like is a number.
+            else { continue }
+        }
+        let o = Pointer { from: next, loads }
+        if !out.contains(o) { out.push(o) }
+    }
+    out
+}
+
+priv fn Contents.note_store(mut c: Contents, into: Vec<Pointer>, what: Vec<Pointer>) { if !c.stores.any({ x => x.0 == into && x.1 == what }) { c.stores.push((into.clone(), what.clone())) } }
+
+/// Notes in `to` what the function moves where.
+fn Flow.note_contents(f: Flow, m: Module, mut pointers: Set<str>, mut to: Function) {
+    for at in 0..f.body.instructions.len() {
+        let text = f.body.instructions[at].text.clone()
+        if op_of(text).starts_with("alloca ") { to.contents.own.push(at) }
+        if exchanges(op_of(text)) {
+            let sides = rules.split_args(op_of(text).to_owned())
+            // `atomicrmw xchg ptr %to, i64 %new seq_cst, align 8`, and `cmpxchg` has what it expects before the new value.
+            let new = sides[if op_of(text).starts_with("cmpxchg ") { 2 } else { 1 }].split_whitespace()
+            let what = f.where_from(m, mut pointers, new[1].clone())
+            if !what.is_empty() { to.contents.note_store(f.where_from(m, mut pointers, arg_value(sides[0])), what) }
+        }
+        if text.starts_with("  ret ") && can_hold_pointer(text[6..text.len()]) { for o in f.where_from(m, mut pointers, arg_value(rules.split_args(text)[0])) { if !to.contents.result.contains(o) { to.contents.result.push(o.clone()) } } }
+        else if text.starts_with("  store ") && can_hold_pointer(text[8..text.len()]) {
+            let sides = rules.split_args(text)
+            let what = f.where_from(m, mut pointers, arg_value(sides[0]))
+            // Several values at once, of which some come from who knows where.
+            if (text.starts_with("  store <") || text.starts_with("  store {")) && what.is_empty() { what.push(Pointer { from: .Unknown, loads: 0 }) }
+            if !what.is_empty() { to.contents.note_store(f.where_from(m, mut pointers, arg_value(sides[1])), what) }
+        } else if parse_call(text) is .Some(call) {
+            if call.callee is .Named(n) && n.starts_with("llvm.") {
+                if !(n.starts_with("llvm.memcpy") || n.starts_with("llvm.memmove")) { continue }
+                let what = [o.further(1) for o in f.where_from(m, mut pointers, arg_value(call.args[1]))]
+                to.contents.note_store(f.where_from(m, mut pointers, arg_value(call.args[0])), what)
+                continue
+            }
+            for i in 0..call.args.len() {
+                if !can_hold_pointer(call.args[i]) { continue }
+                let from = f.where_from(m, mut pointers, arg_value(call.args[i]))
+                if !from.is_empty() { to.contents.args.insert((at, i), move from) }
+            }
+        }
+    }
+}
+
+/// The objects of one function have numbers: these three, two for each parameter, what it points at and what is read through that,
+/// and then one for the new memory of each call and one for each variable.
+const GLOBAL: u64 = 0
+const STATIC: u64 = 1
+const NOBODY_KNOWS: u64 = 2
+const FIRST: u64 = 3
+
+fn Bits.numbers(b: Bits) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..b.words.len() {
+        let w = b.words[i]
+        let k: u64 = 0
+        while w != 0 { if w & 1 == 1 { out.push(i * 64 + k) }; w = w >> 1; k += 1 }
+    }
+    out
+}
+
+/// One function while its calls are resolved: what its objects hold.
+priv struct Frame { params: u64, sites: u64, own: Map<u64, u64>, holds: Vec<Bits>, away: Bits }
+
+/// In a function with more calls than this, all new memory is one object, and so are its variables. A grammar has thousands.
+const TOO_MANY: u64 = 150
+
+priv fn Frame.is_deep(h: Frame, o: u64) -> bool { o >= FIRST && o < FIRST + 2 * h.params && (o - FIRST) % 2 == 1 }
+
+/// What one load through these objects can give.
+priv fn Frame.step(h: Frame, from: Bits) -> Bits {
+    let out = Bits {}
+    for o in from.numbers() {
+        if o <= NOBODY_KNOWS { let _ = out.put(o) }
+        else if o < FIRST + 2 * h.params { let _ = out.put(if h.is_deep(o) { o } else { o + 1 }) }
+        // What others put in memory that is not this function's belongs to that memory.
+        let unknown = o < FIRST + 2 * h.params && !out.has(NOBODY_KNOWS)
+        let _ = out.join(h.holds[o])
+        if unknown && o != NOBODY_KNOWS { out.words[0] = out.words[0] & ~(1u64 << NOBODY_KNOWS) }
+    }
+    out
+}
+
+/// What any number of loads can give, but at least one.
+priv fn Frame.below(h: Frame, from: Bits) -> Bits {
+    let out = h.step(from)
+    while { let more = h.step(out); out.join(more) } {}
+    out
+}
+
+/// Puts `what` into each of `into`. What can be reached from outside can get anything from there.
+priv fn Frame.put(mut h: Frame, into: Bits, what: Bits) -> bool {
+    let changed = false
+    for o in into.numbers() {
+        if (o == GLOBAL || o == NOBODY_KNOWS) && h.away.join(what) { changed = true }
+        if o == STATIC || o == NOBODY_KNOWS { continue }
+        if h.holds[o].join(what) { changed = true }
+        if o == GLOBAL { let all = what.clone(); let _ = all.join(h.below(what)); for x in all.numbers() { if x > NOBODY_KNOWS && h.holds[x].put(GLOBAL) { changed = true } } }
+    }
+    changed
+}
+
+/// The objects that `from` can point at.
+priv fn Frame.objects(h: Frame, f: Function, from: Vec<Pointer>, all: Vec<Moves>) -> Bits {
+    let after: Vec<Bits> = [Bits {} for _ in 0..FAR + 1]
+    let seen: Set<(u64, u64)> = Set.new()
+    let queue = from.clone()
+    while (try queue.pop()).ok() is .Some(o) {
+        let there: u64 = match o.from {
+            .Given(at) => FIRST + 2 * at,
+            .Own(at) => h.own.lookup(at) ?? NOBODY_KNOWS,
+            .Global => GLOBAL,
+            .Static => STATIC,
+            .Unknown => NOBODY_KNOWS,
+            .Result(at) => {
+                if !seen.insert((at, o.loads)) { continue }
+                let .Some(i) = f.site(at) else { let _ = after[0].put(NOBODY_KNOWS); continue }
+                for x in all[f.sites[i].to].result {
+                    if x is .Given { at: p, deep } { for y in f.passed(i, p) { queue.push(y.further(if deep { FAR } else { o.loads })) }; continue }
+                    let _ = after[o.loads].put(h.number(x, i))
+                }
+                continue
+            },
+        }
+        let _ = after[o.loads].put(there)
+    }
+    let out = after[0].clone()
+    if !after[1].is_empty() { let _ = out.join(h.step(after[1])) }
+    if !after[2].is_empty() { let _ = out.join(h.step(h.step(after[2]))) }
+    if !after[FAR].is_empty() { let _ = out.join(h.below(after[FAR])) }
+    out
+}
+
+/// The number of a callee's object that is none of its arguments, for the call at site `i`.
+priv fn Frame.number(h: Frame, x: Object, i: u64) -> u64 { match x { .Global => GLOBAL, .Static => STATIC, .New(_) => FIRST + 2 * h.params + (if h.sites == 1 { 0 } else { i }), _ => NOBODY_KNOWS } }
+
+/// A callee's objects, as this function knows them at call `i`.
+priv fn Frame.renamed(h: Frame, f: Function, i: u64, list: Vec<Object>, all: Vec<Moves>) -> Bits {
+    let out = Bits {}
+    for x in list {
+        if x is .Given { at: p, deep } { let _ = out.join(h.objects(f, [y.further(if deep { FAR } else { 0 }) for y in f.passed(i, p)], all)) }
+        else { let _ = out.put(h.number(x, i)) }
+    }
+    out
+}
+
+/// An object as callers see it. A variable is gone when the function returns.
+priv fn Frame.outside(h: Frame, o: u64) -> Object {
+    if o == GLOBAL { .Global } else if o == STATIC { .Static } else if o == NOBODY_KNOWS { .Unknown }
+    else if o < FIRST + 2 * h.params { .Given { at: (o - FIRST) / 2, deep: h.is_deep(o) } }
+    else if o < FIRST + 2 * h.params + h.sites { .New(0) } else { .Unknown }
+}
+
+/// Adds an object to what callers hear of, and to `news` if it is new memory.
+priv fn Frame.tell(h: Frame, o: u64, mut list: Vec<Object>, mut news: Bits) {
+    let x = h.outside(o)
+    if x is .New(_) { let _ = news.put(o) }
+    let _ = add_object(mut list, x)
+}
+
+/// What the call at site `i` gets as argument `p` of its callee.
+fn Function.passed(f: Function, i: u64, p: u64) -> Vec<Pointer> {
+    let s = f.sites[i]
+    if !f.places_called.is_empty() {
+        let out: Vec<Pointer> = []
+        for a in s.args { if a.at == p { for x in a.made_of { if x.root is .Param(r) { out.push(Pointer { from: .Given(r), loads: 0 }) } } } }
+        return out
+    }
+    let .Some(a) = s.args.find_index({ x => x.at == p }) else { return [Pointer { from: .Unknown, loads: 0 }] }
+    f.contents.args.lookup((s.at, s.args[a].given)) ?? []
+}
+
+priv fn add_object(mut out: Vec<Object>, o: Object) -> bool { if out.contains(o) { false } else { out.push(o.clone()); true } }
+
+/// What `id` does with objects, if its callees do what `all` says.
+priv fn Graph.moves(g: Graph, id: u64, all: Vec<Moves>, outside: Set<u64>) -> Moves {
+    let f = g.functions[id]
+    let own: Map<u64, u64> = Map.new()
+    let many = f.sites.len() + f.contents.own.len() > TOO_MANY
+    let sites = if many { 1 } else { f.sites.len() }
+    let size = FIRST + 2 * f.params.len() + sites
+    for at in f.contents.own { own.insert(at, size); if !many { size += 1 } }
+    if many { size += 1 }
+    let h = Frame { params: f.params.len(), sites, own: move own, holds: [], away: Bits {} }
+    for _ in 0..size { h.holds.push(Bits {}) }
+    // Only these calls store anything.
+    let busy = [i for i in 0..f.sites.len() if outside.contains(f.sites[i].to) || f.gives_more(i, all) || !all[f.sites[i].to].away.is_empty() || !all[f.sites[i].to].inside.is_empty() || all[f.sites[i].to].near.any({ x => !x.is_empty() }) || all[f.sites[i].to].far.any({ x => !x.is_empty() })]
+    let changed = true
+    while changed {
+        changed = false
+        for (into, what) in f.contents.stores {
+            let things = h.objects(f, what, all)
+            if !things.is_empty() { let there = h.objects(f, into, all); if h.put(there, things) { changed = true } }
+        }
+        for i in busy {
+            let to = f.sites[i].to
+            if !all[to].inside.is_empty() { let things = h.renamed(f, i, all[to].inside, all); if h.holds[h.number(.New(0), i)].join(things) { changed = true } }
+            for p in 0..all[to].near.len() {
+                if all[to].near[p].is_empty() && all[to].far[p].is_empty() { continue }
+                let there = h.objects(f, f.passed(i, p), all)
+                if !all[to].near[p].is_empty() { let things = h.renamed(f, i, all[to].near[p], all); if h.put(there, things) { changed = true } }
+                if !all[to].far[p].is_empty() { let things = h.renamed(f, i, all[to].far[p], all); if h.put(h.below(there), things) { changed = true } }
+            }
+            if !all[to].away.is_empty() { let things = h.renamed(f, i, all[to].away, all); if h.away.join(things) { changed = true } }
+            // What comes after the last named argument is read from a list that nobody follows.
+            if !outside.contains(to) {
+                for a in f.sites[i].args { if a.at >= all[to].near.len() { let there = h.objects(f, f.passed(i, a.at), all); if h.away.join(there) { changed = true } } }
+                continue
+            }
+            let things = Bits {}
+            let _ = things.put(NOBODY_KNOWS)
+            for a in f.sites[i].args { let there = h.objects(f, f.passed(i, a.at), all); let _ = there.join(h.below(there)); if h.away.join(there) { changed = true }; if h.put(there, things) { changed = true } }
+        }
+    }
+    let from: Vec<Pointer> = if f.places_called.is_empty() { f.contents.result.clone() } else { [Pointer { from: .Result(s.at), loads: 0 } for s in f.sites] }
+    let out = Moves { near: [[] for _ in f.params], far: [[] for _ in f.params] }
+    let news = Bits {}
+    for o in h.objects(f, from, all).numbers() { h.tell(o, mut out.result, mut news) }
+    let returned = news.clone()
+    let _ = returned.join(h.below(news))
+    for p in 0..f.params.len() {
+        let at = FIRST + 2 * p
+        for o in h.holds[at].numbers() { if o != at + 1 { h.tell(o, mut out.near[p], mut news) } }
+        for o in h.holds[at + 1].numbers() { if o != at + 1 { h.tell(o, mut out.far[p], mut news) } }
+    }
+    for o in h.below(news).numbers() { let _ = add_object(mut out.inside, h.outside(o)) }
+    if !many {
+        let _ = news.join(h.below(news))
+        let first = FIRST + 2 * h.params
+        let there = returned.numbers()
+        out.makes = .Some([(o - first, there.contains(o)) for o in news.numbers() if o >= first && o < first + sites])
+    }
+    let away = h.away.clone()
+    let _ = away.join(h.below(h.away))
+    // What nobody follows is no news to callers, and neither is what is there already.
+    for o in away.numbers() { let x = h.outside(o); if x is .Given { .. } | .New(_) { let _ = add_object(mut out.away, x) } }
+    out
+}
+
+/// Whether the call at site `i` gets more arguments than its callee has names for.
+priv fn Function.gives_more(f: Function, i: u64, all: Vec<Moves>) -> bool { let count = all[f.sites[i].to].near.len(); f.sites[i].args.any({ a => a.at >= count }) }
+
+/// Whether a function puts nothing into argument `q` but new memory, constants and what was there. With
+/// `deep` that goes for what it points at further down too: `buf->data` is in the argument, the text that it points at is not.
+fn Moves.only_new_in(m: Moves, q: u64, deep: bool) -> bool {
+    m.near[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } }) && (!deep || m.far[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } }))
+}
+
+priv fn Object.is_accounted(o: Object, located: bool, known: Vec<u64>) -> bool { match o { .Static => true, .New(_) => located, .Given { at, deep } => !deep && known.contains(at), _ => false } }
+
+/// Whether nothing holds argument `p` itself once the function has returned, but for its result, if that points at it. For a
+/// pointer to a pointer: whether nothing holds what it leads to, and it leads to nothing new but constants, arguments in `known`, and
+/// new memory if somebody can say where that is.
+fn Moves.settles(m: Moves, p: u64, leads: bool, located: bool, known: Vec<u64>) -> bool {
+    if p >= m.near.len() { return false }
+    let it = Object.Given { at: p, deep: leads }
+    if m.away.contains(it) || m.inside.contains(it) { return false }
+    for q in 0..m.near.len() { if (q != p || !leads) && (m.near[q].contains(it) || m.far[q].contains(it)) { return false } }
+    !leads || m.near[p].all({ o => o.is_accounted(located, known) }) && (!m.near[p].any({ o => o is .New(_) }) || m.inside.all({ o => o.is_accounted(located, known) }))
+}
+
+/// Every function after those that it calls, but for circles.
+priv fn Graph.callees_first(g: Graph) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let state = [0u64 for _ in g.functions]
+    for start in 0..g.functions.len() {
+        let stack: Vec<u64> = [start]
+        while (try stack.pop()).ok() is .Some(id) {
+            if state[id] == 1 { state[id] = 2; out.push(id); continue }
+            if state[id] == 2 { continue }
+            state[id] = 1
+            stack.push(id)
+            for s in g.functions[id].sites { if state[s.to] == 0 { stack.push(s.to) } }
+        }
+    }
+    out
+}
+
+/// What each function's result can point at, and what it stores where.
+pub fn Graph.contents(g: Graph) -> Vec<Moves> {
+    let count = g.functions.len()
+    let out: Vec<Moves> = [Moves { near: [[] for _ in f.params], far: [[] for _ in f.params] } for f in g.functions]
+    let (fixed, outside): (Set<u64>, Set<u64>) = (Set.new(), Set.new())
+    for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() { if g.ids.lookup(name) is .Some(id) { out[id].result = [.New(0)]; fixed.insert(id) } }
+    for id in 0..count {
+        if fixed.contains(id) || g.functions[id].defined { continue }
+        fixed.insert(id)
+        if g.pointer_from.contains(g.functions[id].name) { out[id].result = [.Unknown] }
+        if !PLAIN.split_whitespace().contains(g.functions[id].name) { outside.insert(id) }
+    }
+    for name in "$RETURNS_ARGUMENT $RETURNS_INSIDE $REUSES_ARGUMENT".split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id].result = [.Given { at: 0, deep: false }] } }
+    for name in "memcpy memmove".split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id].near = [[.Given { at: 1, deep: true }], []]; out[id].far = [[], []] } }
+    fixed.insert(INDIRECT)
+    outside.insert(INDIRECT)
+    out[INDIRECT].result = [.Unknown]
+    let callers: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for id in 0..count { for s in g.functions[id].sites { if callers[s.to].is_empty() || callers[s.to][callers[s.to].len() - 1] != id { callers[s.to].push(id) } } }
+    let order = g.callees_first()
+    let waiting = [!fixed.contains(id) for id in 0..count]
+    let more = true
+    while more {
+        more = false
+        for id in order {
+            if !waiting[id] { continue }
+            waiting[id] = false
+            let now = g.moves(id, out, outside)
+            out[id].makes = now.makes.clone()
+            // Only ever more, so that this ends.
+            let changed = false
+            for x in now.result { if add_object(mut out[id].result, x) { changed = true } }
+            for x in now.away { if add_object(mut out[id].away, x) { changed = true } }
+            for x in now.inside { if add_object(mut out[id].inside, x) { changed = true } }
+            for p in 0..now.near.len() {
+                for x in now.near[p] { if add_object(mut out[id].near[p], x) { changed = true } }
+                for x in now.far[p] { if add_object(mut out[id].far[p], x) { changed = true } }
+            }
+            if changed { for c in callers[id] { if !fixed.contains(c) { waiting[c] = true; more = true } } }
+        }
+    }
+    out
+}

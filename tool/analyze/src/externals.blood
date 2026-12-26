@@ -7,6 +7,12 @@ const JUMPS: str = "longjmp _longjmp siglongjmp __longjmp_chk"
 /// Call a function they were given, so they can do whatever it does.
 const CALLBACKS: str = "bsearch qsort qsort_r lfind lsearch ftw nftw glob scandir twalk tdelete tsearch pthread_once dl_iterate_phdr"
 
+/// Those of them that get the function as their last argument.
+pub const CALLS_LAST: str = "bsearch qsort lfind lsearch"
+
+/// Once this variable is set, `errstart` makes the end of the process out of every error.
+pub const ENDING: str = "proc_exit_inprogress"
+
 /// Return normally or end the process. A function that is not listed here counts as able to throw,
 /// so an omission costs precision and not safety; the summary names the ones it met.
 const RETURNS: str = """
@@ -38,7 +44,7 @@ sigwait sin sinh sleep snprintf socket socketpair sprintf sqrt srand srand48 sra
 strchr strchrnul strcmp strcoll strcoll_l strcpy strcspn strdup strerror strerror_l strerror_r strftime strftime_l strlcat strlcpy strlen
 strncasecmp strncat strncmp strncpy strndup strnlen strpbrk strptime strrchr strsep strsignal strspn strstr strtod strtod_l strtof strtof_l strtok
 strtok_r strtol strtoll strtoul strtoull strxfrm strxfrm_l symlink sync sync_file_range syncfs syscall sysconf sysctl sysctlbyname sysinfo syslog system tan tanh tcgetattr
-tcsetattr tgamma time timegm times timingsafe_bcmp tolower tolower_l toupper toupper_l towlower towlower_l towupper towupper_l trunc truncate ttyname
+PQclear tcsetattr tgamma time timegm times timingsafe_bcmp tolower tolower_l toupper toupper_l towlower towlower_l towupper towupper_l trunc truncate ttyname
 tzset umask uname ungetc unlink unlinkat unsetenv uselocale usleep utime utimes vasprintf vfprintf vprintf vsnprintf vsprintf vsyslog
 wait wait4 waitid waitpid wcscoll wcscoll_l wcslen wcstombs wcstombs_l wcsxfrm wcsxfrm_l wctomb write writev
 _NSGetArgv __assert_fail __assert_rtn __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __ctype_get_mb_cur_max __darwin_check_fd_set_overflow

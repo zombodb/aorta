@@ -1,0 +1,1063 @@
+/// What must be true when a function is called, so that no assertion in it fails, or in anything that it calls.
+///
+/// Each function is walked backwards, from where an assertion fails to where the function begins. A branch on the way
+/// becomes a condition, a value becomes what it was computed from, and a call adds what the called function demands, said
+/// of the arguments. What nobody can name is not guessed: the demand is dropped, and `Demands.lost` says so.
+namespace analyze
+
+/// Where a demand comes from: the assertion's text, in `Terms.texts`, and the function and the line that it is in.
+/// `index`: an index would leave its array. `said` is what the assertion says, or 0 if there is only the index.
+@derive(std.Eq, Copy) pub struct Why { pub by: u64, pub line: u64, pub said: u64, pub index: bool }
+
+/// If all of `guards` hold, a list in `Terms.lists`, then `demand` must. `weak`: something without a name decides too.
+@derive(Copy) pub struct Clause { pub guards: u64, pub demand: u64, pub weak: bool, pub why: Why }
+
+fn Why.only_index(w: Why) -> bool { w.index && w.said == 0 }
+/// Both an assertion and an index ask for it. The assertion says who and where.
+fn Why.and(w: Why, more: Why) -> Why { let first = if w.said == 0 && more.said != 0 { more } else { w }; Why { index: w.index || more.index, ..first } }
+
+pub struct Demands {
+    pub clauses: Vec<Vec<Clause>> = []
+    /// What each function returns, or `UNNAMED`.
+    pub returns: Vec<u64> = []
+    /// Conditions on the state of the server that some path below asserts, as a list in `Terms.lists`.
+    pub carried: Vec<u64> = []
+    /// An assertion in it, or below it, speaks of something without a name, or it calls what nobody knows.
+    pub lost: Vec<bool> = []
+    /// Calls whose arguments alone break a demand: the caller, the line, and the clause of the called function.
+    pub broken: Vec<BrokenCall> = []
+}
+pub struct BrokenCall { pub by: u64, pub line: u64, pub to: u64, pub clause: Clause }
+
+const MOST_CLAUSES: u64 = 70
+const MOST_GUARDS: u64 = 4
+const MOST_WEAK_GUARDS: u64 = 2
+const MOST_OF_ONE: u64 = 6
+const MOST_CASES: u64 = 24
+/// Any part of what an argument points at.
+const ANYWHERE: i64 = -4611686018427387904
+/// These of C's own functions change nothing.
+const ONLY_READ: str = "strlen strnlen strcmp strncmp strcasecmp strncasecmp strcoll strchr strrchr strstr strspn strcspn strpbrk memcmp memchr bcmp atoi atol atof abs labs floor ceil rint trunc sqrt isnan isinf fabs toupper tolower isalpha isdigit isspace isalnum isupper islower isprint ispunct isxdigit"
+const RETURNS_TWICE: str = "setjmp _setjmp sigsetjmp __sigsetjmp"
+
+/// A set of small numbers.
+struct Bits { words: Vec<u64> = [] }
+fn Bits.has(b: Bits, n: u64) -> bool { n / 64 < b.words.len() && b.words[n / 64] & (1u64 << (n % 64)) != 0 }
+fn Bits.put(mut b: Bits, n: u64) -> bool {
+    if b.has(n) { return false }
+    while b.words.len() <= n / 64 { b.words.push(0) }
+    b.words[n / 64] |= 1u64 << (n % 64)
+    true
+}
+fn Bits.join(mut b: Bits, other: Bits) -> bool {
+    let changed = false
+    while b.words.len() < other.words.len() { b.words.push(0) }
+    for i in 0..other.words.len() { let now = b.words[i] | other.words[i]; if now != b.words[i] { b.words[i] = now; changed = true } }
+    changed
+}
+fn Bits.meets(b: Bits, other: Bits) -> bool {
+    let n = if b.words.len() < other.words.len() { b.words.len() } else { other.words.len() }
+    for i in 0..n { if b.words[i] & other.words[i] != 0 { return true } }
+    false
+}
+fn Bits.is_empty(b: Bits) -> bool { b.words.all({ w => w == 0 }) }
+/// What both have.
+fn Bits.shared(b: Bits, other: Bits) -> Bits { Bits { words: [b.words[i] & other.words[i] for i in 0..if b.words.len() < other.words.len() { b.words.len() } else { other.words.len() }] } }
+
+/// What becomes of the walk at a call: the called function has steps; or it is error reporting, of no interest here; or
+/// nobody knows what it does.
+@derive(std.Eq, Copy) enum Kind { Inside, Aside, Outside }
+
+/// What each function does to memory.
+pub struct Effects {
+    priv kinds: Vec<Kind>
+    /// Global variables, by the number of each in `numbers`: those it reads, and those that it changes for sure or itself.
+    priv reads: Vec<Bits>
+    priv changes: Vec<Bits>
+    /// Those that it may change, itself or through what it calls.
+    priv may_change: Vec<Bits>
+    /// Where it writes and where it reads through its parameters.
+    priv through: Vec<Vec<(u64, i64)>>
+    priv peeks: Vec<Vec<(u64, i64)>>
+    /// It changes nothing at all.
+    priv pure: Vec<bool>
+    /// It writes to places that nobody can name.
+    priv wild: Vec<bool>
+    /// In each function, the calls that are only there for an assertion.
+    priv looks: Vec<Set<u64>>
+    priv numbers: Map<u64, u64>
+}
+
+/// One step on the way back, and what it means for what is said about the time after it.
+priv enum Change { Put(Map<u64, u64>), Store { at: u64, is: u64, width: u64 }, Fill(u64), Outside(Vec<u64>), Call { to: u64, hits: Vec<(u64, i64)> } }
+
+/// What a function does not say in its clauses.
+priv struct Rest { sink: Vec<u64>, lost: bool }
+
+priv struct State { clauses: Vec<Clause>, result: Option<u64>, carried: u64 }
+
+fn Exit.next(e: Exit) -> Vec<u64> {
+    match e {
+        .Go(to) => [to],
+        .Fork { yes, no, .. } => [yes, no],
+        .Switch { cases, other, .. } => { let out: Vec<u64> = [other]; for c in cases { if !out.contains(c.1) { out.push(c.1) } }; out },
+        _ => [],
+    }
+}
+
+/// The blocks that can be reached, each after those that follow it. A way back in a loop does not count.
+priv fn Steps.backwards(s: Steps) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.blocks.is_empty() { return out }
+    let seen = [false for _ in s.blocks]
+    seen[0] = true
+    let stack: Vec<(u64, Vec<u64>, u64)> = [(0, s.blocks[0].exit.next(), 0)]
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let (block, at) = (stack[top].0, stack[top].2)
+        if at == stack[top].1.len() { out.push(block); stack.truncate(top); continue }
+        stack[top].2 = at + 1
+        let next = stack[top].1[at]
+        if !seen[next] { seen[next] = true; stack.push((next, s.blocks[next].exit.next(), 0)) }
+    }
+    out
+}
+
+/// The functions, each after those that it calls. Those that call each other are together.
+priv fn bottom_up(calls: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let (index, low, on) = ([0u64 for _ in calls], [0u64 for _ in calls], [false for _ in calls])
+    let (waiting, count): (Vec<u64>, u64) = ([], 1)
+    for root in 0..calls.len() {
+        if index[root] != 0 { continue }
+        let work: Vec<(u64, u64)> = [(root, 0)]
+        while !work.is_empty() {
+            let top = work.len() - 1
+            let (v, at) = work[top]
+            if at == 0 { index[v] = count; low[v] = count; count += 1; waiting.push(v); on[v] = true }
+            if at < calls[v].len() {
+                work[top] = (v, at + 1)
+                let u = calls[v][at]
+                if index[u] == 0 { work.push((u, 0)) } else if on[u] && index[u] < low[v] { low[v] = index[u] }
+                continue
+            }
+            work.truncate(top)
+            if top > 0 { let up = work[top - 1].0; if low[v] < low[up] { low[up] = low[v] } }
+            if low[v] == index[v] {
+                let group: Vec<u64> = []
+                loop {
+                    let last = waiting.len() - 1
+                    let u = waiting[last]
+                    waiting.truncate(last)
+                    on[u] = false
+                    group.push(u)
+                    if u == v { break }
+                }
+                out.push(move group)
+            }
+        }
+    }
+    out
+}
+
+/// What functions do to memory. `all` are the steps, with the arguments of calls in the order of the C parameters.
+priv fn effects(mut t: Terms, all: Vec<Steps>, kinds: Vec<Kind>, only_read: Set<u64>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>) -> Effects {
+    let count = all.len()
+    let numbers: Map<u64, u64> = Map.new()
+    for n in t.nodes { if n is .Global(name) && !numbers.contains(name) { numbers.insert(name, numbers.len()) } }
+    let (reads, writes, dirty) = ([Bits {} for _ in 0..count], [Bits {} for _ in 0..count], [false for _ in 0..count])
+    let through: Vec<Vec<(u64, i64)>> = [[] for _ in 0..count]
+    let peeks: Vec<Vec<(u64, i64)>> = [[] for _ in 0..count]
+    let sites: Vec<Vec<(u64, Vec<u64>)>> = [[] for _ in 0..count]
+    // The variables that each block writes itself, and the functions that it calls.
+    let acts: Vec<Vec<(Bits, Vec<u64>)>> = [[] for _ in 0..count]
+    let direct = [Bits {} for _ in 0..count]
+    for id in 0..count {
+        let known: Map<u64, u64> = Map.new()
+        acts[id] = [(Bits {}, []) for _ in all[id].blocks]
+        let several: Map<u64, Vec<u64>> = Map.new()
+        let i = order[id].len()
+        while i > 0 {
+            i -= 1
+            let b = order[id][i]
+            for j in all[id].blocks[b].joins {
+                let is = UNNAMED
+                let all: Vec<u64> = []
+                for (_, x) in j.from { for y in t.places(x, known, several) { if y != UNNAMED && !t.open[y] && !all.any({ z => t.source(z) == t.source(y) }) { all.push(y) } } }
+                if !all.is_empty() { is = all[0] }
+                known.insert(j.to, is)
+                if all.len() > 1 { several.insert(j.to, move all) }
+            }
+            let dead = all[id].blocks[b].exit is .Stop || all[id].blocks[b].exit is .Fail { .. }
+            for m in all[id].blocks[b].moves {
+                match m {
+                    .Within { .. } => {},
+                    .Load { to, at, width, member, .. } => {
+                        let found: Vec<u64> = []
+                        for at in t.places(at, known, several) {
+                            match t.nodes[t.source(at)] {
+                                .Global(name) => { let _ = reads[id].put(numbers.lookup(name) ?? 0) },
+                                .Param(p) => { let from = (p, t.reached(at)); if !peeks[id].contains(from) { peeks[id].push(from) } },
+                                _ => {},
+                            }
+                            // Where it starts from is enough, and a list has no end.
+                            let from = if t.depth[at] > DEEPEST { t.source(at) } else { at }
+                            found.push(t.load(from, width, member))
+                        }
+                        known.insert(to, found[0])
+                        if found.len() > 1 { several.insert(to, move found) }
+                    },
+                    .Store { at, .. } | .Fill { at, .. } => {
+                        if dead { continue }
+                        let all = t.places(at, known, several)
+                        for at in all {
+                            match t.nodes[t.source(at)] {
+                                .Global(name) => { let n = numbers.lookup(name) ?? 0; let _ = writes[id].put(n); let _ = direct[id].put(n); if all.len() == 1 { let _ = acts[id][b].0.put(n) } },
+                                .Param(p) => { let to = (p, t.reached(at)); if !through[id].contains(to) { through[id].push(to) } },
+                                .Local(_) => {},
+                                _ => dirty[id] = true,
+                            }
+                        }
+                    },
+                    .Call { to, function, args, .. } => {
+                        if to != NO_VALUE { known.insert(to, UNNAMED) }
+                        if dead { continue }
+                        match kinds[function] {
+                            .Aside => {},
+                            .Outside => if !only_read.contains(function) { dirty[id] = true },
+                            .Inside => { 
+                                let given = [t.put(a, known) for a in args]
+                                // An argument that is one of several counts as each.
+                                for i in 0..args.len() { let all = t.places(args[i], known, several); if all.len() > 1 { for x in all { let these = given.clone(); these[i] = x; sites[id].push((function, move these)) } } }
+                                sites[id].push((function, move given))
+                                acts[id][b].1.push(function) },
+                        }
+                    },
+                }
+            }
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for group in groups { for id in group { for (to, args) in sites[id] {
+            let (more_reads, more_writes) = (reads[to].clone(), writes[to].clone())
+            if reads[id].join(more_reads) { changed = true }
+            if writes[id].join(more_writes) { changed = true }
+            if dirty[to] && !dirty[id] { dirty[id] = true; changed = true }
+            for (p, off) in peeks[to].clone() {
+                if p >= args.len() { continue }
+                match t.nodes[t.source(args[p])] {
+                    .Global(name) => if reads[id].put(numbers.lookup(name) ?? 0) { changed = true },
+                    .Param(q) => {
+                        let start = t.reached(args[p])
+                        let there = (q, if start == ANYWHERE || off == ANYWHERE || peeks[id].len() > 40 { ANYWHERE } else { start + off })
+                        if !peeks[id].contains(there) { peeks[id].push(there); changed = true }
+                    },
+                    _ => {},
+                }
+            }
+            for (p, off) in through[to].clone() {
+                if p >= args.len() { continue }
+                match t.nodes[t.source(args[p])] {
+                    .Global(name) => if writes[id].put(numbers.lookup(name) ?? 0) { changed = true },
+                    .Param(q) => {
+                        let start = t.reached(args[p])
+                        let there = (q, if start == ANYWHERE || off == ANYWHERE || through[id].len() > 40 { ANYWHERE } else { start + off })
+                        if !through[id].contains(there) { through[id].push(there); changed = true }
+                    },
+                    .Local(_) => {},
+                    _ => if !dirty[id] { dirty[id] = true; changed = true },
+                }
+            }
+        } } }
+    }
+    // What every way to a return writes.
+    let sure = [Bits {} for _ in 0..count]
+    for _ in 0..2 { for group in groups { for id in group {
+        if order[id].is_empty() { continue }
+        let at_end: Vec<Option<Bits>> = [.None for _ in all[id].blocks]
+        for b in order[id] {
+            let exit = all[id].blocks[b].exit
+            if exit is .Stop || exit is .Fail { .. } { continue }
+            let here: Option<Bits> = if exit is .Return(_) { .Some(Bits {}) } else { .None }
+            for n in exit.next() { if at_end[n] is .Some(there) { here = .Some(if here is .Some(h) { h.shared(there) } else { there.clone() }) } }
+            let Some(now) = here else { continue }
+            let now = now.clone()
+            let _ = now.join(acts[id][b].0)
+            for to in acts[id][b].1 { let _ = now.join(sure[to]) }
+            at_end[b] = .Some(now)
+        }
+        if at_end[0] is .Some(all_ways) { sure[id] = all_ways.clone() }
+    } } }
+    for id in 0..count { let _ = sure[id].join(direct[id]) }
+    let pure = [kinds[id] == .Inside && writes[id].is_empty() && through[id].is_empty() && !dirty[id] for id in 0..count]
+    let looks = [t.only_looks(all[id]) for id in 0..count]
+    Effects { kinds: kinds.clone(), reads, changes: sure, may_change: writes, through, peeks, pure, wild: dirty, looks, numbers }
+}
+
+/// How far into the object of a parameter an address is, or `ANYWHERE`.
+priv fn Terms.reached(t: Terms, at: u64) -> i64 { match t.nodes[at] { .Param(_) => 0, .Offset { of, by } => if t.nodes[of] is .Param(_) { by } else { ANYWHERE }, _ => ANYWHERE } }
+
+/// Every `Value` in `x`.
+fn Terms.values_in(t: Terms, x: u64, mut out: Vec<u64>) {
+    if !t.open[x] { return }
+    if t.nodes[x] is .Value(v) { if !out.contains(v) { out.push(v) }; return }
+    for p in t.parts(x) { t.values_in(p, mut out) }
+}
+
+priv fn Terms.used_at(t: Terms, x: u64, line: u64, mut used: Map<u64, Vec<u64>>) {
+    let values: Vec<u64> = []
+    t.values_in(x, mut values)
+    for v in values { let lines = used.lookup(v) ?? []; lines.push(line); used.insert(v, move lines) }
+}
+
+/// The calls written inside an assertion, whose result nothing else uses. Production leaves them out, so they only look.
+priv fn Terms.only_looks(t: Terms, s: Steps) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    let line_of: Vec<u64> = [if b.exit is .Fail { line, .. } { line } else { 0 } for b in s.blocks]
+    if !line_of.any({ l => l != 0 }) { return out }
+    // For each value, the lines of the assertions that use it, 0 for any other use, and the values that it goes into.
+    let used: Map<u64, Vec<u64>> = Map.new()
+    let into: Map<u64, Vec<u64>> = Map.new()
+    for b in s.blocks {
+        for j in b.joins { for (_, x) in j.from { let vs: Vec<u64> = []; t.values_in(x, mut vs); for v in vs { let l = into.lookup(v) ?? []; l.push(j.to); into.insert(v, l) } } }
+        for m in b.moves { match m { .Within { .. } => {}, .Load { at, .. } | .Fill { at, .. } => t.used_at(at, 0, mut used), .Store { at, is, .. } => { t.used_at(at, 0, mut used); t.used_at(is, 0, mut used) }, .Call { args, .. } => for a in args { t.used_at(a, 0, mut used) } } }
+        match b.exit { .Return(x) => t.used_at(x, 0, mut used), .Fork { on, yes, no, .. } => t.used_at(on, if line_of[yes] != 0 { line_of[yes] } else { line_of[no] }, mut used), .Switch { on, .. } => t.used_at(on, 0, mut used), _ => {} }
+    }
+    for b in s.blocks { for m in b.moves {
+        let .Call { to, line, .. } = m else { continue }
+        if to == NO_VALUE || line == 0 { continue }
+        let (next, seen, fine): (Vec<u64>, Set<u64>, bool) = ([to], Set.new(), true)
+        let asked = false
+        while fine && (try next.pop()).ok() is .Some(v) {
+            if !seen.insert(v) { continue }
+            for l in used.lookup(v) ?? [] { asked = true; if l != line { fine = false } }
+            for w in into.lookup(v) ?? [] { next.push(w) }
+        }
+        if fine && asked { out.insert(to) }
+    } }
+    out
+}
+
+/// What `x`, said of the time after `change`, was before it.
+priv fn before(mut t: Terms, e: Effects, x: u64, change: Change) -> u64 {
+    match change {
+        .Put(values) => t.put(x, values),
+        .Store { at, is, width } => {
+            if !t.looks[x] { return x }
+            let (object, off) = (t.object(at), if t.nodes[at] is .Index { .. } { ANYWHERE } else { t.off(at) })
+            t.change(x, { t, y => match t.nodes[y] {
+                .Load { at: from, width: size, .. } => if from == at && size == width { .New(is) } else if t.may_meet(from, size, at, width) { .Lost } else { .Same },
+                .Answer { function, args } => if e.reads_from(t, function, at) || e.peeks_at(t, function, args, object, off) { .Lost } else { .Same },
+                _ => .Same,
+            } })
+        },
+        .Fill(at) => {
+            if !t.looks[x] { return x }
+            let object = t.object(at)
+            t.change(x, { t, y => match t.nodes[y] {
+                .Load { at: from, .. } => if t.may_be(t.object(from), object) { .Lost } else { .Same },
+                .Answer { function, args } => if e.reads_from(t, function, at) || e.peeks_at(t, function, args, object, ANYWHERE) { .Lost } else { .Same },
+                _ => .Same,
+            } })
+        },
+        .Outside(objects) => if t.looks[x] { t.change(x, { t, y => if e.lost_outside(t, y, objects) { .Lost } else { .Same } }) } else { x },
+        .Call { to, hits } => if t.looks[x] { t.change(x, { t, y => if e.lost_over(t, y, to, hits) { .Lost } else { .Same } }) } else { x },
+    }
+}
+
+/// Whether a function that nobody knows, and that gets these objects, can change what `x` itself reads or answers.
+priv fn Effects.lost_outside(e: Effects, t: Terms, x: u64, objects: Vec<u64>) -> bool {
+    match t.nodes[x] {
+        .Load { at, .. } => objects.any({ o => t.may_be(t.object(at), o) }),
+        .Answer { function, args } => objects.any({ o => e.peeks_at(t, function, args, o, ANYWHERE) }),
+        _ => false,
+    }
+}
+
+/// Whether a call to `to`, which writes to these places in objects, can change what `x` itself reads or answers.
+priv fn Effects.lost_over(e: Effects, t: Terms, x: u64, to: u64, hits: Vec<(u64, i64)>) -> bool {
+    match t.nodes[x] {
+        .Answer { function, args } => e.reads[function].meets(e.changes[to]) || hits.any({ h => e.peeks_at(t, function, args, h.0, h.1) }),
+        .Load { at, .. } => {
+            let source = t.source(at)
+            let object = t.object(at)
+            if t.nodes[source] is .Global(name) {
+                return e.changes[to].has(e.numbers.lookup(name) ?? 0) || hits.any({ h => h.0 == object && (h.1 == ANYWHERE || h.1 == t.off(at) || t.nodes[at] is .Index { .. }) || h.0 != object && t.may_be(object, h.0) })
+            }
+            if hits.any({ h => h.0 != object && t.may_be(object, h.0) }) { return true }
+            hits.any({ h => h.0 == object && (h.1 == t.off(at) || t.nodes[at] is .Index { .. }) || object != source && h.0 == source && h.1 == ANYWHERE })
+        },
+        _ => false,
+    }
+}
+
+/// Whether `function` reads the variable that `at` is in.
+priv fn Effects.reads_from(e: Effects, t: Terms, function: u64, at: u64) -> bool { t.nodes[t.source(at)] is .Global(name) && e.reads[function].has(e.numbers.lookup(name) ?? 0) }
+
+priv fn Terms.is_variable(t: Terms, x: u64) -> bool { t.nodes[x] is .Local(_) || t.nodes[x] is .Global(_) }
+
+/// All that an address can be. `several`: the values that are one of several.
+priv fn Terms.places(mut t: Terms, x: u64, known: Map<u64, u64>, several: Map<u64, Vec<u64>>) -> Vec<u64> {
+    if x == UNNAMED { return [UNNAMED] }
+    if t.nodes[t.source(x)] is .Value(v) && several.lookup(v) is .Some(all) {
+        let out: Vec<u64> = []
+        for y in all { let z = t.put(x, one(v, y)); out.push(t.put(z, known)) }
+        return out
+    }
+    let is = t.put(x, known)
+    t.taken_apart(is)
+}
+fn Terms.taken_apart(mut t: Terms, x: u64) -> Vec<u64> {
+    if !(t.nodes[t.source(x)] is .Choice { .. }) { return [x] }
+    match t.nodes[x] {
+        .Choice { yes, no, .. } => { let out = t.taken_apart(yes); for y in t.taken_apart(no) { if !out.contains(y) { out.push(y) } }; out },
+        .Offset { of, by } => [t.offset(y, by) for y in t.taken_apart(of)],
+        .Index { of, by } => [t.index(y, by) for y in t.taken_apart(of)],
+        .Load { at, width, member } => [t.load(y, width, member) for y in t.taken_apart(at)],
+        _ => [x],
+    }
+}
+
+/// Whether an address that starts from something else can still be in the variable `v`. A pointer from memory is taken not to
+/// lead to a variable of the server, though tables hold the address of some.
+priv fn Terms.leads_to(t: Terms, at: u64, v: u64) -> bool {
+    if !t.is_variable(v) { return false }
+    let seen: Vec<u64> = []
+    let waiting: Vec<u64> = [at]
+    while (try waiting.pop()).ok() is .Some(x) {
+        // Nobody knows where it points.
+        if x == UNNAMED { if t.wanders(v) { return true }; continue }
+        let object = t.object(x)
+        if object == v { return true }
+        if seen.contains(object) { continue }
+        seen.push(object)
+        match t.nodes[object] {
+            .Choice { yes, no, .. } => { waiting.push(yes); waiting.push(no) },
+            .Value(_) => if t.joined.lookup(object) is .Some(all) { for y in all { waiting.push(y) } } else if t.is_kept(v) { return true },
+            .Load { .. } => if t.is_kept(v) { return true },
+            .Param(_) | .Local(_) | .Global(_) | .Code(_) | .Number(_) => {},
+            _ => if t.wanders(v) { return true },
+        }
+    }
+    false
+}
+/// Whether two objects can be one: what is read, and what somebody writes to.
+priv fn Terms.may_be(t: Terms, read: u64, written: u64) -> bool { read == written || t.leads_to(written, read) || t.leads_to(read, written) }
+fn Terms.off(t: Terms, x: u64) -> i64 { if t.nodes[x] is .Offset { by, .. } { by } else { 0 } }
+
+/// Whether what `function` answers for these arguments, a list in `Terms.lists`, depends on what is `off` bytes into `object`.
+priv fn Effects.peeks_at(e: Effects, t: Terms, function: u64, args: u64, object: u64, off: i64) -> bool {
+    let given = t.lists[args]
+    e.peeks[function].any({ p => {
+        if p.0 >= given.len() { return false }
+        let at = given[p.0]
+        if t.object(at) != object { return p.1 == ANYWHERE && t.source(at) == t.source(object) && !(t.nodes[t.source(at)] is .Global(_)) }
+        p.1 == ANYWHERE || off == ANYWHERE || t.nodes[at] is .Index { .. } || t.off(at) + p.1 == off
+    } })
+}
+
+/// Whether a write of `width` bits at `to` can change what is read at `from`. Two addresses that start from different
+/// objects can be the same only for members in the same place and of the same size.
+priv fn Terms.may_meet(t: Terms, from: u64, size: u64, to: u64, width: u64) -> bool {
+    let (a, b) = (t.source(from), t.source(to))
+    if a != b && (t.is_variable(a) || t.is_variable(b)) { return t.leads_to(from, b) || t.leads_to(to, a) }
+    let (x, y) = (t.off(from), t.off(to))
+    if t.object(from) == t.object(to) && x != y && !(t.nodes[from] is .Index { .. }) && !(t.nodes[to] is .Index { .. }) { return false }
+    size == width && x == y || a == b && t.nodes[a] is .Global(_)
+}
+
+/// Adds the clauses that say: if all of `guards` hold, then `demand` must.
+priv fn demand_that(mut t: Terms, guards: Vec<u64>, demand: u64, weak: bool, why: Why, mut out: Vec<Clause>, mut rest: Rest) {
+    let demand = t.truth(demand)
+    // Without a parameter or a variable in it, no caller can do anything about it.
+    if demand > ZERO && !t.varies(demand) { return }
+    // Nobody reads through NULL: this way is not taken.
+    if t.is_nowhere(demand) || guards.any({ g => t.is_nowhere(g) }) { return }
+    if demand == TRUE || t.is_alignment(demand) { return }
+    if why.only_index() && !t.is_given_index(demand) { return }
+    match t.nodes[demand] {
+        .Both(a, b) => { demand_that(mut t, guards, a, weak, why, mut out, mut rest); demand_that(mut t, guards, b, weak, why, mut out, mut rest); return },
+        .Either(a, b) => { let more = guards.clone(); more.push(t.not(a)); demand_that(mut t, more, b, weak, why, mut out, mut rest); return },
+        _ => {},
+    }
+    // `lost` is about assertions.
+    if demand == UNNAMED || t.depth[demand] > DEEPEST { if !why.only_index() { rest.lost = true }; return }
+    let (weak, why) = (weak, why)
+    let kept: Vec<u64> = []
+    let flat = guards.clone()
+    while (try flat.pop()).ok() is .Some(g) {
+        if g == TRUE { continue }
+        if g == FALSE { return }
+        if t.nodes[g] is .Both(a, b) { flat.push(a); flat.push(b); continue }
+        if g == UNNAMED || t.depth[g] > DEEPEST { if g != UNNAMED && why.index && t.speaks_of(g, t.index_in(demand)) { if why.only_index() { return }; why = Why { index: false, ..why } }; weak = true; continue }
+        if t.implies(g, demand) { return }
+        if !kept.contains(g) { kept.push(g) }
+    }
+    // A guard that says no more than that the demand is broken adds nothing. Two that exclude each other never hold.
+    let broken = t.not(demand)
+    kept.retain({ g => demand == FALSE || !t.implies(broken, g) })
+    for g in kept.clone() { let not = t.not(g); for h in kept { if h != g && t.implies(h, not) { return } } }
+    if weak && demand != FALSE {
+        // Of the server's state it is worth knowing even so: `carry` takes it further.
+        if !t.about[demand] { if !rest.sink.contains(demand) { rest.sink.push(demand) }; return }
+        kept.retain({ g => t.about[g] })
+    }
+    if demand == FALSE {
+        if kept.is_empty() { rest.lost = true; return }
+        // The last condition before the failure is the one that is asserted.
+        let last: u64 = 0
+        for i in 1..kept.len() { if kept[i] > kept[last] { last = i } }
+        let asserted = t.not(kept[last])
+        let others = [kept[i] for i in 0..kept.len() if i != last]
+        demand_that(mut t, others, asserted, weak, why, mut out, mut rest)
+        return
+    }
+    if kept.len() > if weak { MOST_WEAK_GUARDS } else { MOST_GUARDS } {
+        weak = true
+        kept.sort_by { a, b => (t.depth[a] << 40 | a).cmp(t.depth[b] << 40 | b) }
+        if why.index && kept[MOST_WEAK_GUARDS..kept.len()].any({ g => t.speaks_of(g, t.index_in(demand)) }) { if why.only_index() { return }; why = Why { index: false, ..why } }
+        kept.truncate(MOST_WEAK_GUARDS)
+    }
+    kept.sort()
+    let list = t.list(kept)
+    if out.find_index({ c => c.guards == list && c.demand == demand && c.weak == weak }) is .Some(i) { out[i].why = out[i].why.and(why) }
+    else { out.push(Clause { guards: list, demand, weak, why }) }
+}
+
+/// Whether the test of an index is about a number that somebody gave, or one more or less, and not about one that was worked out:
+/// that is for whoever worked it out. A value of the function's own can still turn out to be given. A number of the server's
+/// own is no matter of a caller.
+priv fn Terms.is_given_index(t: Terms, demand: u64) -> bool {
+    if demand <= ZERO { return demand == UNNAMED }
+    let .Test { a, .. } = t.nodes[demand] else { return t.nodes[demand] is .Both(_, _) }
+    let x = a
+    for _ in 0..8 {
+        match t.nodes[x] {
+            .Offset { of, .. } | .Wide { of, .. } => x = of,
+            .Sum { math: .Add, a: of, b, .. } => { if !(t.nodes[b] is .Number(_)) { return false }; x = of },
+            .Param(_) | .Value(_) => return true,
+            .Load { .. } => return t.about[x],
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `part` is somewhere in `x`.
+fn Terms.speaks_of(t: Terms, x: u64, part: u64) -> bool { x == part || t.parts(x).any({ p => t.speaks_of(p, part) }) }
+
+/// The number that `demand` keeps in an array, without what is added to it.
+priv fn Terms.index_in(t: Terms, demand: u64) -> u64 {
+    let .Test { a, .. } = t.nodes[demand] else { return demand }
+    let x = a
+    loop { match t.nodes[x] { .Offset { of, .. } | .Wide { of, .. } => x = of, .Sum { math: .Add, a: of, b, .. } => { if !(t.nodes[b] is .Number(_)) { return x }; x = of }, _ => return x } }
+}
+
+/// The clause without what it says of an index, if one of its conditions was about that index and has no name now. The function
+/// tests the index then, and nobody can say how, so the caller is not asked. None if nothing is left.
+priv fn Terms.without_lost_test(t: Terms, c: Clause, now: Vec<u64>) -> Option<Why> {
+    if !c.why.index { return .Some(c.why) }
+    let index = t.index_in(c.demand)
+    let old = t.lists[c.guards].clone()
+    for i in 0..old.len() { if now[i] == UNNAMED && t.speaks_of(old[i], index) { return if c.why.only_index() { .None } else { .Some(Why { index: false, ..c.why }) } } }
+    .Some(c.why)
+}
+
+/// Whether the index is the number itself, or the one next to it. One that is further off belongs to a part of a table, and
+/// says nothing without the condition that picks the part.
+fn Terms.is_near(t: Terms, demand: u64) -> bool {
+    let .Test { a, .. } = t.nodes[demand] else { return false }
+    match t.nodes[a] {
+        .Offset { by, .. } => by >= -1 && by <= 1,
+        .Sum { math: .Add, b, .. } => if t.nodes[b] is .Number(n) { n >= -1 && n <= 1 } else { false },
+        _ => true,
+    }
+}
+
+/// Whether a parameter, a variable or something of the function's own is in it.
+priv fn Terms.varies(t: Terms, x: u64) -> bool { t.about[x] || (t.nodes[x] is .Global(_)) || t.parts(x).any({ p => t.varies(p) }) || (if t.nodes[x] is .Answer { args, .. } { t.lists[args].is_empty() } else { false }) }
+
+/// Whether it reads through NULL.
+priv fn Terms.is_nowhere(t: Terms, x: u64) -> bool {
+    if !t.looks[x] { return false }
+    if t.nodes[x] is .Load { at, .. } && t.nodes[t.object(at)] is .Number(n) && n >= 0 && n < 4096 { return true }
+    t.parts(x).any({ p => t.is_nowhere(p) })
+}
+
+/// That an address is a multiple of something, which its type says already.
+priv fn Terms.is_alignment(t: Terms, x: u64) -> bool {
+    let .Test { is: .Eq, a, b, .. } = t.nodes[x] else { return false }
+    for (masked, plain) in [(a, b), (b, a)] {
+        if t.nodes[masked] is .Sum { math: .And, a: of, b: mask, .. } && t.nodes[mask] is .Number(n) && n < 0 && n > -8192 && (0 - n) & (0 - n - 1) == 0 && t.object(of) == t.object(plain) { return true }
+    }
+    false
+}
+
+/// Clauses that are sure come first, and of those the ones with few guards.
+priv fn Terms.rank(t: Terms, c: Clause) -> u64 { t.lists[c.guards].len() + if c.weak { 100 } else { 0 } }
+
+priv fn within(a: Vec<u64>, b: Vec<u64>) -> bool { a.all({ x => b.contains(x) }) }
+
+/// The same with fewer clauses.
+priv fn tidy(mut t: Terms, clauses: Vec<Clause>, mut rest: Rest) -> Vec<Clause> {
+    let out: Vec<Clause> = []
+    // What must hold anyway need not be asked.
+    for i in 0..clauses.len() {
+        let c = clauses[i]
+        let guards = t.lists[c.guards].clone()
+        for g in t.lists[c.guards].clone() {
+            if g == c.demand { continue }
+            let others = [x for x in guards if x != g]
+            let anyway = false
+            for k in 0..clauses.len() { if k != i && clauses[k].demand == g && !clauses[k].weak && within(t.lists[clauses[k].guards], others) { anyway = true; break } }
+            if anyway { guards = others }
+        }
+        out.push(Clause { guards: t.list(guards), demand: c.demand, weak: c.weak, why: c.why })
+    }
+    // Under a condition and under its opposite is always.
+    let again = true
+    while again {
+        again = false
+        for i in 0..out.len() {
+            let c = out[i]
+            for g in t.lists[c.guards].clone() {
+                let not = t.not(g)
+                if not == UNNAMED { continue }
+                let other = [if x == g { not } else { x } for x in t.lists[c.guards]]
+                other.sort()
+                let other = t.list(other)
+                let Some(k) = out.find_index({ o => o.demand == c.demand && o.weak == c.weak && o.guards == other }) else { continue }
+                let less = [x for x in t.lists[c.guards] if x != g]
+                out[i] = Clause { guards: t.list(less), demand: c.demand, weak: c.weak, why: c.why }
+                let _ = try out.remove(k)
+                again = true
+                break
+            }
+            if again { break }
+        }
+    }
+    out.sort_by { a, b => t.rank(a).cmp(t.rank(b)) }
+    let kept: Vec<Clause> = []
+    let count: Map<u64, u64> = Map.new()
+    for c in out {
+        if kept.find_index({ k => k.demand == c.demand && (!k.weak || c.weak) && within(t.lists[k.guards], t.lists[c.guards]) }) is .Some(i) { if kept[i].guards == c.guards { kept[i].why = kept[i].why.and(c.why) }; continue }
+        let n = count.lookup(c.demand) ?? 0
+        if n == MOST_OF_ONE || kept.len() == MOST_CLAUSES { if !c.why.only_index() { rest.lost = true }; continue }
+        count.insert(c.demand, n + 1)
+        kept.push(c)
+    }
+    kept
+}
+
+/// Whether a call to `to` may change a variable that the clause reads.
+priv fn Effects.may_touch(e: Effects, t: Terms, c: Clause, to: u64) -> bool {
+    if e.may_change[to].is_empty() || !t.looks[c.demand] && !t.lists[c.guards].any({ g => t.looks[g] }) { return false }
+    let bits = Bits {}
+    read_in(t, e, c.demand, mut bits)
+    for g in t.lists[c.guards] { read_in(t, e, g, mut bits) }
+    bits.meets(e.may_change[to])
+}
+
+/// The clauses as they were before `change`.
+priv fn all_before(mut t: Terms, e: Effects, clauses: Vec<Clause>, change: Change, mut rest: Rest) -> Vec<Clause> {
+    let out: Vec<Clause> = []
+    for c in clauses {
+        let demand = if c.demand == FALSE { FALSE } else { before(mut t, e, c.demand, change) }
+        let old = t.lists[c.guards].clone()
+        let guards = [before(mut t, e, g, change) for g in old]
+        // If the call changes it only sometimes, it still says something, but not for sure.
+        let weak = c.weak || (if change is .Call { to, .. } { e.may_touch(t, c, to) } else { false })
+        if demand == c.demand && guards == old && weak == c.weak { out.push(c) } else { let .Some(why) = t.without_lost_test(c, guards) else { continue }; demand_that(mut t, guards, demand, weak, why, mut out, mut rest) }
+    }
+    out
+}
+
+/// The clauses without those about an index that a condition without a name tests.
+priv fn Terms.untested(t: Terms, clauses: Vec<Clause>, tests: Vec<u64>) -> Vec<Clause> {
+    let out: Vec<Clause> = []
+    for c in clauses {
+        if !c.why.index || !tests.any({ x => t.speaks_of(x, t.index_in(c.demand)) }) { out.push(c) }
+        else if !c.why.only_index() { out.push(Clause { why: Why { index: false, ..c.why }, ..c }) }
+    }
+    out
+}
+
+/// The clauses where control goes on only if `on` holds.
+priv fn guarded(mut t: Terms, clauses: Vec<Clause>, on: u64, mut out: Vec<Clause>, mut rest: Rest) {
+    if on == FALSE { return }
+    for c in clauses {
+        if on == TRUE { out.push(c); continue }
+        if c.demand == FALSE && on == UNNAMED { rest.lost = true; continue }
+        let guards = t.lists[c.guards].clone()
+        guards.push(on)
+        demand_that(mut t, guards, c.demand, c.weak, c.why, mut out, mut rest)
+    }
+}
+
+/// What walking the functions needs to know about all of them.
+priv struct Known {
+    clauses: Vec<Vec<Clause>>
+    returns: Vec<u64>
+    carried: Vec<u64>
+    lost: Vec<bool>
+    broken: Vec<BrokenCall>
+    /// The variables that a condition reads, and what is left of a list of conditions after a call.
+    reads: Map<u64, Bits>
+    left: Map<(u64, u64, u64), u64>
+}
+
+priv fn read_in(t: Terms, e: Effects, x: u64, mut out: Bits) {
+    match t.nodes[x] {
+        .Load { at, .. } => if t.nodes[t.source(at)] is .Global(name) { let _ = out.put(e.numbers.lookup(name) ?? 0) },
+        .Answer { function, .. } => { let _ = out.join(e.reads[function]) },
+        _ => {},
+    }
+    if t.looks[x] { for p in t.parts(x) { read_in(t, e, p, mut out) } }
+}
+
+/// The conditions of `list` that do not read what `changed` has.
+priv fn Known.unchanged(mut k: Known, t: Terms, e: Effects, list: u64, changed: Bits) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in t.lists[list] {
+        if !k.reads.contains(x) { let bits = Bits {}; read_in(t, e, x, mut bits); k.reads.insert(x, bits) }
+        if k.reads.get_view(x) is .Some(bits) && !bits.meets(changed) { out.push(x) }
+    }
+    out
+}
+
+priv fn merged(mut t: Terms, a: u64, b: u64) -> u64 {
+    if a == b || t.lists[b].is_empty() { return a }
+    if t.lists[a].is_empty() { return b }
+    let seen: Set<u64> = Set.new()
+    let out: Vec<u64> = []
+    for x in t.lists[a] { if seen.insert(x) { out.push(x) } }
+    for x in t.lists[b] { if seen.insert(x) { out.push(x) } }
+    out.sort()
+    t.list(out)
+}
+
+/// The conditions on the server's state from before a call.
+priv fn Known.over(mut k: Known, mut t: Terms, e: Effects, list: u64, to: u64) -> u64 {
+    if e.kinds[to] != .Inside { return list }
+    let key = (list, to, k.carried[to])
+    if k.left.lookup(key) is .Some(out) { return out }
+    let left = if e.changes[to].is_empty() { list } else { let kept = k.unchanged(t, e, list, e.changes[to]); t.list(kept) }
+    let out = merged(mut t, left, k.carried[to])
+    k.left.insert(key, out)
+    out
+}
+
+/// The same for a write at `at`.
+priv fn Known.over_write(mut k: Known, mut t: Terms, e: Effects, list: u64, at: u64) -> u64 {
+    let .Global(name) = t.nodes[t.source(at)] else { return list }
+    let bits = Bits {}
+    let _ = bits.put(e.numbers.lookup(name) ?? 0)
+    let kept = k.unchanged(t, e, list, bits)
+    t.list(kept)
+}
+
+/// Walks one function.
+priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, order: Vec<u64>, twice: Set<u64>) {
+    let rest = Rest { sink: [], lost: false }
+    let none = t.list([])
+    let states: Vec<Option<State>> = [.None for _ in s.blocks]
+    for b in order {
+        let clauses: Vec<Clause> = []
+        let result: Option<u64> = .None
+        let carried = none
+        // What the blocks after this one ask, with the values that come from here.
+        let after: Vec<(u64, State)> = []
+        for n in s.blocks[b].exit.next() {
+            let there = if states[n] is .Some(x) { State { clauses: x.clauses.clone(), result: x.result, carried: x.carried } } else { State { clauses: [], result: .Some(UNNAMED), carried: none } }
+            if !s.blocks[n].joins.is_empty() {
+                let values: Map<u64, u64> = Map.new()
+                for j in s.blocks[n].joins { let is = UNNAMED; for f in j.from { if f.0 == b { is = f.1 } }; values.insert(j.to, is) }
+                let change = Change.Put(values)
+                there.clauses = all_before(mut t, e, there.clauses, change, mut rest)
+                if there.result is .Some(r) { there.result = .Some(before(mut t, e, r, change)) }
+            }
+            carried = merged(mut t, carried, there.carried)
+            after.push((n, there))
+        }
+        match s.blocks[b].exit {
+            .Stop => { states[b] = .Some(State { clauses: [], result: .None, carried: none }); continue },
+            .Fail { said, line } => { states[b] = .Some(State { clauses: [Clause { guards: none, demand: FALSE, weak: false, why: Why { by: id, line, said, index: false } }], result: .None, carried: none }); continue },
+            .Return(x) => result = .Some(x),
+            .Go(_) => { clauses = after[0].1.clauses.clone(); result = after[0].1.result },
+            .Fork { on, tests, .. } => {
+                let not = t.not(on)
+                let (yes, no) = (after[0].1.clauses.clone(), after[1].1.clauses.clone())
+                if !tests.is_empty() {
+                    yes = t.untested(yes, tests)
+                    no = t.untested(no, tests)
+                }
+                if yes.find_index({ c => c.demand == FALSE && c.guards == none }) is .Some(i) && no.any({ c => c.demand == FALSE && c.guards == none }) { clauses.push(yes[i]); yes.retain({ c => !(c.demand == FALSE && c.guards == none) }); no.retain({ c => !(c.demand == FALSE && c.guards == none) }) }
+                // What is asserted is demanded already, so what comes after it is not asked under that condition. Nor does it
+                // matter that nobody can name the condition of an error: without the error the rest is demanded.
+                let after_yes = if no.len() == 1 && no[0].demand == FALSE && no[0].guards == none || on == UNNAMED && after[1].1.result is .None && no.is_empty() { TRUE } else { on }
+                let after_no = if yes.len() == 1 && yes[0].demand == FALSE && yes[0].guards == none || on == UNNAMED && after[0].1.result is .None && yes.is_empty() { TRUE } else { not }
+                if after_yes == TRUE { yes.retain({ c => !t.implies(on, c.demand) }) }
+                if after_no == TRUE { no.retain({ c => !t.implies(not, c.demand) }) }
+                guarded(mut t, yes, after_yes, mut clauses, mut rest)
+                guarded(mut t, no, after_no, mut clauses, mut rest)
+                result = match (after[0].1.result, after[1].1.result) { (.None, r) => r, (r, .None) => r, (.Some(x), .Some(y)) => .Some(t.choice(on, x, y)) }
+            },
+            .Switch { on, width, cases, other } => {
+                result = .Some(UNNAMED)
+                let default: Vec<Clause> = []
+                let any = FALSE
+                for (n, there) in after {
+                    if n == other { default = there.clauses.clone(); continue }
+                    let is = FALSE
+                    for (value, to) in cases { if to == n { let v = t.number(value, width); let one = t.test(.Eq, on, v, width); is = t.either(is, one) } }
+                    any = t.either(any, is)
+                    guarded(mut t, there.clauses, is, mut clauses, mut rest)
+                }
+                for c in default {
+                    let guards = t.lists[c.guards].clone()
+                    if c.demand == FALSE { if cases.len() <= MOST_CASES { demand_that(mut t, guards, any, c.weak, c.why, mut clauses, mut rest) } else { rest.lost = true }; continue }
+                    let is_none = t.not(any)
+                    guards.push(is_none)
+                    demand_that(mut t, guards, c.demand, c.weak, c.why, mut clauses, mut rest)
+                }
+            },
+        }
+        clauses = tidy(mut t, clauses, mut rest)
+        let i = s.blocks[b].moves.len()
+        while i > 0 {
+            i -= 1
+            if s.blocks[b].moves[i] is .Within { index, count, signed, width, line, .. } {
+                if count > 0 && count < 1 << 40 {
+                    let must = t.stays_below(index, count, signed, width)
+                    demand_that(mut t, [], must, false, Why { by: id, line, said: 0, index: true }, mut clauses, mut rest)
+                }
+                continue
+            }
+            if !rest.sink.is_empty() { rest.sink.sort(); let more = t.list(rest.sink); carried = merged(mut t, carried, more); rest.sink = [] }
+            let change = Change.Fill(UNNAMED)
+            match s.blocks[b].moves[i] {
+                .Load { to, at, width, member, .. } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
+                .Store { at, is, width, .. } => { carried = k.over_write(mut t, e, carried, at); change = if width == 0 { .Fill(at) } else { .Store { at, is, width } } },
+                .Fill { at, .. } => { carried = k.over_write(mut t, e, carried, at); change = .Fill(at) },
+                .Within { .. } => {},
+                .Call { to, function, args, .. } => {
+                    let looks = to != NO_VALUE && e.looks[id].contains(to)
+                    carried = k.over(mut t, e, carried, function)
+                    if to != NO_VALUE {
+                        let is = UNNAMED
+                        if twice.contains(function) { is = ZERO }
+                        else if e.kinds[function] == .Inside {
+                            let known = k.returns[function]
+                            // What it reads itself has a better name in its answer.
+                            if looks && !e.pure[function] || e.pure[function] && (known == UNNAMED || !e.reads[function].is_empty()) { is = t.answer(function, args) }
+                            else if known != UNNAMED && (e.pure[function] || !t.looks[known]) { is = t.given(known, args) }
+                        }
+                        let answer = Change.Put(one(to, is))
+                        clauses = all_before(mut t, e, clauses, answer, mut rest)
+                        if result is .Some(r) { result = .Some(before(mut t, e, r, answer)) }
+                    }
+                    if e.kinds[function] == .Aside || looks || e.pure[function] { change = .Put(Map.new()) }
+                    else if e.kinds[function] == .Outside { change = .Outside([t.object(a) for a in args if a != UNNAMED]) }
+                    else {
+                        let hits: Vec<(u64, i64)> = []
+                        for (p, off) in e.through[function] {
+                            if p < args.len() && args[p] != UNNAMED { hits.push((t.object(args[p]), if off == ANYWHERE { ANYWHERE } else { off + t.off(args[p]) })) }
+                        }
+                        change = .Call { to: function, hits }
+                    }
+                },
+            }
+            clauses = all_before(mut t, e, clauses, change, mut rest)
+            if result is .Some(r) { result = .Some(before(mut t, e, r, change)) }
+            if s.blocks[b].moves[i] is .Call { function, args, line, .. } && e.kinds[function] == .Inside {
+                for c in k.clauses[function].clone() {
+                    let demand = t.given(c.demand, args)
+                    let guards = [t.given(g, args) for g in t.lists[c.guards].clone()]
+                    if demand == FALSE && !c.weak && guards.all({ x => x == TRUE }) && !k.broken.any({ x => x.by == id && x.line == line && x.to == function && x.clause.demand == c.demand }) { k.broken.push(BrokenCall { by: id, line, to: function, clause: c }) }
+                    let .Some(why) = t.without_lost_test(c, guards) else { continue }
+                    demand_that(mut t, guards, demand, c.weak, why, mut clauses, mut rest)
+                }
+            }
+            if clauses.len() > MOST_CLAUSES { clauses = tidy(mut t, clauses, mut rest) }
+        }
+        clauses = tidy(mut t, clauses, mut rest)
+        if !rest.sink.is_empty() { rest.sink.sort(); let more = t.list(rest.sink); carried = merged(mut t, carried, more); rest.sink = [] }
+        if result is .Some(r) && t.depth[r] > DEEPEST { result = .Some(UNNAMED) }
+        states[b] = .Some(State { clauses, result, carried })
+    }
+    let .Some(first) = states[0] else { return }
+    let out: Vec<Clause> = []
+    for c in first.clauses {
+        if c.demand == FALSE || t.is_private(c.demand) { if !c.why.only_index() { rest.lost = true }; continue }
+        let guards = [g for g in t.lists[c.guards] if !t.is_private(g)]
+        let weak = c.weak || guards.len() < t.lists[c.guards].len()
+        let .Some(why) = t.without_lost_test(c, [if t.is_private(g) { UNNAMED } else { g } for g in t.lists[c.guards]]) else { continue }
+        demand_that(mut t, guards, c.demand, weak, why, mut out, mut rest)
+    }
+    k.clauses[id] = tidy(mut t, out, mut rest)
+    let own = rest.sink.clone()
+    for c in k.clauses[id] { if !t.about[c.demand] && !own.contains(c.demand) { own.push(c.demand) } }
+    own.sort()
+    let own = t.list(own)
+    k.carried[id] = merged(mut t, first.carried, own)
+    k.lost[id] = rest.lost
+    k.returns[id] = if first.result is .Some(r) && !t.is_private(r) { r } else { UNNAMED }
+}
+
+/// That an index is in an array of `count` elements.
+priv fn Terms.stays_below(mut t: Terms, index: u64, count: u64, signed: bool, width: u64) -> u64 {
+    let end = t.number(count.to_i64(), 64)
+    // A number of 8 bits is below 256 anyway.
+    if !signed { return if width < 40 && count >= 1u64 << width { TRUE } else { t.test(.Ult, index, end, width) } }
+    let least = t.test(.Sge, index, ZERO, width)
+    let most = t.test(.Slt, index, end, width)
+    t.both(least, most)
+}
+
+priv fn one(to: u64, is: u64) -> Map<u64, u64> { let out: Map<u64, u64> = Map.new(); out.insert(to, is); out }
+
+/// Whether it speaks of something that only the function itself has.
+fn Terms.is_private(t: Terms, x: u64) -> bool { t.open[x] || t.about[x] && (t.nodes[x] is .Local(_) || t.parts(x).any({ p => t.is_private(p) })) }
+
+/// Takes conditions on the server's state from each function to all that call it, until nothing changes.
+priv fn carry(mut t: Terms, e: Effects, mut k: Known, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>) {
+    let none = t.list([])
+    let own = k.carried.clone()
+    let changed = true
+    let rounds: u64 = 0
+    while changed && rounds < 12 {
+        changed = false
+        rounds += 1
+        for group in groups { for id in group {
+            if order[id].is_empty() { continue }
+            let at_start = [none for _ in all[id].blocks]
+            for b in order[id] {
+                if all[id].blocks[b].exit is .Stop || all[id].blocks[b].exit is .Fail { .. } { continue }
+                let now = none
+                for n in all[id].blocks[b].exit.next() { now = merged(mut t, now, at_start[n]) }
+                let i = all[id].blocks[b].moves.len()
+                while i > 0 {
+                    i -= 1
+                    match all[id].blocks[b].moves[i] { .Store { at, .. } | .Fill { at, .. } => now = k.over_write(mut t, e, now, at), .Call { function, .. } => now = k.over(mut t, e, now, function), _ => {} }
+                }
+                at_start[b] = now
+            }
+            let now = merged(mut t, own[id], at_start[0])
+            if now != k.carried[id] { k.carried[id] = now; changed = true }
+        } }
+    }
+}
+
+/// The functions whose answers the function's own assertions ask for, and whether the answer must be yes.
+priv fn asked_by(t: Terms, s: Steps) -> Vec<(u64, bool)> {
+    let calls: Map<u64, u64> = Map.new()
+    for b in s.blocks { for m in b.moves { if m is .Call { to, function, .. } && to != NO_VALUE { calls.insert(to, function) } } }
+    let out: Vec<(u64, bool)> = []
+    for b in s.blocks {
+        let .Fork { on, yes, no, .. } = b.exit else { continue }
+        if !(s.blocks[yes].exit is .Fail { .. }) && !(s.blocks[no].exit is .Fail { .. }) { continue }
+        let wanted = s.blocks[no].exit is .Fail { .. }
+        let parts: Vec<u64> = [on]
+        while (try parts.pop()).ok() is .Some(x) {
+            match t.nodes[x] {
+                .Both(a, b) | .Either(a, b) => { parts.push(a); parts.push(b) },
+                .Test { is, a, b: ZERO, .. } => if (is == .Eq || is == .Ne) && t.nodes[a] is .Value(v) && calls.lookup(v) is .Some(f) { let asks = (f, (is == .Ne) == wanted); if !out.contains(asks) { out.push(asks) } },
+                _ => {},
+            }
+        }
+    }
+    out
+}
+
+/// What each of these functions returns, if that is a condition on the state of the server alone: `ActiveSnapshot != NULL`.
+/// Whoever asserts it by itself demands the same as one who asks the function.
+fn Graph.yes_of(g: Graph, wanted: Vec<u64>) -> Vec<u64> { [g.demands.returns[f] for f in wanted if f < g.demands.returns.len() && (g.terms.nodes[g.demands.returns[f]] is .Test { .. }) && !g.terms.about[g.demands.returns[f]]] }
+
+/// Whether an assertion of the function itself wants a yes from one of these, or what that yes means.
+fn Graph.asserts_that(g: Graph, id: u64, wanted: Vec<u64>, yes: Vec<u64>) -> bool {
+    g.functions[id].asked_by_asserts.any({ a => a.1 && wanted.contains(a.0) }) || id < g.demands.clauses.len() && g.demands.clauses[id].any({ c => c.why.by == id && yes.contains(c.demand) })
+}
+
+/// The functions called `names`.
+fn Graph.named(g: Graph, names: str) -> Vec<u64> { let out: Vec<u64> = []; for n in names.split_whitespace() { if g.find(n) is .Some(id) { out.push(id) } }; out }
+
+/// Whether every call to `id` must find a yes from one of these, whatever the arguments are.
+fn Graph.always_demands(g: Graph, id: u64, wanted: Vec<u64>, yes: Vec<u64>) -> bool {
+    id < g.demands.clauses.len() && g.demands.clauses[id].any({ c => !c.weak && g.terms.lists[c.guards].is_empty() && (yes.contains(c.demand) || (if g.terms.nodes[c.demand] is .Test { is: .Ne, a, b: ZERO, .. } && g.terms.nodes[a] is .Answer { function, .. } { wanted.contains(function) } else { false })) })
+}
+
+/// Works out what every function demands. It takes the steps out of the graph, which nothing else needs.
+pub fn Graph.find_demands(mut g: Graph) {
+    if !g.demands.clauses.is_empty() { return }
+    for id in 0..g.functions.len() { g.functions[id].asked_by_asserts = asked_by(g.terms, g.functions[id].steps) }
+    let t = std.mem.replace(mut g.terms, Terms.new())
+    let count = g.functions.len()
+    let kinds: Vec<Kind> = [if !g.functions[id].defined || !g.functions[id].places_called.is_empty() || id == INDIRECT { .Outside } else if g.functions[id].is_detour() { .Aside } else { .Inside } for id in 0..count]
+    let all: Vec<Steps> = []
+    for id in 0..count {
+        let s = std.mem.replace(mut g.functions[id].steps, Steps {})
+        for b in 0..s.blocks.len() { for i in 0..s.blocks[b].moves.len() {
+            if s.blocks[b].moves[i] is .Within { index, count: 0, signed, width, array, each, line } {
+                let bytes = g.arrays.lookup(t.texts[array]) ?? 0
+                s.blocks[b].moves[i] = .Within { index, count: bytes / each, signed, width, array, each, line }
+                continue
+            }
+            // The arguments as the C function numbers them. What clang left out, and a struct in two parts, has no name.
+            let .Call { to, function, args, names, line, site, of } = s.blocks[b].moves[i] else { continue }
+            if kinds[function] != .Inside { continue }
+            let places = g.places(function, names)
+            let params = g.functions[function].params.len()
+            let given = [UNNAMED for _ in 0..params]
+            let seen = [false for _ in 0..params]
+            let given_of: Vec<Vec<u64>> = [[] for _ in 0..params]
+            for a in 0..args.len() {
+                if place_of(places, a, params) is .Some(p) && p < params { given[p] = if seen[p] { UNNAMED } else { args[a] }; seen[p] = true; let _ = take_in(mut given_of[p], of[a]) }
+                else { let _ = take_in(mut s.hidden, of[a]) }
+            }
+            s.blocks[b].moves[i] = .Call { to, function, args: given, names: [], line, site, of: given_of }
+        } }
+        all.push(move s)
+    }
+    let calls: Vec<Vec<u64>> = []
+    for s in all {
+        let out: Vec<u64> = []
+        for b in s.blocks { for m in b.moves { if m is .Call { function, .. } && kinds[function] == .Inside && !out.contains(function) { out.push(function) } } }
+        calls.push(out)
+    }
+    let groups = bottom_up(calls)
+    let order = [s.backwards() for s in all]
+    let (only_read, twice): (Set<u64>, Set<u64>) = (Set.new(), Set.new())
+    for name in ONLY_READ.split_whitespace() { if g.find(name) is .Some(id) { only_read.insert(id) } }
+    for name in RETURNS_TWICE.split_whitespace() { if g.find(name) is .Some(id) { twice.insert(id) } }
+    let e = effects(mut t, all, kinds, only_read, order, groups)
+    let none = t.list([])
+    let k = Known { clauses: [[] for _ in all], returns: [UNNAMED for _ in all], carried: [none for _ in all], lost: [false for _ in all], broken: [], reads: Map.new(), left: Map.new() }
+    for group in groups {
+        let circular = group.len() > 1 || calls[group[0]].contains(group[0])
+        for _ in 0..if circular { 2u64 } else { 1u64 } { for id in group { if !order[id].is_empty() { walk_back(mut t, e, mut k, id, all[id], order[id], twice) } } }
+    }
+    carry(mut t, e, mut k, all, order, groups)
+    // Whoever calls a function that lost something, or one that nobody knows, does not know everything either.
+    let lost = k.lost.clone()
+    for id in 0..count { for b in all[id].blocks { for m in b.moves { if m is .Call { function, .. } && (function == INDIRECT || !g.functions[function].places_called.is_empty()) { lost[id] = true } } } }
+    let changed = true
+    while changed {
+        changed = false
+        for group in groups { for id in group { if !lost[id] && calls[id].any({ to => lost[to] }) { lost[id] = true; changed = true } } }
+    }
+    let sizes = g.find_sizes(mut t, e, all, order, groups, calls)
+    g.sizes = move sizes
+    let holding = g.find_locks(mut t, e, all, order, groups, calls)
+    g.holding = move holding
+    let (escapes, pointees) = g.find_escapes(mut t, e, all, order, groups, calls)
+    let (currents, p) = g.find_currents(mut t, e, all, order, groups, calls)
+    g.currents = move currents
+    let null_ways = g.find_null_ways(mut t, e, p, all, order, groups, calls)
+    g.null_ways = move null_ways
+    g.walker = .Some(Walker { all: move all, order: move order, e: move e, p: move p, calls: calls.clone(), pointees: move pointees })
+    g.escapes = move escapes
+    g.terms = move t
+    g.demands = Demands { clauses: k.clauses, returns: k.returns, carried: k.carried, lost, broken: k.broken }
+}

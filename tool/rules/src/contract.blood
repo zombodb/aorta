@@ -10,8 +10,13 @@ pub struct ParamClaim {
     /// "never" or "maybe"; only for pointers.
     @std.Json(omit_empty: true) pub null: str = ""
     @std.Json(omit_empty: true) pub null_grade: str = ""
+    /// With "maybe": the call must not get NULL if all conditions of one of these lists hold. It can say too much, never too little.
+    @std.Json(omit_empty: true) pub null_trips_if: Vec<Vec<str>> = []
     /// Where the pointer is kept: "result", a parameter, or "elsewhere". A person says "session" or "(the context)" instead.
     @std.Json(omit_empty: true) pub kept: Vec<str> = []
+    /// Proved: nothing holds the pointer after the call but what `kept` and `from` say. For a pointer to a pointer: the same of what it
+    /// leads to, and that this is nothing new but constants, and arguments that `kept` has.
+    @std.Json(omit_empty: true) pub settled: Option<bool> = .None
     /// The call ends the argument's life: "memory", "context", "owner", "system" or "pointer"; "yes" or "alone" if a person says so.
     @std.Json(omit_empty: true) pub ends: str = ""
     @std.Json(omit_empty: true) pub written: str = ""
@@ -23,6 +28,29 @@ pub struct ParamClaim {
     @std.Json(omit_empty: true) pub filled: str = ""
     /// The call may free, move or overwrite what an earlier result points at that is part of this argument.
     @std.Json(omit_empty: true) pub changes: Option<bool> = .None
+    /// True if the call writes into the object itself, not only into what it points at. That is more than `changes`: a lock that is
+    /// taken is written, but nothing that somebody read before is stale. If it is missing, no write was found; what only fills
+    /// something that was still empty is left out, and so is what happens behind a call through a pointer.
+    @std.Json(omit_empty: true) pub writes_into: Option<bool> = .None
+    /// How far the call goes behind the pointer. A fixed size that is no more than what the type says is left out.
+    @std.Json(omit_empty: true) pub reads: Vec<SizeClaim> = []
+    @std.Json(omit_empty: true) pub writes: Vec<SizeClaim> = []
+    /// True if `reads`, `writes` and the size of its type are all that the call touches there. If it is missing, nobody knows.
+    @std.Json(omit_empty: true) pub measured: Option<bool> = .None
+}
+
+/// How much is touched from the pointer on, if all of `only_if` hold.
+@derive(std.Json)
+pub struct SizeClaim {
+    /// A number, or C with the names of the parameters: `natts * 8`. "" is the same as 0.
+    @std.Json(omit_empty: true) pub bytes: str = ""
+    /// "from there": a string starts after `bytes`, and is touched up to its zero. "at most": a zero before `bytes` ends it.
+    @std.Json(omit_empty: true) pub zero: str = ""
+    @std.Json(omit_empty: true) pub only_if: Vec<str> = []
+    /// True if something decides too that has no name in C.
+    @std.Json(omit_empty: true) pub maybe: Option<bool> = .None
+    /// The function that touches it.
+    pub by: str
 }
 
 /// An open question that starts so keeps nobody from calling the function: its comment asks it.
@@ -50,6 +78,8 @@ pub struct Claim {
     pub state_grade: str
     @std.Json(omit_empty: true) pub snapshot: str = ""
     pub throws: str
+    /// It can only raise if all conditions of one of these lists hold, in C. Empty: nobody can say.
+    @std.Json(omit_empty: true) pub raises_if: Vec<Vec<str>> = []
     @std.Json(omit_empty: true) pub params: Vec<ParamClaim> = []
     /// For a function such as `LockBuffer`, which turns something on or off by a constant: the argument, the
     /// constant's argument, and the constants from off to most on.
@@ -72,10 +102,21 @@ pub struct Claim {
     /// The minor version that added what a caller links to, and the one that dropped it: "18.7".
     @std.Json(omit_empty: true) pub since: str = ""
     @std.Json(omit_empty: true) pub until: str = ""
+    /// What must be true at the call, or an assertion fails in it or below it. Production builds have no assertions, and go on
+    /// with what they broke. `asserts_open`: there can be more, which nobody could follow or name.
+    @std.Json(omit_empty: true) pub asserts: Vec<AssertClaim> = []
+    @std.Json(omit_empty: true) pub asserts_open: Option<bool> = .None
+    /// What it does to the server's locks that a caller can name. `locking_open`: there can be more.
+    @std.Json(omit_empty: true) pub locking: Vec<LockClaim> = []
+    @std.Json(omit_empty: true) pub locking_open: Option<bool> = .None
+    /// True if nothing that the call can reach frees memory, closes something, takes something from an owner or changes which
+    /// lightweight locks are held. Counts, such as the pin of a portal, and spinlocks do not show here.
+    @std.Json(omit_empty: true) pub ends_nothing: Option<bool> = .None
     /// What is not known but does not keep the function from being used.
     @std.Json(omit_empty: true) pub notes: Vec<str> = []
     /// From an answer in rules/reviewed.jsonl, never in this file: what an author must know, and why it is not in `pgapi`.
     @std.Json(omit_empty: true) pub documents: Vec<str> = []
+    /// From there too, or found: it hands back what a function that SQL can call returned.
     @std.Json(omit_empty: true) pub raw: str = ""
     /// From there too: why nothing right can be said of its result.
     @std.Json(omit_empty: true) pub bare: str = ""
@@ -88,6 +129,82 @@ pub struct Claim {
     /// Callers seen: calls, released, partly released, dropped, handed on, tested, read untested. Not in a file.
     @std.Json(omit_empty: true) pub callers: Vec<u64> = []
 }
+
+/// What a call does to a lock of the server's own list, such as `ProcArrayLock`.
+@derive(std.Json)
+pub struct LockClaim {
+    pub lock: str
+    /// "takes": the caller must not have it. "gives back": the caller must have it. "holds after": the caller has it then.
+    pub does: str
+    /// How it is taken: `LW_SHARED`.
+    @std.Json(omit_empty: true) pub mode: str = ""
+    /// For "holds after": only after the answer 0, false or NULL, "0", or only after any "other". "" if always.
+    @std.Json(omit_empty: true) pub answer: str = ""
+    @std.Json(omit_empty: true) pub only_if: Vec<str> = []
+    /// True if something decides too that has no name in C.
+    @std.Json(omit_empty: true) pub maybe: Option<bool> = .None
+    /// The function that says which lock it is.
+    pub by: str
+}
+
+/// `that` must hold if all of `only_if` do, in C with the names of the parameters. `by` is the function that asserts it.
+@derive(std.Json)
+pub struct AssertClaim {
+    pub that: str
+    @std.Json(omit_empty: true) pub only_if: Vec<str> = []
+    pub by: str
+    /// True if otherwise an index leaves its array. That does harm in every build, whether anything asserts it or not.
+    @std.Json(omit_empty: true) pub index: Option<bool> = .None
+    /// Only of an index: something decides too that has no name in C, so it can be asked for more often than it counts.
+    @std.Json(omit_empty: true) pub maybe: Option<bool> = .None
+}
+
+/// More demands of assertions than this do not stand above a function in `pgapi`.
+pub const MOST_DEMANDS: u64 = 5
+
+/// What a caller has to see to, of what assertions demand: what its arguments decide. The function's own come first, then what holds
+/// always. That a pointer is not NULL is left out, because a type says it. So is what a function below asserts of something deep
+/// inside an argument: whoever made the object answers for that, and not who hands it over.
+pub fn Claim.demands_of_arguments(c: Claim) -> Vec<str> {
+    let ranked: Vec<(u64, str)> = []
+    for a in c.asserts {
+        if !c.params.any({ p => speaks_of(a.that, p.name) }) { continue }
+        if a.only_if.is_empty() && c.params.any({ p => a.that == "${p.name} != NULL" }) { continue }
+        if a.by != c.function && steps_inside(a.that) > 1 { continue }
+        // An index inside an object is the matter of whoever made it.
+        if a.index is .Some(true) && steps_inside(a.that) > 0 { continue }
+        let rank: u64 = if a.by == c.function { 0 } else { 20 }
+        let when = if a.only_if.is_empty() { "" } else { ", if ${std.text.join(["`$g`" for g in a.only_if], " and ")}" }
+        ranked.push((rank + a.only_if.len(), "This must hold: `${a.that}`$when."))
+    }
+    // Equals stay in order.
+    let out: Vec<str> = []
+    for rank in 0..40u64 { for r in ranked { if std.num.min(r.0, 39) == rank { out.push(r.1.clone()) } } }
+    out
+}
+
+/// Whether `text` has `name` as a variable, and not as a member or a part of a longer name.
+priv fn speaks_of(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while std.text.find_sub_in(text, from, text.len(), name) is .Some(at) {
+        let end = at + name.len()
+        let starts = at == 0 || !is_word(text.byte(at - 1)) && text.byte(at - 1) != '.' && !(at > 1 && text.byte(at - 1) == '>' && text.byte(at - 2) == '-')
+        if starts && (end == text.len() || !is_word(text.byte(end))) { return true }
+        from = end
+    }
+    false
+}
+/// The most arrows in one name of `text`: two for `index->rd_index->indnatts`.
+priv fn steps_inside(text: str) -> u64 {
+    let (most, now): (u64, u64) = (0, 0)
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '-' && i + 1 < text.len() && text.byte(i + 1) == '>' { now += 1; if now > most { most = now } }
+        else if !is_word(b) && b != '.' && b != '>' { now = 0 }
+    }
+    most
+}
+priv fn is_word(b: u8) -> bool { b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
 /// On which minor versions an extension that calls it does not load. An inline function of a header can need a new function too.
 pub fn Claim.where_it_loads(c: Claim) -> Vec<str> {

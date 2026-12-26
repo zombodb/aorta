@@ -357,7 +357,7 @@ priv fn Graph.argument_null(g: Graph, c: Contracts, nulls: Vec<Vec<Nullness>>, i
             .Constant => .Maybe,
             .Memory => .Unknown,
             .Param(p) => if p < nulls[id].len() { nulls[id][p] } else { .Unknown },
-            .Call(k) => if f.site(k) is .Some(i) { match c.nulls[f.sites[i].to] { .Never => Nullness.Never, .Unknown => .Unknown, .Maybe { .. } => .Maybe } } else { .Unknown },
+            .Call(k) => if f.site(k) is .Some(i) { match c.nulls[f.sites[i].to] { .Never => Nullness.Never, .Unknown | .Given { .. } => .Unknown, .Maybe { .. } => .Maybe } } else { .Unknown },
         })
     }
     out
@@ -688,6 +688,36 @@ pub fn Graph.callback_claims(g: Graph, c: Contracts, h: Habits, v: Verdicts, cal
     let members: Map<str, str> = Map.new()
     for x in callbacks { if x.kind == "member" { members.insert(x.place.clone(), x.member.clone()) } }
     [g.callback_claim(c, h, v, sc, nodes, asked, members, x, structs) for x in callbacks]
+}
+
+/// For each place with a callback, whether there may be no transaction when it is called. A contract that says so from what callers
+/// do decides that. One that only guesses does not hold its callers to a transaction: whoever supplies the callback supplies one that
+/// is fine wherever it is called from, and `settle_outside` makes the contract say so. `is_needy` says when what the server has there counts.
+pub fn Graph.may_be_outside(g: Graph, callbacks: Vec<Callback>, claims: Vec<rules.CallbackClaim>) -> Map<str, bool> {
+    let out: Map<str, bool> = Map.new()
+    for i in 0..callbacks.len() {
+        let guessed = claims[i].state == "transaction" && claims[i].state_grade == "strict"
+        let places: Vec<str> = [callbacks[i].place.clone()]
+        for p in g.links_found.reaches.lookup(callbacks[i].place) ?? [] { add_place(mut places, p) }
+        for p in places { out.insert(p.clone(), (guessed || claims[i].state == "none") && (out.lookup(p) ?? true)) }
+    }
+    out
+}
+
+/// A callback that was only guessed to have a transaction has none for sure if a function calls it that needs none.
+pub fn Graph.settle_outside(g: Graph, callbacks: Vec<Callback>, mut claims: Vec<rules.CallbackClaim>) {
+    let taken: Set<str> = Set.new()
+    for id in 0..g.functions.len() {
+        if id >= g.anytime.why.len() || !(g.anytime.why[id] is .None) { continue }
+        for s in g.functions[id].sites { if s.to != INDIRECT { for p in g.functions[s.to].places_called { taken.insert(p.clone()) } } }
+    }
+    for i in 0..callbacks.len() {
+        if claims[i].state != "transaction" || claims[i].state_grade != "strict" { continue }
+        if !taken.contains(callbacks[i].place) && !(g.links_found.reaches.lookup(callbacks[i].place) ?? []).any({ p => taken.contains(p) }) { continue }
+        claims[i].state = "none"
+        claims[i].state_grade = "shown"
+        claims[i].open.retain({ o => !o.starts_with("whether a transaction is open") })
+    }
 }
 
 priv fn Graph.callback_claim(g: Graph, c: Contracts, h: Habits, v: Verdicts, sc: Scene, nodes: Map<str, Vec<u64>>, asked: Map<str, Vec<(u64, u64)>>, members: Map<str, str>, x: Callback, structs: Set<str>) -> rules.CallbackClaim {

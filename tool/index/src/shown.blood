@@ -208,6 +208,9 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
     if c is .Some(k) {
         match k.state { "transaction" => out.rules.push("Only in a transaction. Functions that SQL calls always have one."), "anytime" => out.rules.push("At any time, also without a transaction."), _ => {} }
         if k.snapshot == "always" { out.rules.push("There must be an active snapshot.") }
+        // The first few stand in the comment of a function in pgapi.
+        let demands = k.demands_of_arguments()
+        for i in (if typed { std.num.min(rules.MOST_DEMANDS, demands.len()) } else { 0u64 })..demands.len() { out.rules.push(demands[i].clone()) }
     }
     out.rules.push(if n.sig.contains("fails {") { "It can raise an error." } else { "It raises no error." })
     // The rest is about what C hands out. In Blood's own library the signature says all.

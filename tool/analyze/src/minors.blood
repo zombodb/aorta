@@ -99,6 +99,7 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     if k.since == "" { k.since = a.since.clone() }
     if k.until == "" { k.until = a.until.clone() }
     // What the caller must allow for: it raises, it answers NULL. What the caller must have: a transaction, a snapshot.
+    k.raises_if = both_raise(a, b)
     k.throws = either(a.throws, b.throws, ["error", "unknown", "indirect", "no"])
     if a.throws == "no" && b.throws != "no" { differ.push("only the newer can raise") }
     if a.throws != "no" && b.throws == "no" { differ.push("only the older can raise") }
@@ -120,10 +121,18 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     with_all(mut k.open, a.open)
     with_all(mut k.notes, a.notes)
     with_all(mut k.hold_context, a.hold_context)
+    // Each server asserts its own, and the caller does not know which one it meets.
+    for x in a.asserts { if k.asserts.find_index({ y => y.that == x.that && y.only_if == x.only_if }) is .Some(i) { if x.index is .Some(true) { k.asserts[i].index = .Some(true) }; if !(x.maybe is .Some(true)) { k.asserts[i].maybe = .None } } else { k.asserts.push(x.clone()) } }
+    if a.asserts_open is .Some(true) { k.asserts_open = .Some(true) }
+    k.locking = both_lock(k.locking, a.locking)
+    if a.locking_open is .Some(true) { k.locking_open = .Some(true) }
+    if !(a.ends_nothing is .Some(true)) { k.ends_nothing = .None }
     for i in 0..k.params.len() {
         if i >= a.params.len() { break }
         let (x, p) = (a.params[i].clone(), k.params[i].clone())
         if x.null != p.null { differ.push("NULL for ${p.name}: ${x.null}, ${p.null}"); p.null = either(x.null, p.null, ["never"]); p.null_grade = weaker(x.null_grade, p.null_grade) }
+        for list in x.null_trips_if { if !p.null_trips_if.contains(list) { p.null_trips_if.push(list.clone()) } }
+        if p.null != "maybe" { p.null_trips_if = [] }
         if !same_list(x.kept, p.kept) { differ.push("where ${p.name} is kept"); with_all(mut p.kept, x.kept) }
         if (x.ends == "") != (p.ends == "") {
             // Neither the caller nor the function is sure to free it then, so somebody has to read both.
@@ -134,6 +143,9 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
         if p.written == "" { p.written = x.written.clone() }
         if p.filled == "" { p.filled = x.filled.clone() }
         if x.changes is .Some(true) { p.changes = .Some(true) }
+        with_sizes(mut p.reads, x.reads)
+        with_sizes(mut p.writes, x.writes)
+        if !(x.measured is .Some(true)) { p.measured = .None }
         k.params[i] = move p
     }
     let duties = [("what it locks", a.locks.clone(), b.locks.clone()), ("what it begins", "${a.begins} ${a.begins_if}", "${b.begins} ${b.begins_if}"), ("what it finishes", "${a.finishes} ${a.if_it_fails}", "${b.finishes} ${b.if_it_fails}"), ("what must have begun", a.during.clone(), b.during.clone())]
@@ -141,9 +153,52 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
     with_all(mut k.ended_by, a.ended_by)
     (move k, move differ)
 }
+priv fn with_sizes(mut into: Vec<rules.SizeClaim>, more: Vec<rules.SizeClaim>) {
+    for m in more { if !into.any({ x => x.bytes == m.bytes && x.zero == m.zero && x.only_if == m.only_if && x.maybe == m.maybe }) { into.push(m.clone()) } }
+}
 priv fn same_list(a: Vec<str>, b: Vec<str>) -> bool { a.all({ x => b.contains(x) }) && b.all({ x => a.contains(x) }) }
 
 priv fn only(version: str, c: rules.Claim) -> rules.Contracts { rules.Contracts { version: version.clone(), claims: [c.clone()], callbacks: [], modes: Map.new() } }
+
+/// When a function raises that may be that of either server.
+priv fn both_raise(a: rules.Claim, b: rules.Claim) -> Vec<Vec<str>> {
+    if a.throws == "no" { return b.raises_if.clone() }
+    if b.throws == "no" { return a.raises_if.clone() }
+    // One that can raise for no reason that a caller sees does so in either server.
+    if a.raises_if.is_empty() || b.raises_if.is_empty() { return [] }
+    let out = b.raises_if.clone()
+    for x in a.raises_if { if !out.contains(x) { out.push(x.clone()) } }
+    out.sort_by { x, y => std.text.join(x, " ").cmp(std.text.join(y, " ")) }
+    out
+}
+
+/// What two servers do to the locks. What either asks of the caller counts. What it holds afterwards is only sure if both say so.
+priv fn both_lock(a: Vec<rules.LockClaim>, b: Vec<rules.LockClaim>) -> Vec<rules.LockClaim> {
+    let out: Vec<rules.LockClaim> = []
+    for (these, those) in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+        for x in these {
+            let same = those.find_index({ y => y.does == x.does && y.lock == x.lock && y.mode == x.mode && y.answer == x.answer && y.only_if == x.only_if })
+            let one = x.clone()
+            if x.does == "holds after" {
+                if same is .Some(i) { if those[i].maybe is .Some(true) { one.maybe = .Some(true) } } else { one.maybe = .Some(true) }
+            } else if same is .Some(i) && those[i].maybe is .None { one.maybe = .None }
+            if !out.any({ y => y.does == one.does && y.lock == one.lock && y.mode == one.mode && y.answer == one.answer && y.only_if == one.only_if }) { out.push(one) }
+        }
+    }
+    out.sort_by { x, y => "${x.lock} ${x.does} ${x.answer} ${x.mode} ${std.text.join(x.only_if, " ")}".cmp("${y.lock} ${y.does} ${y.answer} ${y.mode} ${std.text.join(y.only_if, " ")}") }
+    out
+}
+
+test "an error of either server is an error of both" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int)", result: "void", state: "anytime", state_grade: "proved", throws: "error", raises_if: [["x == 1"]] }
+    let two = rules.Claim { raises_if: [["x == 2"]], ..one.clone() }
+    let never = rules.Claim { throws: "no", raises_if: [], ..one.clone() }
+    let always = rules.Claim { raises_if: [], ..one.clone() }
+    assert both_raise(one, two) == [["x == 1"], ["x == 2"]]
+    assert both_raise(one, one) == [["x == 1"]]
+    assert both_raise(one, never) == [["x == 1"]] && both_raise(never, one) == [["x == 1"]]
+    assert both_raise(one, always).is_empty() && both_raise(always, one).is_empty()
+}
 
 test "what holds for a major is safe on both of its minors" {
     let p = rules.ParamClaim { name: "a", c_type: "char *", null: "maybe", null_grade: "shown" }
@@ -209,4 +264,38 @@ test "two systems with the same minors are one entry, and it keeps what only one
     // One of them comes from a file. It is written as if it had not.
     let text = rules.write_contracts(all)
     assert rules.write_contracts(rules.read_contracts(text)?) == text
+}
+
+test "a major has the conditions of both of its minors, each once" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int)", result: "void", state: "anytime", state_grade: "proved", throws: "no", params: [rules.ParamClaim { name: "a" }], asserts: [rules.AssertClaim { that: "a > 0", by: "f" }] }
+    let two = one.clone()
+    two.asserts.push(rules.AssertClaim { that: "a < 9", by: "f" })
+    let three = one.clone()
+    three.asserts_open = .Some(true)
+    let (k, _) = safer(two, three)
+    assert [a.that.clone() for a in k.asserts] == ["a > 0", "a < 9"] && k.asserts_open == .Some(true)
+}
+
+test "a parameter is measured if it is in both minors, and has the sizes of both" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int *, int)", result: "void", state: "anytime", state_grade: "proved", throws: "no", params: [rules.ParamClaim { name: "a", reads: [rules.SizeClaim { bytes: "n * 4", by: "f" }], measured: .Some(true) }] }
+    let two = one.clone()
+    two.params[0].reads = [rules.SizeClaim { bytes: "n * 8", by: "f" }]
+    let (k, _) = safer(one, two)
+    assert k.params[0].measured == .Some(true) && [x.bytes.clone() for x in k.params[0].reads] == ["n * 8", "n * 4"]
+    let (k, _) = safer(one, one)
+    assert k.params[0].reads.len() == 1
+    two.params[0].measured = .None
+    for (x, y) in [(one.clone(), two.clone()), (two.clone(), one.clone())] { let (k, _) = safer(x, y); assert k.params[0].measured is .None }
+}
+
+test "of locks, what either minor asks for counts, and only what both leave held is sure" {
+    let one = rules.Claim { function: "f", header: "h", c_type: "void (int)", result: "void", state: "anytime", state_grade: "proved", throws: "no", locking: [rules.LockClaim { lock: "A", does: "takes", mode: "LW_SHARED", maybe: .Some(true), by: "f" }, rules.LockClaim { lock: "B", does: "holds after", by: "f" }, rules.LockClaim { lock: "C", does: "holds after", by: "f" }] }
+    let two = one.clone()
+    two.locking = [rules.LockClaim { lock: "A", does: "takes", mode: "LW_SHARED", by: "f" }, rules.LockClaim { lock: "C", does: "holds after", by: "f" }, rules.LockClaim { lock: "D", does: "gives back", by: "f" }]
+    two.locking_open = .Some(true)
+    for (x, y) in [(one.clone(), two.clone()), (two.clone(), one.clone())] {
+        let (k, _) = safer(x, y)
+        assert [l.lock.clone() for l in k.locking] == ["A", "B", "C", "D"] && k.locking_open == .Some(true)
+        assert [l.maybe is .Some(true) for l in k.locking] == [false, true, false, false]
+    }
 }

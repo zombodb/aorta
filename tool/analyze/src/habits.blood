@@ -302,23 +302,18 @@ priv fn Graph.lock_demands(g: Graph, declarations: Vec<Declaration>, mut held: M
         if n.known >= ENOUGH_LOCKS && n.callers.len() >= ENOUGH_LOCKS && n.unknown * 4 <= n.known && least > 1 { out.insert(key, Demand { least, grade: .Shown, known: n.known }) }
     }
     // An assertion says so outright, and it holds for whoever passes the argument on.
-    let check = g.find("CheckRelationLockedByMe") ?? 0
-    let changed = check != 0
-    while changed {
-        changed = false
-        for id in 0..g.functions.len() {
-            let f = g.functions[id]
-            for s in f.sites {
-                for a in s.args {
-                    let least: u64 = if s.to == check && a.at == 0 && f.asserts.any({ x => x.contains("CheckRelationLockedByMe(") && !x.contains("||") }) {
-                        if s.args.find_index({ x => x.at == 1 }) is .Some(m) { std.num.parse_u64(s.args[m].constant) ?? 0 } else { 0 }
-                    } else if s.always && out.lookup((s.to, a.at)) is .Some(d) && d.grade == .Proved { d.least } else { 0 }
-                    if least < 2 || a.made_of.len() != 1 || a.made_of[0].reach != .Itself { continue }
-                    let .Param(p) = a.made_of[0].root else { continue }
-                    if out.lookup((id, p)) is .Some(d) && d.grade == .Proved { continue }
-                    out.insert((id, p), Demand { least, grade: .Proved, known: 0 })
-                    changed = true
-                }
+    let checks = g.named("CheckRelationLockedByMe")
+    for id in 0..g.demands.clauses.len() {
+        for c in g.demands.clauses[id] {
+            let t = g.terms
+            if c.weak || !t.lists[c.guards].is_empty() { continue }
+            let .Test { is: .Ne, a, b: ZERO, .. } = t.nodes[c.demand] else { continue }
+            let .Answer { function, args } = t.nodes[a] else { continue }
+            if !checks.contains(function) { continue }
+            let given = t.lists[args]
+            if t.nodes[given[0]] is .Param(p) && t.nodes[given[1]] is .Number(mode) && mode > 1 {
+                let more = if out.lookup((id, p)) is .Some(d) && d.grade == .Proved && d.least > mode.to_u64() { d.least } else { mode.to_u64() }
+                out.insert((id, p), Demand { least: more, grade: .Proved, known: 0 })
             }
         }
     }
@@ -432,7 +427,7 @@ priv fn Graph.outside(g: Graph) -> Vec<bool> {
     let tx = Family { global: true, depth: 5 }
     tx.passes.insert((start, BACKEND), Rule { mask: 2 })
     let seen = g.follow(mut tx, [])
-    let steps = g.steps_to_need("IsTransactionState()", false)
+    let steps = g.steps_to_need(g.named(IN_TRANSACTION), false)
     let asks = g.find("IsTransactionState") ?? 0
     let closed: Vec<bool> = [g.functions[id].is_detour() || steps[id] is .Some(n) && n < NEAR || g.functions[id].sites.any({ s => s.to == asks }) for id in 0..g.functions.len()]
     let queue: Vec<u64> = []

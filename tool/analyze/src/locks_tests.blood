@@ -1,0 +1,238 @@
+namespace analyze
+
+/// A server with a list of locks, as clang writes it: one function takes a lock, one tries to, and one gives it back.
+const LOCKS: str = """
+source_filename = "src/backend/a.c"
+%struct.Handle = type { ptr, i32 }
+@held = internal global [200 x %struct.Handle] zeroinitializer, align 8
+@count = internal global i32 0, align 4
+@A = global ptr null, align 8
+define void @take(ptr %lock, i32 %mode) {
+entry:
+  store i32 1, ptr %lock, align 4
+  %n = load i32, ptr @count, align 4
+  %i = sext i32 %n to i64
+  %at = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %i
+  store ptr %lock, ptr %at, align 8
+  %more = add nsw i32 %n, 1
+  store i32 %more, ptr @count, align 4
+  %beside = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %i, i32 1
+  store i32 %mode, ptr %beside, align 8
+  ret void
+}
+declare i1 @free_now(ptr)
+define zeroext i1 @try(ptr %lock, i32 %mode) {
+entry:
+  %busy = call zeroext i1 @free_now(ptr %lock)
+  br i1 %busy, label %done, label %get
+get:
+  call void @take(ptr %lock, i32 %mode)
+  br label %done
+done:
+  %r = xor i1 %busy, true
+  ret i1 %r
+}
+define void @give(ptr %lock) {
+entry:
+  %n = load i32, ptr @count, align 4
+  br label %loop
+loop:
+  %i = phi i32 [ %n, %entry ], [ %less, %loop ]
+  %less = add nsw i32 %i, -1
+  %j = sext i32 %less to i64
+  %at = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %j
+  %x = load ptr, ptr %at, align 8
+  %is = icmp eq ptr %x, %lock
+  br i1 %is, label %found, label %loop
+found:
+  %down = add nsw i32 %n, -1
+  store i32 %down, ptr @count, align 4
+  ret void
+}
+"""
+
+/// What a function does to locks, a line for each thing.
+priv fn locking(text: str, name: str) -> Vec<str> {
+    let g = Graph.new()
+    g.add(Module.parse("$LOCKS\n$text"), false)
+    g.find_demands()
+    let out = [l.trim() for l in g.locks_in_words(g.find(name) ?? 0).split("\n") if !l.trim().is_empty()]
+    out.sort()
+    out
+}
+
+test "a lock is taken by whoever puts it in the list, and given back by whoever takes it out" {
+    assert locking("", "take") == ["leaves lock held", "takes lock in mode mode [take]"]
+    assert locking("", "give") == ["gives back lock [give]", "leaves lock free"]
+}
+
+test "a lock that is only tried for is held after one of the answers" {
+    let all = locking("", "try")
+    assert all.contains("leaves lock held after another answer")
+    assert !all.any({ l => l.contains("after 0") })
+}
+
+test "a caller that gives back what it takes leaves nothing held" {
+    let text = """
+define void @both(ptr %p) {
+  call void @take(ptr %p, i32 0)
+  call void @give(ptr %p)
+  ret void
+}
+define void @between(ptr %p) {
+  call void @give(ptr %p)
+  call void @take(ptr %p, i32 1)
+  ret void
+}
+"""
+    assert locking(text, "both") == ["takes p in mode 0 [both]"]
+    // The caller has it before and after, but not all the time.
+    assert locking(text, "between") == ["gives back p [between]", "leaves p held"]
+}
+
+test "a lock that is given back only on some ways may stay held" {
+    let text = """
+define void @some(ptr %p, i32 %n) {
+entry:
+  call void @take(ptr %p, i32 1)
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %done, label %back
+back:
+  call void @give(ptr %p)
+  br label %done
+done:
+  ret void
+}
+"""
+    let all = locking(text, "some")
+    assert all.contains("takes p in mode 1 [some]")
+    assert all.contains("leaves p held, perhaps") && !all.contains("leaves p held")
+}
+
+test "whoever tries for a lock and stops without it holds it afterwards" {
+    let text = """
+define zeroext i1 @tries(ptr %p) {
+entry:
+  %got = call zeroext i1 @try(ptr %p, i32 0)
+  br i1 %got, label %yes, label %no
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+"""
+    let all = locking(text, "tries")
+    assert all.contains("leaves p held after another answer") && !all.any({ l => l.contains("after 0") })
+}
+
+test "a lock is the same one if its place is read again" {
+    let text = """
+define void @again() {
+  %a = load ptr, ptr @A, align 8
+  %x = getelementptr inbounds i8, ptr %a, i64 384
+  call void @take(ptr %x, i32 0)
+  %b = load ptr, ptr @A, align 8
+  %y = getelementptr inbounds i8, ptr %b, i64 384
+  call void @give(ptr %y)
+  ret void
+}
+define void @other(ptr %p) {
+  %a = load ptr, ptr @A, align 8
+  call void @take(ptr %a, i32 0)
+  store ptr %p, ptr @A, align 8
+  %b = load ptr, ptr @A, align 8
+  call void @give(ptr %b)
+  ret void
+}
+"""
+    assert !locking(text, "again").any({ l => l.starts_with("gives back") })
+    // Something else is there now.
+    assert locking(text, "other").any({ l => l.starts_with("gives back") })
+}
+
+test "what is asked before an error is no condition" {
+    let text = """
+declare void @abort()
+define void @careful(ptr %p, i32 %n) {
+entry:
+  %is = icmp slt i32 %n, 0
+  br i1 %is, label %bad, label %good
+bad:
+  call void @abort()
+  unreachable
+good:
+  call void @take(ptr %p, i32 0)
+  ret void
+}
+"""
+    assert locking(text, "careful") == ["leaves p held", "takes p in mode 0 [careful]"]
+}
+
+test "a lock that is tried for until it is there is held for sure" {
+    let text = """
+define void @wait(ptr %p) {
+entry:
+  br label %loop
+loop:
+  %busy = call zeroext i1 @free_now(ptr %p)
+  br i1 %busy, label %loop, label %get
+get:
+  call void @take(ptr %p, i32 1)
+  ret void
+}
+"""
+    assert locking(text, "wait") == ["leaves p held", "takes p in mode 1 [wait]"]
+}
+
+test "a function that does much with locks still says what it does itself" {
+    let (below, calls) = ("", "")
+    for i in 0..60u64 {
+        below.push("@L$i = external global ptr\ndefine void @f$i(i32 %n) {\nentry:\n  %is = icmp eq i32 %n, $i\n  br i1 %is, label %yes, label %no\nyes:\n  call void @take(ptr @L$i, i32 0)\n  call void @give(ptr @L$i)\n  br label %no\nno:\n  ret void\n}\n")
+        calls.push("  call void @f$i(i32 %n)\n")
+    }
+    let all = locking("${below}define void @busy(ptr %p, i32 %n) {\n${calls}  call void @take(ptr %p, i32 1)\n${calls}  ret void\n}\n", "busy")
+    assert all.contains("takes p in mode 1 [busy]") && all.contains("leaves p held")
+    assert all.contains("may do more with locks")
+}
+
+test "one of many locks may be any of them" {
+    let text = """
+define void @all(ptr %p) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %one = getelementptr inbounds [16 x i8], ptr %p, i64 %i
+  %lock = getelementptr inbounds i8, ptr %one, i64 256
+  call void @take(ptr %lock, i32 1)
+  %next = add nuw nsw i64 %i, 1
+  %end = icmp eq i64 %next, 16
+  br i1 %end, label %done, label %loop
+done:
+  %first = getelementptr inbounds i8, ptr %p, i64 256
+  call void @give(ptr %first)
+  ret void
+}
+"""
+    // It took the first one itself, so nobody can say that the caller must have it.
+    assert !locking(text, "all").any({ l => l.starts_with("gives back") && !l.contains("perhaps") })
+}
+
+test "a list of functions to call later is no list of locks" {
+    let text = """
+@later = internal global [20 x { ptr, i64 }] zeroinitializer
+@later_count = internal global i32 0
+define void @at_exit(ptr %f, i64 %arg) {
+  %n = load i32, ptr @later_count, align 4
+  %w = sext i32 %n to i64
+  %at = getelementptr inbounds [16 x i8], ptr @later, i64 %w
+  store ptr %f, ptr %at, align 8
+  %beside = getelementptr inbounds i8, ptr %at, i64 8
+  store i64 %arg, ptr %beside, align 8
+  %more = add nsw i32 %n, 1
+  store i32 %more, ptr @later_count, align 4
+  ret void
+}
+"""
+    assert locking(text, "at_exit").is_empty()
+}

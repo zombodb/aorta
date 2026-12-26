@@ -63,7 +63,7 @@ fn Flow.place_at(f: Flow, m: Module, mut g: Graph, instruction: str, address: st
     out
 }
 /// What `address` can be, through merges and selections.
-priv fn Flow.merged(f: Flow, address: str) -> Vec<str> {
+fn Flow.merged(f: Flow, address: str) -> Vec<str> {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
     let queue: Vec<str> = [address.clone()]
@@ -83,7 +83,8 @@ priv fn Flow.one_place(f: Flow, m: Module, mut g: Graph, instruction: str, addre
     let member: Option<(str, u64)> = if m.accessed_member(instruction) is .Some((of, offset)) && of != "" { .Some((of, offset)) } else if args.is_empty() { .None } else { m.member_at(args) }
     if member is .Some((of, offset)) {
         let name = if args.is_empty() { "" } else { member_name(address) }
-        let _ = g.tagged.insert(of.clone())
+        // Only the access says that a struct has a tag. The type of an address can have the name of a typedef.
+        if m.accessed_member(instruction) is .Some((tag, _)) && tag != "" { let _ = g.tagged.insert(tag) }
         if name != "" && !g.member_names.contains("m $of $offset") { g.member_names.insert("m $of $offset", name) }
         return ["m $of $offset"]
     }
@@ -92,7 +93,7 @@ priv fn Flow.one_place(f: Flow, m: Module, mut g: Graph, instruction: str, addre
     // A copy of a struct in a local variable, such as what a function returned.
     if args.len() == 3 && args[0].ends_with(" i8") && f.body.definitions.lookup(arg_value(args[1])) is .Some(b) && op_of(f.body.instructions[b].text).starts_with("alloca %struct.") && (try std.num.parse_u64(arg_value(args[2]))).ok() is .Some(offset) {
         let op = op_of(f.body.instructions[b].text)
-        if m.member_in(rules.split_args(op[7..op.len()])[0], offset) is .Some((of, in_it)) { let _ = g.tagged.insert(of.clone()); return ["m $of $in_it"] }
+        if m.member_in(rules.split_args(op[7..op.len()])[0], offset) is .Some((of, in_it)) { return ["m $of $in_it"] }
     }
     if name == "" { return [NOWHERE.clone()] }
     if f.member_of(address) is .Some((offset, _)) { return ["n $name $offset"] }
@@ -170,17 +171,18 @@ priv fn Graph.links(g: Graph, members: Map<str, Vec<str>>) -> Links {
     // Backwards from the calls, through every way that a pointer gets there.
     let called: Vec<str> = []
     for f in g.functions { for p in f.places_called { add_place(mut called, p) } }
-    for p in called {
-        if !p.starts_with("n ") { continue }
-        let known = out.into.remove(p) ?? []
-        for w in untagged.lookup(p.split_whitespace()[2]) ?? [] { add_place(mut known, w) }
-        out.into.insert(p.clone(), move known)
-    }
     let queue = called.clone()
     let seen: Set<str> = Set.new()
     while (try queue.pop()).ok() is .Some(place) {
         if !seen.insert(place.clone()) || place.starts_with("f ") || place == NOWHERE || place == NOTHING { continue }
         let words = place.split_whitespace()
+        if words[0] == "n" {
+            let known = out.into.remove(place) ?? []
+            // It has no struct because that has no tag. A header can still tell which one it is.
+            for o in members.lookup("${words[1]} ${words[2]}") ?? [] { if !g.tagged.contains(o) { add_place(mut known, "m $o ${words[2]}") } }
+            for w in untagged.lookup(words[2]) ?? [] { add_place(mut known, w) }
+            out.into.insert(place.clone(), move known)
+        }
         if words[0] == "p" {
             let (to, at) = (std.num.parse_u64(words[1]) ?? 0, std.num.parse_u64(words[2]) ?? 0)
             let known = out.into.remove(place) ?? []
@@ -218,6 +220,7 @@ priv fn Graph.links(g: Graph, members: Map<str, Vec<str>>) -> Links {
 /// arguments to each of them, and returns what one of them returns. For a variable or a parameter that is not all:
 /// those are for others to fill, so what they reach stays unknown.
 pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
+    g.owners = members.clone()
     let known: Set<str> = Set.new()
     members.for_each { member, owners => for o in owners { let _ = known.insert("m $o ${member.split_whitespace()[1]}") } }
     for id in 0..g.functions.len() {

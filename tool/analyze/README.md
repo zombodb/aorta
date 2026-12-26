@@ -40,16 +40,80 @@ It exits with 1 if a file of the server could not be compiled or a file was left
 
 `open` lists what a person still has to decide. `notes` lists questions that do not keep the function out of `pgapi`; they stand above it as `OPEN`. **A claim with nothing open is still not the whole contract**: a demand that few callers show is missed, and nothing says so. Section 4.3 of the rules document has the measurements.
 
-`throws` is `"no"` only if no path leads to a jump, to a function pointer, or to a function whose behavior is unknown. Its limits:
+`throws` is `"no"` only if no path leads to a jump, to an unknown function, or to a function pointer that can hold one of those, or if no such path can be taken: each function is walked backwards, and the conditions on the way are kept. `errstart` raises if its level is `ERROR`; what goes wrong in a report above that ends the process, and so does every error once `proc_exit_inprogress` is set.
+
+`raises_if` says when it can raise: all conditions of one of these lists hold, such as `typmod >= 0`. A list can say too little, never too much. If it is missing and `throws` is not `"no"`, it can raise for reasons that no argument shows. Conditions never come from an assertion, because a server without assertions goes on there.
+
+`null` of a parameter says whether it can be NULL. Each function is walked with NULL for that one argument, in `nulls.blood`: a way to where something is read through it, or to an assertion that it is not NULL, makes it `"never"`. If no way gets there, NULL does no harm. Then it is `"maybe"` if Postgres passes NULL somewhere or the code has a use for it, and `"never"` if it is only refused. What is stored is for its later readers to decide, in `stored.blood`. `null_trips_if` lists when the call must not get NULL though it is `"maybe"`: all conditions of one of the lists hold, such as `nkeys > 0`. A list can forbid too much, never too little.
+
+What a call through a pointer reaches is known in three cases:
+
+| The pointer | What it can be |
+|---|---|
+| is an argument | what each caller passes: `qsort` with a comparison that never raises does not raise |
+| is in a table that is `const` | the functions in that table |
+| is a member of an object in a variable, as in the hash tables | what the function that made the object puts there for these arguments, if nobody else stores into that member or that variable |
+
+Its limits:
 
 | Limit | Effect |
 |---|---|
-| A function pointer counts as able to throw, whatever it can point at | `pfree` is `"indirect"` |
-| A `WARNING` goes through `errfinish`, as an `ERROR` does | a function that only warns is `"error"` |
+| Any other function pointer counts as able to raise | `pfree` is `"indirect"` |
+| To write a `WARNING` can fail | a function that only warns is `"error"` |
 | An error caught by `PG_TRY` still counts | the same |
+| Tables in shared memory are not followed through `ShmemInitHash` | `BufTableLookup` is `"error"` |
 | Code behind an option that this build lacks is not seen | analyze a build that has the ones that matter |
 
 For a callback, `"not seen"` for a lock means that only the nearest callers were searched.
+
+### What an assertion demands
+
+`asserts` lists what must be true at the call so that no assertion fails, in the function or anywhere below it: `list->length > n`, or `HaveRegisteredOrActiveSnapshot()` only if `relation->rd_rel->reltoastrelid != 0`. It follows from the code, through branches, calls and what they write. `--check` lists each call in core whose arguments break one; there must be none.
+
+| Limit | Effect |
+|---|---|
+| Something on the way has no name: a value from a loop, a private struct, a call through a pointer | The condition is left out, and `asserts_open` is true |
+| Of a loop only the first turn is walked | A demand of a later turn is missed |
+| Two addresses that start from different parameters count as different, unless they reach the same member | An alias between them is not seen |
+| A write counts only if it surely happens or the function does it itself | A condition can be demanded although some callee may have made it true |
+
+With `index`, the condition keeps an index inside its array: `forknum < 4`. That counts in every build, for nothing stops it. If the function tests the index itself, nothing is asked. With `maybe`, something without a name in C decides too.
+
+| Limit | Effect |
+|---|---|
+| Only an array whose length the code says counts, and not one with a single element at the end of a struct | An index into `List.elements` has no limit here |
+| Only an index that is given counts, or the one next to it, not one that is worked out from it | `values[n * 2]` asks for nothing |
+| `asserts_open` is only about assertions | An index can be missing although it is not set |
+
+### How far a call goes behind a pointer
+
+`reads` and `writes` of a parameter say how many bytes from the pointer on are touched: `natts * 8`, or up to a zero. A size that the type of the pointer says already is left out. `measured` is true if that is all, in the function and everything below it. Without `measured`, it may go further, however much is listed. A size is never too small, but it can be too large: a condition that has no name in C is left out, and `maybe` says so.
+
+| Limit | Effect |
+|---|---|
+| Only memory reached from the pointer itself counts, not what a pointer found there points at | `char **` is measured by its elements, not by the strings |
+| The pointer is kept, or handed to a function pointer, to assembler or to a function without source | Not `measured` |
+| The size is read from memory that may have changed since the call | Not `measured` |
+| `bsearch` calls its comparison with one element at a time | What the comparison reads beyond that is not seen |
+| A `Datum` can be a pointer | It has no size here |
+
+### What a call does to locks
+
+`locking` lists the server's lightweight locks that a call takes, gives back or leaves held, as far as C has a name for them: `ProcArrayLock`, `&entry_ref->shared_stats->lock`. Nothing about these locks is built in. A function that stores an address in a global list, with the mode beside it, and raises the counter of the list takes a lock, and one that lowers the counter gives one back. The rest follows from the calls.
+
+| `does` | Means |
+|---|---|
+| `takes` | The caller must not hold it, or it waits for itself forever |
+| `gives back` | The caller must hold it, and does not afterwards |
+| `holds after` | The caller holds it afterwards. `answer` says after which answer, if not after all |
+
+`only_if` are conditions that all hold then. With `maybe`, something without a name in C decides too. `locking_open` is true if there can be more, for example what only may happen further down.
+
+| Limit | Effect |
+|---|---|
+| Spinlocks and heavyweight locks have no such list | They are not here |
+| A lock that a loop picks from many has no name | It is not listed, and `locking_open` is true |
+| Two locks without a common object may be one | Giving one back makes what is said of the other `maybe` |
 
 ## How it works
 
@@ -62,7 +126,17 @@ For a callback, `"not seen"` for a lock means that only the nearest callers were
 | `flow.blood` | Follows one function's values: where a result comes from, what happens to a call's result on each path. |
 | `contract.blood` | Spreads ownership, NULL, lifetime and state through the call graph, and counts what callers do. |
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
+| `doubts.blood` | Which kinds of functions a person should read although nothing is open, and `ends_nothing`, which takes that back for those that can free, close or give back nothing. |
+| `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, fails because of it, or gives back what was noted down as the transaction's, such as a lock. It runs after the contracts of the callbacks, which say what a function that nobody knows may need. What is not proved is `transaction`. |
+| `current.blood` | Finds which memory context is current after each function: the one before, one with a name, or nobody knows. `CurrentMemoryContext` is a variable like any other here. Code behind a pointer is taken to leave it alone; `--evidence MemoryContextSwitchTo` lists the functions called that way that may not. |
+| `nulls.blood` | Says what NULL in each argument leads to, and on what conditions. |
+| `homes.blood` | Says in which memory context the new memory in a result is: it follows the context back from the call that makes the memory to where the function starts. Contexts are known there as `estate->es_query_cxt`, say. |
 | `habits.blood` | Finds functions that switch a lock on and off, what must be locked or filled, and what runs without a transaction. |
+| `terms.blood`, `steps.blood` | Say what each value is, as a formula over parameters and memory, in as many bits as C has there. |
+| `demands.blood` | Walks each function backwards from its assertions to what must be true at the call, and through all callers. |
+| `sizes.blood` | Walks each function backwards from what it touches in memory to how far that is behind a parameter. |
+| `locks.blood` | Finds the list of held locks, and walks each function backwards from its end to what it does to them first and last. |
+| `types.blood`, `said.blood` | Say such a condition in C, with the names of the headers. |
 | `pairs.blood` | Finds functions that begin something and those that end it, from what each does to global memory and from what callers do between. |
 | `check.blood` | Holds claims against every call in core, and withdraws guesses that it contradicts. |
 | `linked.blood` | Finds which functions a call through a pointer can reach, through members, globals and arguments. |

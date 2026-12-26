@@ -88,8 +88,21 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
         types.retain({ t => t != "..." })
         if f.params.len() != types.len() { claim.open.push("its arguments do not line up with the C declaration") }
         else { for p in 0..types.len() { g.claim_param(c, h, t, id, p, types, handles, structs, mut claim) } }
+        // What only hands on an argument that must not be NULL never returns NULL. A Datum says elsewhere that it is NULL, but one that
+        // holds any pointer or a C string, which are no types of SQL, may hold NULL as well.
+        let typed = f.returns_pointer && !"CString Pointer".split_whitespace().contains(rules.base_type(result))
+        if claim.null != "" && !g.functions[id].is_left_out() && c.nulls[id] is .Given { params } && claim.params.len() == types.len() && params.all({ p => p < types.len() && (types[p] == "Datum" && typed || claim.params[p].null == "never") }) {
+            claim.null = "never"
+            claim.null_grade = "proved"
+        }
         let (need, grade) = match c.transaction[id] { .Always => ("transaction", Grade.Proved), .Sometimes => ("transaction", if c.steps[id] is .Some(n) && n <= NEAR { Grade.Shown } else { Grade.Strict }), .Nothing => if c.open_ended[id] { ("transaction", Grade.Strict) } else { ("anytime", Grade.Shown) } }
-        if grade == .Strict && h.outside[id] { need = "anytime"; grade = .Shown }
+        // The assertions say what the calls do not, and what is proved needs no other sign.
+        if need == "anytime" && id < g.anytime.why.len() { if g.anytime.fails[id] && !own.starts[id] { need = "transaction" } else if g.anytime.why[id] is .None { grade = .Proved } }
+        // What is only reached sometimes was not looked at closely there.
+        if c.transaction[id] is .Sometimes && c.snapshot[id] != .Always && id < g.anytime.why.len() && g.anytime.why[id] is .None { need = "anytime"; grade = .Proved }
+        if d.c_type.split("(")[0].trim() != "void" && g.functions[id].is_left_out() { need = "transaction"; grade = .Strict }
+        // That nobody saw what it needs does not say that it needs nothing, and neither does a call from outside of a transaction.
+        if need == "anytime" && grade != .Proved && id < g.anytime.why.len() { need = "transaction"; grade = .Strict }
         // What ends the transaction cannot ask for the service that says there is one.
         if own.closes[id] && grade != .Proved { need = "anytime"; grade = .Shown }
         claim.state = need.clone()
@@ -102,6 +115,16 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
             for on in x.on { claim.switches.push("$on ${h.name_of(id, on)}") }
         }
         g.tie(t, id, types, result, structs, holders, freed, mut claim)
+        for p in 0..claim.params.len() {
+            if !is_asked_about(claim.params[p]) { continue }
+            let known = [q for q in 0..claim.params.len() if claim.params[q].kept.contains(claim.params[p].name)]
+            // The result can point at it without saying so.
+            let told = !c.moves[id].result.contains(.Given { at: p, deep: false }) || !c.made[id].any({ m => m == .Unknown || m is .Param { at, reach } && at == p && reach is .Itself | .Inside }) || claim.from.contains(claim.params[p].name) || claim.result == "void" || claim.result == "value" && result != "Datum"
+            if !f.is_left_out() && told && c.moves[id].settles(p, claim.params[p].c_type.ends_with("**"), claim.hold_context.contains(claim.params[p].name), known) { claim.params[p].settled = .Some(true) }
+        }
+        if claim.result == "allocated" { for p in c.held[id] { if p < claim.params.len() && f.pointers[p] && claim.params[p].kept.is_empty() { claim.params[p].kept.push("result") } } }
+        // A number is no more than that, whoever computed it.
+        if c.opaque[id] && (f.returns_pointer || result == "Datum") || c.opaque_through[id].any({ p => p < types.len() && types[p].replace(" ", "") == "Datum*" }) { claim.raw = "it hands back what a function of any extension returned" }
         claim.snapshot = match c.snapshot[id] { .Always => "always", .Sometimes => if c.snapshot_steps[id] is .Some(n) && n <= NEAR { "sometimes" } else { "" }, .Nothing => "" }
         out.push(move claim)
     }
@@ -139,7 +162,8 @@ priv fn Graph.handles(g: Graph, c: Contracts, owners: Vec<Option<Owned>>, declar
         let .Some(id) = g.declared(d) else { continue }
         let (result, types) = rules.split_type(d.c_type)
         for p in 0..types.len() { if p < g.functions[id].params.len() && result == "void" && types.len() <= 2 && c.ends(id, p) is .Some(how) && how != .Pointer {
-            if how != .Memory && c.demands(id, p) { enders.insert(types[p].clone(), d.name.clone()) }
+            // A Datum or an untyped pointer says nothing of what it stands for.
+            if how != .Memory && c.demands(id, p) && !"Datum void*".split_whitespace().contains(types[p].replace(" ", "")) { enders.insert(types[p].clone(), d.name.clone()) }
             if how != .Owner { let known = out.enders.lookup(types[p]) ?? []; known.push(Ender { name: d.name.clone(), header: d.header.clone(), demands: c.demands(id, p), gives_up: g.functions[id].sites.any({ s => s.always && s.args.any({ a => a.made_of.any({ r => r.root == Root.Param(p) && r.reach == .Loaded }) && c.disposals[s.to].any({ d => d.param == a.at && d.how == .Owner }) }) }) }); out.enders.insert(types[p].clone(), move known) }
         } }
         if g.functions[id].returns_pointer { pointers.insert(result.clone()) }
@@ -264,7 +288,9 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
     if owners[id] is .Some(o) {
         claim.result = "owned"
         claim.result_grade = o.grade.text()
-        claim.release = [g.functions[r].name.clone() for r in o.release]
+        // What only its own file can call is no way for anybody else.
+        let open_to_all = [r for r in o.release if g.functions[r].public || g.functions[r].file.contains("src/include/")]
+        claim.release = [g.functions[r].name.clone() for r in if open_to_all.is_empty() { o.release.clone() } else { move open_to_all }]
         // Something that is counted, such as a relation, stays as long as this reference does.
         if c.shared[id] && !c.acquires[id] && !f.file.contains("/utils/mmgr/") { claim.open.push("what else refers to its result") }
         // Until then it needs the memory that it is in.
@@ -287,6 +313,8 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
         let (all_same, all_params) = (true, true)
         for m in made {
             if m == .Fresh { continue }
+            // What is there for good limits nothing.
+            if m == .Static && made.any({ x => x != .Static }) { all_same = false; continue }
             // An entry of a global table, found by a handle: it is there as long as the handle is held.
             if m == .Global && made.any({ x => x is .Param { at: k, reach: .Keyed } && k < types.len() && handles.numbers.contains(types[k]) }) { continue }
             if m is .Param { at, reach: .Keyed } && at < types.len() && handles.numbers.contains(types[at]) { if !from.contains(at) { from.push(at) }; all_same = false; continue }
@@ -312,7 +340,7 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
             } else if handles.orphans.lookup(c_type) is .Some(ender) { claim.open.push("whether its result must go to $ender") }
             else if handles.twins.lookup("${claim.header} $c_type") is .Some(ender) && claim.open.is_empty() { claim.open.push("whether its result must go to $ender") }
         }
-        else if all_params {
+        else if all_params && (!from.is_empty() || made.contains(.Fresh)) {
             claim.result = if all_same { "same" } else { "borrowed" }
             claim.result_grade = "proved"
             claim.from = [f.params[p].clone() for p in from if p < f.params.len()]
@@ -322,6 +350,14 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
                 if g.housed(c, id) is .Some(all) { for n in all { if !claim.from.contains(n) { claim.from.push(n.clone()) } } } else { claim.from.push("(the context)"); claim.open.push("which context its new memory is in") }
             }
         } else if made.all({ m => m is .Static }) { claim.result = "static"; claim.result_grade = "proved" }
+        else if c.lasting.results[id] == .Fixed || c.lasting.results[id] == .Shared && rules.base_type(c_type) != "CString" {
+            // It is part of one of these arguments if it is not there for good.
+            let whose = [p for p in c.lasting.passes[id] if p < f.params.len()]
+            whose.sort()
+            claim.result = if whose.is_empty() { "static" } else { "borrowed" }
+            claim.result_grade = "proved"
+            claim.from = [f.params[p].clone() for p in whose]
+        }
         else {
             let parts: Vec<str> = [match m { .Param { at, .. } => if at < f.params.len() { f.params[at].clone() } else { "?" }, .Fresh => "new memory", .Global => "a global", .Static => "static memory", .Unknown => "unknown memory" } for m in made]
             parts.sort()
@@ -332,13 +368,14 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
     if !f.returns_pointer && !NONE_IS_ZERO.split_whitespace().contains(c_type) { return }
     let n = c.counts[id]
     let (null, grade) = match c.nulls[id] {
+        _ if f.is_left_out() => ("maybe", Grade.Strict),
         .Never => ("never", Grade.Proved),
         .Maybe { never_if } => {
             claim.null_never_if = ["${f.params[p]}=$value" for (p, value) in never_if if p < f.params.len()]
             ("maybe", Grade.Proved)
         },
         // Zero is a number like any other unless callers ask about it.
-        .Unknown => if !f.returns_pointer && n.calls >= ENOUGH && n.tested * 4 < n.calls || n.tested * 10 <= n.untested && n.untested >= ENOUGH { ("never", Grade.Shown) } else if n.tested > 0 { ("maybe", Grade.Shown) } else { ("maybe", Grade.Strict) },
+        .Unknown | .Given { .. } => if !f.returns_pointer && n.calls >= ENOUGH && n.tested * 4 < n.calls || n.tested * 10 <= n.untested && n.untested >= ENOUGH { ("never", Grade.Shown) } else if n.tested > 0 { ("maybe", Grade.Shown) } else { ("maybe", Grade.Strict) },
     }
     claim.null = null.clone()
     claim.null_grade = grade.text()
@@ -403,7 +440,21 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
     if pointer {
         let n = c.counts[id]
         let kept_from: Reader = if p < t.later.stored[id].len() && !f.uses[p].refused { t.later.stored[id][p] } else { .Nobody }
+        let way = g.null_way(id, p)
+        let harmless = way is .Fine || way is .Stored && kept_from == .Nobody
+        // What is only passed on, such as the argument of a callback.
+        let opaque = c_type.replace(" ", "") == "void*"
+        let wanted = n.nulls[p] > 0 || !f.uses[p].refused && (t.tested[id][p] || p < g.null_ways.answers[id].len() && g.null_ways.answers[id][p])
         let (null, grade) = if c.needed[id][p] { ("never", Grade.Proved) }
+            // If somebody wants it all the same, it depends on something that has no words in C.
+            else if way is .Trips { ("never", if wanted { Grade.Strict } else { Grade.Proved }) }
+            // Where NULL does no harm, it is allowed if somebody wants it: Postgres passes it, or a test leads on to something else
+            // than an error, or it is only passed on. What only refuses it, as `SPI_prepare` does, gains nothing from it.
+            else if t.converts[id] && "void* constvoid*".split_whitespace().contains(c_type.replace(" ", "")) { ("maybe", Grade.Proved) }
+            // SQL says NULL with a flag, and never with a `Datum` that points nowhere.
+            else if !wanted && p < t.datums[id].len() && t.datums[id][p] { ("never", Grade.Proved) }
+            else if harmless { if wanted || opaque { ("maybe", Grade.Proved) } else { ("never", Grade.Proved) } }
+            else if way is .TripsIf(lists) { if wanted { out.null_trips_if = lists.clone(); ("maybe", Grade.Proved) } else { ("never", Grade.Proved) } }
             // A caller that passes NULL knows that nobody will read what it stores. An author cannot.
             else if kept_from != .Nobody { ("never", Grade.Strict) }
             else if n.nulls[p] > 0 { ("maybe", Grade.Proved) }
@@ -417,7 +468,7 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
         if kept_from != .Nobody && null == "never" && grade != .Proved && (n.nulls[p] > 0 || f.uses[p].tested) { claim.notes.push("whether ${out.name} can be NULL: it is stored ${g.stored_in(t.later.because[id][p], kept_from)}${if n.nulls[p] > 0 { ", though Postgres itself passes NULL" } else { "" }}") }
         if n.unseen[p] && null == "never" && grade == .Strict { claim.notes.push("whether ${out.name} can be NULL: some callers always pass the same, and clang leaves that out") }
         if c.left[id].contains(p) && out.ends == "" {
-            if c_type.ends_with("**") { claim.open.push("${rules.DOUBT}how long what it leaves in ${out.name} lasts: that is in the memory context that was current") } else { claim.hold_context.push(out.name.clone()) }
+            claim.hold_context.push(out.name.clone())
         }
         if f.puts.any({ x => x.place.any({ r => r.root == Root.Param(p) && r.reach == .Itself }) && x.value.any({ v => v.root is .Value(at) && v.reach == .Itself && f.site(at) is .Some(i) && c.acquires[f.sites[i].to] }) }) { claim.open.push("who gives back what it leaves in ${out.name}") }
         if c_type.contains("(*)") { claim.open.push("the callback ${out.name}") }
@@ -448,6 +499,7 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
         if out.kept.contains("elsewhere") && out.ends == "" { claim.open.push("how long ${out.name} is kept") }
     }
     // Whether a Datum is a pointer the author knows.
+    if c_type == "Datum" && c.keeps[id].any({ k => k.param == p && k.place == .Result }) { out.kept.push("result") }
     if c_type == "Datum" { for k in c.keeps[id] { if k.param == p && k.place is .Param(q) && q < f.params.len() { claim.notes.push("${out.name} is kept in ${f.params[q]}") } } }
     for i in 0..h.switches.len() {
         let x = h.switches[i]

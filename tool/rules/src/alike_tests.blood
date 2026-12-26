@@ -43,3 +43,21 @@ test "each major says of itself since which minor it has the function" {
     let (c, d) = agreed("$PLAIN,\"since\":\"17.4\"", "$PLAIN,\"since\":\"18.2\"", "")?
     assert c.since == "17.4" && d.since == "18.2"
 }
+
+test "each major keeps the conditions of its own assertions" {
+    let (a, b) = agreed("${PLAIN},\"asserts\":[{\"that\":\"s->old > 0\",\"by\":\"make\"}]", "${PLAIN},\"asserts\":[{\"that\":\"s->new > 0\",\"by\":\"make\"}],\"asserts_open\":true", "")?
+    assert a.asserts.len() == 1 && a.asserts[0].that == "s->old > 0" && a.asserts_open is .None
+    assert b.asserts.len() == 1 && b.asserts[0].that == "s->new > 0" && b.asserts_open == .Some(true)
+}
+test "a caller is told what its arguments decide, the function's own demands first" {
+    let that = [("s->n > 0", "", "below"), ("Current != NULL", "", "make"), ("s != NULL", "", "make"), ("x->s > 0", "", "make"), ("less > 0", "", "make"), ("s->n < 9", "s->a != 0", "make"), ("ok(s)", "", "make"), ("s->a->b > 0", "", "below"), ("s->a->c > 0", "s->n > 1", "make")]
+    let all = std.text.join(["{\"that\":\"${x.0}\",${if x.1 == "" { "" } else { "\"only_if\":[\"${x.1}\"]," }}\"by\":\"${x.2}\"}" for x in that], ",")
+    let (_, c) = agreed(PLAIN, "${PLAIN},\"asserts\":[$all]", "")?
+    assert c.demands_of_arguments() == ["This must hold: `ok(s)`.", "This must hold: `s->n < 9`, if `s->a != 0`.", "This must hold: `s->a->c > 0`, if `s->n > 1`.", "This must hold: `s->n > 0`."]
+}
+test "each major says how far it goes behind an argument itself" {
+    let sized = PLAIN.replace("\"null\":\"maybe\"", "\"null\":\"maybe\",\"reads\":[{\"bytes\":\"n * 4\",\"by\":\"make\"}],\"measured\":true")
+    let (a, b) = agreed(sized, PLAIN, "")?
+    assert a.params[0].reads.len() == 1 && a.params[0].measured == .Some(true)
+    assert b.params[0].reads.is_empty() && b.params[0].measured is .None
+}
