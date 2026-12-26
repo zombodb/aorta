@@ -15,7 +15,7 @@ pub struct Typed {
 }
 
 /// What the generator knows of one install.
-struct Install { names: Names, plan: Plan, bound: Map<str, Below>, headers: headers.Model }
+struct Install { names: Names, plan: Plan, bound: Map<str, Below>, headers: headers.Model, numbers: Numbers }
 
 /// The module as it grows.
 struct Module {
@@ -234,7 +234,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
             }
             if a.kept.contains("result") || a.kept.contains(object) && is_true_or_false(c) || c.from.contains(a.name) || a.filled == "object" && is_true_or_false(c) { o.lenders.push(name.clone()) }
         }
-        else { let number = m.number(s.headers, types[i], below_type); if number != "" { t = number } }
+        else { let number = m.number(s, rules.number_place(c.function, .Some(i)), types[i], below_type); if number != "" { t = number } }
         if t == ANY_LOCK { bounds.push(name.clone()) }
         o.gives.push(.Given(o.arguments.len()))
         o.arguments.push(Argument { name, how: how.trim(), typ: t })
@@ -267,7 +267,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
             o.lenders = [rules.argument_name(words[0])]
         }
         "void" => {}
-        "value" => { let number = m.number(s.headers, result, below.result); o.core = if number == "" { below.result.clone() } else { number } }
+        "value" => { let number = m.number(s, c.function, result, below.result); o.core = if number == "" { below.result.clone() } else { number } }
         "owned" => {
             m.thing(base, below.result)
             o.core = s.plan.owned(base, ender)
@@ -504,7 +504,12 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
     let below = bound_functions(headers_, facts, bound, more)
     let Fitting { claims, report } = fitting(headers_, facts, below, more, all, own)
     let names = Names.new(headers_, all)
-    let s = Install { plan: plan(names, all, claims), names: move names, bound: move below, headers: headers_.clone() }
+    let plan_ = plan(names, all, claims)
+    let taken: Set<str> = Set.new()
+    for name in plan_.shapes.keys_view() { taken.insert(name.clone()) }
+    for v in all { for c in v.claims { taken.insert(c.during.clone()); taken.insert(c.finishes.clone()); taken.insert(c.begins.clone()) } }
+    let numbers = Numbers.new(headers_, facts, all[own].families, below, taken)
+    let s = Install { plan: move plan_, names: move names, bound: move below, headers: headers_.clone(), numbers: move numbers }
     let m = Module { used: Set.new(), kinds: Map.new(), c_types: Map.new(), begun: Set.new(), numbers: Set.new(), operations: [], generic: "", left_out: [], full: 0, partial: 0 }
     m.thing("MemoryContext", "std.ffi.MutPtr<pgsys.MemoryContextData>")
     m.kinds.insert(ANY_LOCK.clone(), Held.Number("i32"))
@@ -538,8 +543,8 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
         if at == 2 && inside.is_empty() { continue }
         services.push(in_parts(state, inside))
     }
-    services.push(m.getting(headers_))
-    services.push(m.number_types(headers_, facts))
+    services.push(m.getting(s, headers_))
+    services.push(m.number_types(s))
     let text = "${HEAD}$SUPPORT$types"
     if direct != "" { text.push("/// Calls that write into Blood variables.\npub extern service Direct {\n$direct}\n") }
     text.push(called)
@@ -558,7 +563,7 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
 const BEHIND: str = "{ priv first: std.cell.Cell<u8> }"
 /// `x.get()` for all that points at a struct: a copy of the struct. That `x` is still there is all it takes, so it is safe.
 /// Pointers in the copy are as C has them, since no contract says how long they last.
-priv fn Module.getting(mut m: Module, h: headers.Model) -> str {
+priv fn Module.getting(mut m: Module, s: Install, h: headers.Model) -> str {
     let (inside, functions): (Vec<(str, str)>, str) = ([], "")
     let names: Vec<str> = [n.clone() for n in m.used.items_view()]
     names.sort()
@@ -566,7 +571,7 @@ priv fn Module.getting(mut m: Module, h: headers.Model) -> str {
         let c = m.c_types.lookup(name) ?? continue
         if !c.starts_with("std.ffi.MutPtr<pgsys.") { continue }
         let of = c[21..c.len() - 1].clone()
-        if h.records.get_view(of) is .Some(r) { if !r.defined { continue }; functions.push(m.number_members(h, name, r)) } else { continue }
+        if h.records.get_view(of) is .Some(r) { if !r.defined { continue }; functions.push(m.number_members(s, name, r)) } else { continue }
         functions.push("pub fn ${method(name, "get")}(x: $name) -> pgsys.$of needs { Fields } { ${part("Fields", inside.len())}.$name(x) }\n")
         inside.push(("    fn $name(x: $name) -> pgsys.$of;\n", "    fn $name(x: $name) -> pgsys.$of { ${method(name, "raw")}(x).read() }\n"))
     }

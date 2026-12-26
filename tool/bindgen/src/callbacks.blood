@@ -225,8 +225,8 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
             }
             passed.push(if hook && field.starts_with("Option<") && whole { "(if h$i is .Some(x_) { .Some(x_) } else { .None })" } else { "h$i" })
         } else {
-            let number = m.number(h, types[i], below)
-            if number == "" { passed.push(value) } else { t = number.clone(); field = number.clone(); passed.push("pgapi.${method(number, "adopt")}($value)") }
+            let number = m.number(s, rules.number_place(k.callback, .Some(i)), types[i], below)
+            if number == "" { passed.push(value) } else { t = number.clone(); field = number.clone(); passed.push("pgapi.${method(number, "adopt")}(${as_word(value, below, m.word(number))})") }
         }
         if k.from.contains(a.name) { o.lenders.push(given.clone()) }
         o.gives.push(.Given(o.arguments.len() + 1))
@@ -240,9 +240,9 @@ fn Module.callback(mut m: Module, s: Install, h: headers.Model, f: headers.Facts
     let back = if result == "" { "" } else { to_wire(result, "r_") }
     if k.needed == "error" { notes.push("Without it, Postgres raises an error when it wants to call it.") }
     if k.result == "ignored" { notes.push("Postgres does not look at its result.") }
-    let number = m.number(h, c_result, result)
+    let number = m.number(s, k.callback, c_result, result)
     o.core = if number == "" { result.clone() } else { number.clone() }
-    if number != "" { back = "pgapi.${method(number, "number")}(r_)" }
+    if number != "" { back = as_word("pgapi.${method(number, "number")}(r_)", m.word(number), result) }
     if result.starts_with("std.ffi.MutPtr<") && k.result != "value" {
         let kind = s.names.kind(c_result)
         let single = s.plan.is_single(kind)
