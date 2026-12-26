@@ -27,6 +27,8 @@ test "a failure in a critical section takes the server down, and it recovers wha
             std.test.expect(if out.starts_with("code(") { out } else { "" }, "")
             let _ = in_server(major, "drop table if exists kept; create table kept (n int)")
             std.test.expect(in_server(major, "set client_min_messages = error; select steady(1), steady(9)"), "few 1 2 1 0|many 1 2 1 0")
+            // Only an assertion notices the memory. Without them the function comes back.
+            if in_server(major, "show debug_assertions") == "off" { std.test.expect(in_server(major, "select an_allocation()"), "came back with 7") }
             let rounds: u64 = 0
             for (call, says) in [
                 ("an_error()", "PANIC:  invalid input syntax for type integer: \"no number\"")
@@ -35,6 +37,7 @@ test "a failure in a critical section takes the server down, and it recovers wha
                 ("a_trap(3)", "PANIC:  Blood trap: ")
                 ("an_allocation()", "allowInCritSection")
             ] {
+                if call == "an_allocation()" && in_server(major, "show debug_assertions") == "off" { continue }
                 rounds += 1
                 let _ = in_server(major, "insert into kept values ($rounds)")
                 let had = log_of(major).len()
