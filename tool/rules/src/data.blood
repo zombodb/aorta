@@ -70,7 +70,7 @@ pub fn write_contracts(all: Vec<Contracts>) -> str {
         }
     }
     let families: Map<str, Vec<(Vec<u32>, str)>> = Map.new()
-    for v in all { for f in v.families { add(mut families, f.family, std.json.encode(Family { majors: [], not_in: [], ..f.clone() }), major_of(v.version)) } }
+    for v in all { for f in v.families { if !f.used.is_empty() { add(mut families, f.family, std.json.encode(Family { majors: [], not_in: [], ..f.clone() }), major_of(v.version)) } } }
     let numbers: Vec<str> = [n.clone() for n in modes.keys_view()]
     numbers.sort()
     let named = [Mode { number: n.clone(), name: modes.lookup(n) ?? "" } for n in numbers]
