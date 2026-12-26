@@ -413,7 +413,7 @@ pub fn the_word_of_nobody(all: view pgapi.List) needs { pgapi.Fields } { let x =
 // a list with NULLs read as if it had none: trait_impl
 pub fn a_hole_read_as_a_plan(p: view pgapi.PlannedStmt) needs { pgapi.Fields } { if p.subplans() is .Some(all) { let x = all.at(0) } }
 // a node taken for a kind that has no tag of its own, so nobody can ask for it: trait_impl
-pub fn a_node_as_a_base(n: view pgapi.Node) needs { pgapi.Fields } { let x = n.to<pgapi.Plan>() }
+pub fn a_node_as_a_base(n: view pgapi.Node) needs { pgapi.Fields } { let x = n.to<pgapi.Node>() }
 // a node of any kind given for one kind, without asking: type_mismatch
 pub fn a_node_not_asked(all: view pgapi.List<pgapi.Node>) needs { pgapi.Fields } { let v: view pgapi.Var = all.at(0) }
 // an element that outlives its list: view_escapes
