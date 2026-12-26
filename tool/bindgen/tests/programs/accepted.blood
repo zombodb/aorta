@@ -20,6 +20,13 @@ pub fn change_a_page(r: view pgapi.Relation) needs { pgapi.Transaction, pgapi.Ba
     let _ = pgapi.Backend.BufferGetLSNAtomic(l.share())
     let _ = pgapi.Backend.BufferGetBlockNumber(l.buffer())
 }
+pub fn log_a_page_gone(mut b: pgapi.Buffer, mut parent: pgapi.Buffer, xid: pgsys.FullTransactionId) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
+    let l = pgapi.Backend.LockBufferExclusive(mut b)?
+    defer pgapi.Backend.LockBufferUnlockExclusive(move l)
+    let p = pgapi.Backend.LockBufferExclusive(mut parent)?
+    defer pgapi.Backend.LockBufferUnlockExclusive(move p)
+    let _ = pgapi.Transaction.gistXLogPageDelete(l, xid, p, 1)?
+}
 pub fn a_strategy(kind: u32, cx: view pgapi.MemoryContext, r: view pgapi.Relation) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let .Some(s) = pgapi.Backend.GetAccessStrategy(kind, cx)? else { return }
     defer pgapi.Backend.FreeAccessStrategy(move s)
@@ -53,9 +60,28 @@ pub fn a_record(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error
 fn unlocked(move page: Option<pgapi.BufferExclusive>) -> bool needs { pgapi.Backend } { match move page { .Some(l) => { pgapi.Backend.LockBufferUnlockExclusive(move l); true }, .None => false } }
 pub fn page_if_nobody_has_it(mut b: pgapi.Buffer) -> bool needs { pgapi.Backend } fails { aorta.Error } { unlocked(pgapi.Backend.ConditionalLockBuffer(mut b)?) }
 pub fn only_if_it_got_the_lock(lock: view pgapi.LWLock) -> bool needs { pgapi.Backend } fails { aorta.Error } {
-    let .Some(held) = pgapi.Backend.LWLockConditionalAcquire(lock, 0)? else { return false }
-    pgapi.Backend.LWLockRelease(move held)?
+    let lock = lock
+    let held = pgapi.Backend.LWLockConditionalAcquireExclusive(mut lock)? ?? return false
+    pgapi.Backend.LWLockReleaseExclusive(move held)?
     true
+}
+/// What an author keeps in shared memory.
+@derive(Copy) @repr(C) pub struct Counts { pub calls: u64 }
+pub fn one_more(mut counts: pgapi.LWLockOf<Counts>) -> u64 needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireExclusiveOf(mut counts)?
+    defer pgapi.LWLockReleaseExclusiveOf(move it)?
+    it.change { c => c.calls += 1 }
+    it.it().calls
+}
+pub fn calls_if_free(mut counts: pgapi.LWLockOf<Counts>) -> Option<u64> needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockConditionalAcquireSharedOf(mut counts)? ?? return .None
+    defer pgapi.LWLockReleaseSharedOf(move it)?
+    .Some(it.it().calls)
+}
+pub fn is_in_table(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> bool needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireSharedOf(mut table)?
+    defer pgapi.LWLockReleaseSharedOf(move it)?
+    pgapi.Backend.hash_search(it.it(), key, pgsys.HASH_FIND, .None)? is .Some(_)
 }
 pub fn queries(sql: view pgapi.CString) -> i32 needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let (_, spi) = pgapi.Transaction.SPI_connect()?

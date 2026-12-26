@@ -1,0 +1,201 @@
+namespace analyze
+
+/// The same server with the function that tries to get a lock: a number in the lock counts who shares it, and has a bit for
+/// whoever is alone. `$MASK` is what it looks at before somebody is alone.
+priv fn lock_server(mask: str) -> str { """
+source_filename = "src/backend/a.c"
+%struct.Handle = type { ptr, i32 }
+@held = internal global [200 x %struct.Handle] zeroinitializer, align 8
+@count = internal global i32 0, align 4
+@things = external global ptr, align 8
+declare i32 @read_now(ptr)
+declare i1 @swap(ptr, ptr, i32)
+define internal zeroext i1 @attempt(ptr %lock, i32 %mode) {
+entry:
+  %old = alloca i32, align 4
+  %first = call i32 @read_now(ptr %lock)
+  store i32 %first, ptr %old, align 4
+  %alone = icmp eq i32 %mode, 0
+  br label %loop
+loop:
+  %now = load i32, ptr %old, align 4
+  br i1 %alone, label %one, label %many
+one:
+  %a = and i32 %now, $mask
+  %free = icmp eq i32 %a, 0
+  %b = add i32 %now, 1024
+  %c = select i1 %free, i32 %b, i32 %now
+  br label %try
+many:
+  %d = and i32 %now, 1024
+  %open = icmp eq i32 %d, 0
+  %e = add i32 %now, 1
+  %f = select i1 %open, i32 %e, i32 %now
+  br label %try
+try:
+  %next = phi i32 [ %c, %one ], [ %f, %many ]
+  %got = phi i1 [ %free, %one ], [ %open, %many ]
+  %done = call zeroext i1 @swap(ptr %lock, ptr %old, i32 %next)
+  br i1 %done, label %out, label %loop
+out:
+  %r = xor i1 %got, true
+  ret i1 %r
+}
+define void @take(ptr %lock, i32 %mode) {
+entry:
+  %busy = call zeroext i1 @attempt(ptr %lock, i32 %mode)
+  %n = load i32, ptr @count, align 4
+  %i = sext i32 %n to i64
+  %at = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %i
+  store ptr %lock, ptr %at, align 8
+  %more = add nsw i32 %n, 1
+  store i32 %more, ptr @count, align 4
+  %beside = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %i, i32 1
+  store i32 %mode, ptr %beside, align 8
+  ret void
+}
+define zeroext i1 @has(ptr %lock) {
+entry:
+  %n = load i32, ptr @count, align 4
+  %some = icmp sgt i32 %n, 0
+  br i1 %some, label %first, label %done
+first:
+  %m = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %first ], [ %j, %next ]
+  %at = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %i
+  %x = load ptr, ptr %at, align 8
+  %is = icmp eq ptr %x, %lock
+  br i1 %is, label %done, label %next
+next:
+  %j = add nuw nsw i64 %i, 1
+  %end = icmp eq i64 %j, %m
+  br i1 %end, label %done, label %loop
+done:
+  %r = phi i1 [ false, %entry ], [ true, %loop ], [ false, %next ]
+  ret i1 %r
+}
+define zeroext i1 @has_so(ptr %lock, i32 %mode) {
+entry:
+  %n = load i32, ptr @count, align 4
+  %some = icmp sgt i32 %n, 0
+  br i1 %some, label %first, label %done
+first:
+  %m = zext i32 %n to i64
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %first ], [ %j, %next ]
+  %at = getelementptr inbounds [200 x %struct.Handle], ptr @held, i64 0, i64 %i
+  %x = load ptr, ptr %at, align 8
+  %is = icmp eq ptr %x, %lock
+  br i1 %is, label %here, label %next
+here:
+  %w = getelementptr inbounds i8, ptr %at, i64 8
+  %how = load i32, ptr %w, align 8
+  %so = icmp eq i32 %how, %mode
+  br i1 %so, label %done, label %next
+next:
+  %j = add nuw nsw i64 %i, 1
+  %end = icmp eq i64 %j, %m
+  br i1 %end, label %done, label %loop
+done:
+  %r = phi i1 [ false, %entry ], [ true, %here ], [ false, %next ]
+  ret i1 %r
+}
+@said = private constant [5 x i8] c"held\\00"
+@file = private constant [4 x i8] c"a.c\\00"
+declare void @ExceptionalCondition(ptr, ptr, i32) noreturn
+define void @under(ptr %p) {
+entry:
+  %h = call zeroext i1 @has_so(ptr %p, i32 0)
+  br i1 %h, label %ok, label %bad
+bad:
+  call void @ExceptionalCondition(ptr @said, ptr @file, i32 7)
+  unreachable
+ok:
+  ret void
+}
+""" }
+priv fn said_of(g: Graph, name: str) -> str { g.locks_in_words(g.find(name) ?? 0) }
+priv fn read_with(mask: str) -> Graph { let g = Graph.new(); g.add(Module.parse(lock_server(mask)), false); g.find_demands(); g }
+
+test "who has the lock in the mode that looks at everything is alone" {
+    let g = read_with("2047")
+    assert said_of(g, "take").contains("whoever has it in mode 0 is alone")
+    assert !said_of(g, "take").contains("mode 1 is alone")
+}
+test "a mode that others can join is not alone" {
+    // It looks only for others like itself, so it comes in while some share the lock.
+    assert !said_of(read_with("1024"), "take").contains("is alone")
+}
+test "a function that looks through the list answers for its argument" {
+    let g = read_with("2047")
+    assert said_of(g, "has").contains("answers whether lock is held\n")
+    assert said_of(g, "has_so").contains("answers whether lock is held in mode mode\n")
+    assert !said_of(g, "take").contains("answers")
+}
+test "who asserts that a lock is held has to be called with it" {
+    let g = read_with("2047")
+    let (all, _) = g.lock_claims(g.find("under") ?? 0)
+    assert [(l.does.clone(), l.lock.clone(), l.by.clone()) for l in all] == [("needs", "p", "under")]
+}
+/// A function that takes the lock of a thing if a number says so, and two that want it.
+const THINGS: str = """
+define internal ptr @thing(i64 %n) {
+entry:
+  %a = load ptr, ptr @things, align 8
+  %b = getelementptr inbounds i8, ptr %a, i64 %n
+  ret ptr %b
+}
+define internal ptr @lock_of(ptr %t) {
+entry:
+  %b = getelementptr inbounds i8, ptr %t, i64 16
+  ret ptr %b
+}
+define void @turn(i64 %n, i32 %how) {
+entry:
+  %t = call ptr @thing(i64 %n)
+  %l = call ptr @lock_of(ptr %t)
+  switch i32 %how, label %done [
+    i32 1, label %many
+    i32 2, label %one
+  ]
+many:
+  call void @take(ptr %l, i32 1)
+  br label %done
+one:
+  call void @take(ptr %l, i32 0)
+  br label %done
+done:
+  ret void
+}
+define void @alone(i32 %x, i64 %n) {
+entry:
+  %t = call ptr @thing(i64 %n)
+  %l = getelementptr inbounds i8, ptr %t, i64 16
+  call void @under(ptr %l)
+  ret void
+}
+define void @sometimes(i32 %x, i64 %n) {
+entry:
+  %is = icmp eq i32 %x, 5
+  br i1 %is, label %yes, label %no
+yes:
+  %t = call ptr @thing(i64 %n)
+  %l = call ptr @lock_of(ptr %t)
+  call void @under(ptr %l)
+  br label %no
+no:
+  ret void
+}
+"""
+test "who asserts a lock wants the call that takes it" {
+    let g = Graph.new()
+    g.add(Module.parse("${lock_server("2047")}\n$THINGS"), false)
+    g.find_demands()
+    let turn = g.find("turn") ?? 0
+    assert g.holding.wanted.lookup((g.find("alone") ?? 0, 1)) == .Some([Wanted { function: turn, by: 1, is: 2 }])
+    // The caller of this one need not have it always.
+    assert g.holding.wanted.lookup((g.find("sometimes") ?? 0, 1)) == .None
+}

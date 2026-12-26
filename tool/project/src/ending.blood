@@ -28,9 +28,20 @@ pub fn ended_by(pgapi: str, line: str) -> Option<str> {
         }
         // `table_close_any` is what `table_close` is made of.
         let shown = enders.filter { e => !e.contains("_any(") || enders.len() == 1 }
+        let usual = said_of(pgapi, typ)
+        shown.sort_by_key { e => place_in(usual, last_name(e[0..e.find("(") ?? 0].clone())) }
         if !shown.is_empty() { return .Some("a pgapi.$typ is ended by ${std.text.join(shown[0..std.num.min(shown.len(), 3)].to_vec(), " or ")}") }
     }
     .None
+}
+
+/// Where `word` is in `text`, or behind it.
+priv fn place_in(text: str, word: str) -> u64 { text.find(word) ?? text.len() }
+/// What the line above a type says of how it is ended, the usual way first.
+priv fn said_of(pgapi: str, typ: str) -> str {
+    let at = pgapi.find("\npub linear struct $typ ") ?? return ""
+    let line = pgapi[(pgapi[0..at].rfind("\n") ?? 0)..at]
+    line[(line.find("ended: ") ?? return "") + 7..line.len()].clone()
 }
 
 /// A call of `pgapi` that Blood refuses, in the words of the bindings: where a name is that the author looked for in another

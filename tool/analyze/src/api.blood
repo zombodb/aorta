@@ -507,6 +507,11 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
             out.needs = "${g.functions[x.function].name} ${x.on[d.least]} ${h.name_of(x.function, x.on[d.least])}"
             out.needs_grade = d.grade.text()
         }
+        // What is asserted is no longer a habit. The weakest that is enough comes first.
+        if g.holding.wanted.lookup((id, p)) is .Some(all) && x.on.find({ on => all.any({ w => w.function == x.function && w.by == x.by && "${w.is}" == on }) }) is .Some(on) {
+            out.needs = "${g.functions[x.function].name} $on ${h.name_of(x.function, on)}"
+            out.needs_grade = "proved"
+        }
         if h.turned[i].contains((id, p)) && out.ends == "" { claim.open.push("how it leaves the ${g.functions[x.function].name} state of ${out.name}") }
     }
     if h.locks.lookup((id, p)) is .Some(d) {

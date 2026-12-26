@@ -1,0 +1,87 @@
+/// Which lock a function wants its caller to have, in the words in which a caller takes it.
+///
+/// A function asserts that a lock is held which it finds from an argument. If another function takes that same lock, found in the
+/// same way from an argument of its own, when a number says so, then the caller must have called that one with the number. For a
+/// buffer this is `LockBuffer(buffer, BUFFER_LOCK_EXCLUSIVE)`.
+namespace analyze
+
+/// `function` takes `lock`, said of its parameter `arg`, in the mode `mode` if parameter `by` is `is` and all of `guards` hold.
+priv struct Way { function: u64, arg: u64, by: u64, is: i64, lock: u64, mode: u64, guards: Vec<u64> }
+/// The call that takes the lock which a function wants for a parameter: the function, its parameter that says how, and the number.
+@derive(std.Eq, std.Show, Copy) pub struct Wanted { pub function: u64, pub by: u64, pub is: i64 }
+
+/// An answer of a function in `x` of which it is known what it returns.
+priv fn Terms.answer_in(t: Terms, x: u64, returns: Vec<u64>) -> Option<u64> {
+    if t.nodes[x] is .Answer { function, .. } && function < returns.len() && returns[function] != UNNAMED { return .Some(x) }
+    for p in t.parts(x) { if t.answer_in(p, returns) is .Some(y) { return .Some(y) } }
+    .None
+}
+/// `x` with what such functions return in place of their calls. One build has a function where another has its code.
+priv fn Terms.opened(mut t: Terms, x: u64, returns: Vec<u64>) -> u64 {
+    let x = x
+    for _ in 0..MOST_TURNS {
+        let y = t.answer_in(x, returns) ?? return x
+        let .Answer { function, args } = t.nodes[y] else { return x }
+        let given = t.lists[args].clone()
+        let is = t.given(returns[function], given)
+        if is == UNNAMED { return x }
+        x = t.with_part(x, y, is)
+    }
+    x
+}
+
+/// For each function and parameter, the calls of which one must have been made, any of them.
+fn wanted_locks(g: Graph, mut t: Terms, held: Holding, clauses: Vec<Vec<Clause>>, returns: Vec<u64>) -> Map<(u64, u64), Vec<Wanted>> {
+    let ways: Vec<Way> = []
+    for f in 0..held.touches.len() { for x in held.touches[f] {
+        if !x.mark.taken || x.weak || x.mark.lock == UNNAMED || x.mark.mode == UNNAMED { continue }
+        let guards = t.lists[x.guards].clone()
+        for at in 0..guards.len() {
+            let .Test { is: .Eq, a, b, .. } = t.nodes[guards[at]] else { continue }
+            let .Param(by) = t.nodes[a] else { continue }
+            let .Number(is) = t.nodes[b] else { continue }
+            for arg in 0..g.functions[f].params.len() {
+                let param = t.param(arg)
+                if arg == by || !t.speaks_of(x.mark.lock, param) { continue }
+                let lock = t.opened(x.mark.lock, returns)
+                ways.push(Way { function: f, arg, by, is, lock, mode: x.mark.mode, guards: [guards[i] for i in 0..guards.len() if i != at] })
+            }
+        }
+    } }
+    let out: Map<(u64, u64), Vec<Wanted>> = Map.new()
+    for id in 0..clauses.len() { for c in clauses[id] {
+        if c.weak { continue }
+        let .Some((lock, mode)) = held.asked(t, c.demand) else { continue }
+        let lock = t.opened(lock, returns)
+        for p in 0..g.functions[id].params.len() {
+            let param = t.param(p)
+            if !t.speaks_of(lock, param) { continue }
+            let these: Vec<Wanted> = []
+            for w in ways {
+                if w.function == id || mode is .Some(m) && m != w.mode { continue }
+                let args = [if i == w.arg { param } else { UNNAMED } for i in 0..g.functions[w.function].params.len()]
+                if t.given(w.lock, args) != lock { continue }
+                // Whoever takes it so has it whenever the function wants it.
+                let when: Vec<u64> = []
+                for y in w.guards { when.push(t.given(y, args)) }
+                if t.lists[c.guards].all({ y => when.contains(y) }) { these.push(Wanted { function: w.function, by: w.by, is: w.is }) }
+            }
+            if these.is_empty() { continue }
+            // Two assertions ask for what is enough for both.
+            let known = out.lookup((id, p))
+            let both = match known { .Some(k) => [y for y in k if these.contains(y)], .None => these.clone() }
+            if !both.is_empty() { out.insert((id, p), both) }
+        }
+    } }
+    out
+}
+
+/// The lock and the mode that a demand asks for, if it is that the lock is held.
+fn Holding.asked(h: Holding, t: Terms, demand: u64) -> Option<(u64, Option<u64>)> {
+    let .Test { is: .Ne, a, b, .. } = t.nodes[demand] else { return .None }
+    if b != ZERO { return .None }
+    let .Answer { function, args } = t.nodes[a] else { return .None }
+    let (l, m) = h.askers.lookup(function)?
+    let given = t.lists[args]
+    .Some((given[l], match m { .Some(q) => .Some(given[q]), .None => .None }))
+}

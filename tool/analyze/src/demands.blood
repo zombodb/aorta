@@ -1050,6 +1050,7 @@ pub fn Graph.find_demands(mut g: Graph) {
     let sizes = g.find_sizes(mut t, e, all, order, groups, calls)
     g.sizes = move sizes
     let holding = g.find_locks(mut t, e, all, order, groups, calls)
+    holding.wanted = wanted_locks(g, mut t, holding, k.clauses, k.returns)
     g.holding = move holding
     let (escapes, pointees) = g.find_escapes(mut t, e, all, order, groups, calls)
     let (currents, p) = g.find_currents(mut t, e, all, order, groups, calls)

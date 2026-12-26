@@ -1,0 +1,114 @@
+/// In which modes nobody else can hold a lock, found by trying the code that takes one.
+///
+/// A lock is a number in memory. Whoever wants the lock reads the number, works out the next one, and exchanges the two if the
+/// number is still the same. So that function is run here with numbers: with a lock that is free, then with what is there
+/// after somebody took it in one mode, and so on. If the number stays as it is, the lock was not to be had. A mode after which nobody
+/// gets the lock in any mode, and which nobody gets while somebody else has it, is one for whoever wants to be alone.
+namespace analyze
+
+/// How many holders one after the other are tried. More of them only add to a count.
+const MOST_HOLDERS: u64 = 3
+/// The modes that are tried are 0 to this.
+const MOST_MODES: i64 = 8
+
+/// The exchange in `m`: the place in the lock `lock`, a variable with what was read, and what is to be there next.
+priv fn exchange(t: Terms, m: Move, lock: u64) -> Option<(u64, u64)> {
+    let .Call { args, .. } = m else { return .None }
+    if args.len() != 3 || args.contains(UNNAMED) || t.nodes[args[0]] == t.nodes[args[1]] || t.nodes[t.object(args[0])] != .Param(lock) || !(t.nodes[args[1]] is .Local(_)) { return .None }
+    .Some((args[1], args[2]))
+}
+
+/// Runs a function with these arguments, where memory holds `memory`, by address. The answer is what it returns or, if `lock` is
+/// a parameter, what it wants to put into that lock. None if something that it needs is not known.
+priv fn tried(mut t: Terms, s: Steps, args: Vec<u64>, memory: Map<u64, u64>, lock: Option<u64>) -> Option<i64> {
+    let known: Map<u64, u64> = Map.new()
+    let at: u64 = 0
+    // No loop has more turns, with a list of one lock and a number that is still the same.
+    for _ in 0..s.blocks.len() * 2 {
+        for m in s.blocks[at].moves {
+            if lock is .Some(l) && exchange(t, m, l) is .Some((_, next)) { return t.worth(next, args, known) }
+            if m is .Load { to, at: from, .. } && from != UNNAMED {
+                let from = t.given(from, args)
+                let from = t.put(from, known)
+                if memory.lookup(from) is .Some(x) { known.insert(to, x) }
+            }
+        }
+        let to = match s.blocks[at].exit {
+            .Return(x) => return t.worth(x, args, known)
+            .Go(b) => b
+            .Fork { on, yes, no, .. } => if t.worth(on, args, known)? != 0 { yes } else { no }
+            _ => return .None
+        }
+        // All of them are read before any is known anew.
+        let values: Vec<(u64, u64)> = []
+        for j in s.blocks[to].joins { for f in j.from { if f.0 == at { let x = t.given(f.1, args); let x = t.put(x, known); values.push((j.to, x)) } } }
+        for (v, x) in values { known.insert(v, x) }
+        at = to
+    }
+    .None
+}
+/// The number that `x` is, if nothing in it is open.
+priv fn Terms.worth(mut t: Terms, x: u64, args: Vec<u64>, known: Map<u64, u64>) -> Option<i64> {
+    let x = t.given(x, args)
+    let x = t.put(x, known)
+    if x == TRUE { return .Some(1) }
+    if x == FALSE { return .Some(0) }
+    if t.nodes[x] is .Number(n) { .Some(n) } else { .None }
+}
+
+/// The number in the lock after somebody wanted it in `mode` while `now` was there. None if the steps do not say.
+priv fn next_number(mut t: Terms, s: Steps, lock: u64, by: u64, params: u64, mode: i64, now: i64) -> Option<i64> {
+    let args: Vec<u64> = []
+    for p in 0..params { if p == by { args.push(t.number(mode, 64)) } else { args.push(t.param(p)) } }
+    let memory: Map<u64, u64> = Map.new()
+    let there = t.number(now, 64)
+    for b in s.blocks { for m in b.moves { if exchange(t, m, lock) is .Some((v, _)) { memory.insert(v, there) } } }
+    if memory.len() != 1 { return .None }
+    tried(mut t, s, args, memory, .Some(lock))
+}
+
+/// What the function answers while `lock` alone is in the list, in the mode `mode`.
+priv fn one_held(mut t: Terms, s: Steps, array: u64, how: u64, counter: u64, lock: u64, mode: u64, args: Vec<u64>) -> Option<i64> {
+    let memory: Map<u64, u64> = Map.new()
+    memory.insert(counter, t.number(1, 32))
+    memory.insert(array, lock)
+    memory.insert(how, mode)
+    tried(mut t, s, args, memory, .None)
+}
+/// Which parameter is the lock and which one says how, if the function answers whether this process holds the lock: with one lock
+/// in the list the answer is yes for that one, in that mode if the function has such a parameter, and otherwise no.
+fn asks_for(mut t: Terms, s: Steps, array: u64, beside: i64, counter: u64, params: u64) -> Option<(u64, Option<u64>)> {
+    if params == 0 || params > 2 || s.blocks.any({ b => b.moves.any({ m => match m { .Load { .. } | .Within { .. } => false, _ => true } }) }) { return .None }
+    if !s.blocks.any({ b => b.moves.any({ m => if m is .Load { at, .. } { at != UNNAMED && t.object(at) == array } else { false } }) }) { return .None }
+    let (one, other, mode) = (t.number(1000, 64), t.number(2000, 64), t.number(3, 32))
+    let how = t.offset(array, beside)
+    for l in 0..params {
+        let args = [if p == l { one } else { mode } for p in 0..params]
+        if one_held(mut t, s, array, how, counter, one, mode, args) != .Some(1) || one_held(mut t, s, array, how, counter, other, mode, args) != .Some(0) { continue }
+        let less = t.number(2, 32)
+        return .Some((l, if params == 1 { .None } else if one_held(mut t, s, array, how, counter, one, less, args) == .Some(0) { .Some(1 - l) } else { continue }))
+    }
+    .None
+}
+
+/// The modes, as C has them in parameter `by`, in which nobody else can hold the lock that is parameter `lock`.
+fn alone_in(mut t: Terms, s: Steps, lock: u64, by: u64, params: u64) -> Vec<i64> {
+    let modes = [m for m in 0i64..=MOST_MODES if next_number(mut t, s, lock, by, params, m, 0) is .Some(n) && n != 0]
+    if modes.is_empty() { return [] }
+    let shares: Set<i64> = Set.new()
+    // Who holds it, and the number that is there.
+    let states: Vec<(Vec<i64>, i64)> = [([], 0)]
+    for _ in 0..MOST_HOLDERS {
+        let more: Vec<(Vec<i64>, i64)> = []
+        for (who, now) in states { for m in modes {
+            let next = next_number(mut t, s, lock, by, params, m, now) ?? return []
+            if next == now { continue }
+            let all = who.clone()
+            all.push(m)
+            if all.len() > 1 { for x in all { shares.insert(x) } }
+            more.push((all, next))
+        } }
+        states = move more
+    }
+    [m for m in modes if !shares.contains(m)]
+}

@@ -27,6 +27,7 @@ struct Module {
     c_types: Map<str, str>
     begun: Set<str>
     operations: Vec<Operation>
+    guards: Vec<Guarded> = []
     /// Functions that have a lock mode in their types, which an operation of a service cannot.
     generic: str
     left_out: Vec<str>
@@ -80,10 +81,10 @@ priv fn unowned(known: rules.Claim, pointer: bool) -> rules.Claim {
 
 /// What a function ends or locks, where no type here can say whose that is: the contract without it, and a note. Nothing if
 /// `why` is another reason.
-priv fn without_owner(known: rules.Claim, why: str) -> Option<rules.Claim> {
+priv fn Install.without_owner(s: Install, known: rules.Claim, why: str) -> Option<rules.Claim> {
     let c = known.clone()
-    if why.starts_with("it begins a ") { c.begins = ""; c.begins_if = ""; c.ended_by = []; c.notes.push("it comes back with a ${known.begins} that the caller has to end, and no type here says which") }
-    else if why.starts_with("it ends a ") { c.finishes = ""; c.notes.push("it ends a ${known.finishes} that an earlier call began, and no type here says which") }
+    if why.starts_with("it begins a ") { c.begins = ""; c.begins_if = ""; c.ended_by = []; c.notes.push("it comes back with a ${s.plan.begun_word(known.begins)} that the caller has to end, and no type here says which") }
+    else if why.starts_with("it ends a ") { c.finishes = ""; c.notes.push("it ends a ${s.plan.begun_word(known.finishes)} that an earlier call began, and no type here says which") }
     else {
         let .Some(i) = c.params.find_index({ a => a.ends != "" && why == "it ends ${rules.argument_name(a.name)}, $NO_GIVER" }) else { return .None }
         c.params[i].ends = ""
@@ -102,7 +103,7 @@ priv fn Module.offer(mut m: Module, s: Install, known: rules.Claim) {
     // Each round takes one thing out.
     for _ in 0..c.params.len() + 2 {
         if m.left_out.len() == before || c.read == .Some(true) && c.raw == "" { break }
-        let .Some(less) = without_owner(c, m.left_out[before][c.function.len() + 2..m.left_out[before].len()].clone()) else { break }
+        let .Some(less) = s.without_owner(c, m.left_out[before][c.function.len() + 2..m.left_out[before].len()].clone()) else { break }
         c = less
         m.left_out = m.left_out[0..before].to_vec()
         m.function(s, c)
@@ -120,7 +121,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
     let .Some(below) = s.bound.get_view(known.function) else { m.leave(known.function, "pgsys does not have it"); return }
     if known.raw != "" && known.open.contains("variadic") { m.leave(known.function, known.raw); return }
     let is_raw = known.raw != ""
-    let c = if is_raw { unowned(known, below.result.starts_with("std.ffi.MutPtr<")) } else { known.clone() }
+    let c = if is_raw { unowned(known, below.result.starts_with("std.ffi.MutPtr<")) } else { s.without_locks(known) }
     let (result, types) = rules.split_type(c.c_type)
     if types.len() != below.params.len() || types.len() != c.params.len() { m.leave(c.function, "its parameters are not those of the headers"); return }
     // Nobody knows how long these are kept, so they have to last as long as the backend. A function does anyway.
@@ -163,7 +164,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
     let replaced = if is_pointer && shape.frees != "" && (c.result == "same" || c.result == "borrowed") && c.params.find_index({ a => a.ends == "memory" && c.from.contains(a.name) && s.names.kind(a.c_type) == base }) is .Some(i) { c.params[i].name.clone() } else { "" }
     let ender = s.plan.ends_with.lookup(c.function) ?? ""
     let moded = ender != "" && shape.moded.contains(ender)
-    let o = Operation { service: if c.state == "anytime" { 0 } else { 1 }, name: c.function.clone(), function: c.function.clone(), throws: c.throws != "no" && (replaced != "" || !c.params.any({ a => a.ends != "" })), runs: c.after_error == "runs", ends: c.finishes != "" }
+    let o = Operation { service: if c.state == "anytime" { 0 } else { 1 }, name: c.function.clone(), function: c.function.clone(), throws: c.throws != "no" && (replaced != "" || !c.params.any({ a => a.ends != "" })), runs: c.after_error == "runs", ends: c.finishes != "", skips: c.after_error == "skipped" && result == "void" }
     let bounds: Vec<str> = []
     let c_changes = ""
     let ends_moded = ""
@@ -347,7 +348,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
     if demands.len() > rules.MOST_DEMANDS { o.about.push("    /// Postgres asserts ${demands.len() - rules.MOST_DEMANDS} more things about its arguments. `aorta show` has them all.\n") }
     for l in c.about_locks() { o.about.push("    /// $l\n") }
     if c.about_critical() is .Some(l) { o.about.push("    /// $l\n") }
-    if c.after_error != "" { o.about.push(if c.after_error == "runs" { "    /// It runs while an error waits.\n" } else { "    /// While an error waits it does nothing: the abort does it.\n" }) }
+    if c.after_error == "runs" || o.skips { o.about.push(if c.after_error == "runs" { "    /// It runs while an error waits.\n" } else { "    /// While an error waits it does nothing: the abort does it.\n" }) }
     if c.if_it_fails == "back" {
         let again = o.clone()
         again.name = "${c.function}_or_back"
@@ -366,6 +367,8 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
         first.gives = [match g { .Given(i) => if i == at { Give.Null } else if i > at { Give.Given(i - 1) } else { Give.Given(i) }, _ => g.clone() } for g in o.gives]
         m.operations.push(first)
     }
+    if s.taking(known) is .Some(t) && !is_raw { m.taken(s, o, c, t); return }
+    if c.finishes != "" && s.plan.lock_of(c.finishes) != "" { m.given_back(s, o, s.plan.lock_of(c.finishes)); return }
     if moded || ends_moded != "" { m.with_modes(mut o, bounds, moded, ends_moded) }
     m.operations.push(o)
 }
@@ -503,7 +506,11 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
     let below = bound_functions(headers_, facts, bound, more)
     let Fitting { claims, report } = fitting(headers_, facts, below, more, all, own)
     let names = Names.new(headers_, all)
-    let s = Install { plan: plan(names, all, claims), names: move names, bound: move below }
+    let seldom = end_locks(names, mut claims)
+    let p = plan(names, all, claims)
+    p.holds = holds(names, headers_, all)
+    p.seldom = move seldom
+    let s = Install { plan: move p, names: move names, bound: move below }
     let m = Module { used: Set.new(), kinds: Map.new(), c_types: Map.new(), begun: Set.new(), operations: [], generic: "", left_out: [], full: 0, partial: 0 }
     m.thing("MemoryContext", "std.ffi.MutPtr<pgsys.MemoryContextData>")
     for c in claims { m.offer(s, c) }
@@ -630,13 +637,14 @@ priv fn Module.types(mut m: Module, s: Install, modes: Map<str, str>) -> str {
             text.push("/// The word of whoever calls it that the object has been filled.\npub fn ${k.field()}_is_filled(${k.field()}: $name) -> view ${name}Filled from { ${k.field()} } needs { pgsys.Raw } { at_address<$name, ${name}Filled>(${k.field()}, address_of<$name>(${k.field()})) }\n")
         }
     }
-    let begun: Vec<str> = [n.clone() for n in m.begun.items_view()]
+    let begun: Vec<str> = [n.clone() for n in m.begun.items_view() if s.plan.lock_of(n) == ""]
     begun.sort()
     for name in begun {
         let about = s.plan.about.contains(name)
         m.kinds.insert(name.clone(), Held.Whole(if about { "address" } else { "()" }))
         text.push("/// Something begun, which must be ended.\npub linear struct $name { ${if about { "priv p: u64" } else { "priv begun: bool" }}, priv lease: view Anchor }\n")
     }
+    text.push(m.lock_types(s))
     let owners: Vec<str> = []
     m.kinds.for_each { n, h => if h is .Owner { .. } { owners.push(n.clone()) } }
     owners.sort()

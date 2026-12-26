@@ -72,8 +72,67 @@ pub fn never_committed() needs { pgapi.Backend } fails { aorta.Error } { let t =
 pub fn settings_left() -> i32 needs { pgapi.Transaction } { let (level, _) = pgapi.Transaction.NewGUCNestLevel(); level }
 // one lock taken, and another given back: argument_arity_mismatch
 pub fn another_lock(one: view pgapi.LWLock, other: view pgapi.LWLock) needs { pgapi.Backend } fails { aorta.Error } {
-    let (_, held) = pgapi.Backend.LWLockAcquire(one, 0)?
-    pgapi.Backend.LWLockRelease(other, move held)?
+    let one = one
+    let held = pgapi.Backend.LWLockAcquireExclusive(mut one)?
+    pgapi.Backend.LWLockReleaseExclusive(other, move held)?
+}
+// a lock never given back: linear_not_consumed
+pub fn lock_never_given_back(lock: view pgapi.LWLock) needs { pgapi.Backend } fails { aorta.Error } {
+    let lock = lock
+    let held = pgapi.Backend.LWLockAcquireShared(mut lock)?
+}
+// a lock given back only if nothing fails: linear_not_consumed
+pub fn lock_left_by_an_error(lock: view pgapi.LWLock) needs { pgapi.Backend } fails { aorta.Error } {
+    let lock = lock
+    let held = pgapi.Backend.LWLockConditionalAcquireShared(mut lock)? ?? return
+    pgapi.Backend.CHECK_FOR_INTERRUPTS()?
+    pgapi.Backend.LWLockReleaseShared(move held)?
+}
+// a lock given back twice: use_after_move
+pub fn lock_given_back_twice(lock: view pgapi.LWLock) needs { pgapi.Backend } fails { aorta.Error } {
+    let lock = lock
+    let held = pgapi.Backend.LWLockAcquireShared(mut lock)?
+    pgapi.Backend.LWLockReleaseShared(move held)?
+    pgapi.Backend.LWLockReleaseShared(move held)?
+}
+// a lock taken while it is held, so that the process waits for itself: live_view
+pub fn lock_taken_twice(mut counts: pgapi.LWLockOf<Counts>) needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireSharedOf(mut counts)?
+    defer pgapi.LWLockReleaseSharedOf(move it)?
+    let more = pgapi.LWLockAcquireExclusiveOf(mut counts)?
+    defer pgapi.LWLockReleaseExclusiveOf(move more)?
+}
+// a lock used without asking whether it was free: type_mismatch
+pub fn lwlock_untested(lock: view pgapi.LWLock) needs { pgapi.Backend } fails { aorta.Error } {
+    let lock = lock
+    pgapi.Backend.LWLockReleaseShared(move pgapi.Backend.LWLockConditionalAcquireShared(mut lock)?)?
+}
+// shared memory changed under a shared lock: dot_call
+pub fn change_under_a_shared_lock(mut counts: pgapi.LWLockOf<Counts>) needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireSharedOf(mut counts)?
+    defer pgapi.LWLockReleaseSharedOf(move it)?
+    it.set(Counts { calls: 1 })
+}
+// the same, by an assignment to what the guard lends: invalid_place
+pub fn assign_under_a_shared_lock(mut counts: pgapi.LWLockOf<Counts>) needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireSharedOf(mut counts)?
+    defer pgapi.LWLockReleaseSharedOf(move it)?
+    it.it().calls = 1
+}
+// shared memory read without its lock: sealed_field_read
+pub fn read_without_the_lock(counts: pgapi.LWLockOf<Counts>) -> u64 { counts.data.calls }
+// shared memory read after its lock was given back: live_view
+pub fn read_after_the_lock(mut counts: pgapi.LWLockOf<Counts>) -> u64 needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireSharedOf(mut counts)?
+    let now = it.it()
+    pgapi.LWLockReleaseSharedOf(move it)?
+    now.calls
+}
+// an entry of a hash table in shared memory, returned from under the lock of the table: live_view
+pub fn entry_without_the_lock(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> Option<view pgapi.Pointer> from { table } needs { pgapi.Backend } fails { aorta.Error } {
+    let it = pgapi.LWLockAcquireSharedOf(mut table)?
+    defer pgapi.LWLockReleaseSharedOf(move it)?
+    pgapi.Backend.hash_search(it.it(), key, pgsys.HASH_FIND, .None)?
 }
 // a wait for a latch that may be gone before the wait is over: type_mismatch
 pub fn short_latch(latch: view pgapi.Latch) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.WaitLatch(.Some(latch), 1, 0, 0)? }
@@ -180,6 +239,14 @@ pub fn changed_under_share(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { 
     let l = pgapi.Backend.LockBufferShare(mut b)?
     defer pgapi.Backend.LockBufferUnlockShare(move l)
     pgapi.Backend.MarkBufferDirty(l)?
+}
+// a page written out without its lock, which the function only asserts: type_mismatch
+pub fn flushed_unlocked(b: view pgapi.Buffer) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.FlushOneBuffer(b)? }
+// a change to a page logged under a share lock, which only a function that it calls asserts: type_mismatch
+pub fn logged_under_share(mut b: pgapi.Buffer, parent: view pgapi.BufferExclusive, xid: pgsys.FullTransactionId) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
+    let l = pgapi.Backend.LockBufferShare(mut b)?
+    defer pgapi.Backend.LockBufferUnlockShare(move l)
+    let _ = pgapi.Transaction.gistXLogPageDelete(l, xid, parent, 1)?
 }
 // 18. a page locked twice through one pin: live_view
 pub fn locked_twice(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } {
