@@ -253,6 +253,29 @@ priv fn Graph.meet(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, all: Vec
     ways
 }
 
+/// Whether who goes through a place has to expect a function there that needs a transaction.
+priv fn Graph.is_needy(g: Graph, place: str, can: Vec<bool>) -> bool {
+    let there = [f for f in g.links_found.holds.lookup(place) ?? [] if f != INDIRECT]
+    if g.is_supplied(place) { !there.is_empty() && there.all({ f => can[f] }) } else { there.any({ f => can[f] }) }
+}
+
+/// Whether callers say which function a place holds: it comes from a parameter of a public function, or out of a struct of another type,
+/// as `hash_create` copies it from the `HASHCTL` that it gets. A function that SQL can call is looked up, and nobody hands it over.
+priv fn Graph.is_supplied(g: Graph, place: str) -> bool {
+    let own = place.split(" ")
+    let seen: Set<str> = Set.new()
+    let queue: Vec<str> = [place.clone()]
+    while (try queue.pop()).ok() is .Some(at) {
+        if !seen.insert(at.clone()) { continue }
+        if at == CALLED_BY_SQL { return false }
+        let parts = at.split(" ")
+        if parts[0] == "p" && (try std.num.parse_u64(parts[1])).ok() is .Some(id) && id < g.functions.len() && g.functions[id].public { return true }
+        if parts[0] == "m" && own[0] == "m" && parts[1] != own[1] { return true }
+        for x in g.links_found.into.lookup(at) ?? [] { queue.push(x.clone()) }
+    }
+    false
+}
+
 fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escapes: Escapes, all: Vec<Steps>, order: Vec<Vec<u64>>, calls: Vec<Vec<u64>>, returns: Vec<u64>, outside: Map<str, bool>) -> Anytime {
     let out = Anytime { why: [.None for _ in all] }
     // Without the code that ends one nobody knows what to look for, and nothing is proved.
@@ -358,8 +381,9 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
         let now = g.meet(mut t, e, mut p, all, order, calls, can, open, events, guarded, reset, answers, any)
         let proved = false
         for id in 0..all.len() { if can[id] && e.kinds[id] == .Inside && now[id].is_empty() { can[id] = false; proved = true } }
-        // A place is harmless once all functions there are.
-        for id in 0..all.len() { if can[id] && !open[id] && !g.functions[id].places_called.is_empty() && !g.functions[id].places_called.any({ place => (g.links_found.holds.lookup(place) ?? []).any({ f => f != INDIRECT && can[f] }) }) { can[id] = false; out.why[id] = .None; proved = true } }
+        // Whoever supplies a function answers for it, so a place that callers fill is harmless once one of the functions there is. If all
+        // of them need a transaction, that is what the place is for. Where the server chooses, all of them have to be harmless.
+        for id in 0..all.len() { if can[id] && !open[id] && !g.functions[id].places_called.is_empty() && !g.functions[id].places_called.any({ place => g.is_needy(place, can) }) { can[id] = false; out.why[id] = .None; proved = true } }
         if !any { ways = move now }
         idle = if proved { 0 } else { idle + 1 }
         round += 1

@@ -262,6 +262,23 @@ test "a callback that nobody knows needs what its contract says" {
     }
 }
 
+test "a guess about a callback does not hold its callers to a transaction, and the contract then says that there may be none" {
+    for (state, grade, outside) in [("transaction", "strict", true), ("transaction", "shown", false), ("none", "shown", true)] {
+        let g = Graph.new()
+        let m = Module.parse(ENDING_ONE.clone())
+        g.add(m, false)
+        g.find_demands()
+        let place = g.functions[g.functions[g.find("calls_given") ?? 0].sites[0].to].places_called[0].clone()
+        let found: Vec<Callback> = [Callback { name: "at_end", kind: "parameter", header: "a.h", c_type: "void (int)", place: place, of: .None, member: "" }]
+        let claims: Vec<rules.CallbackClaim> = [rules.CallbackClaim { callback: "at_end", kind: "parameter", header: "a.h", c_type: "void (int)", result: "open", state: state.clone(), critical: "open", interrupts_held: "open", lwlocks_held: "open", error: "open" }]
+        claims[0].state_grade = grade.clone()
+        g.prove_anytime(g.may_be_outside(found, claims))
+        assert g.is_anytime("calls_given") == outside
+        g.settle_outside(found, mut claims)
+        assert claims[0].state == (if outside { "none" } else { "transaction" })
+    }
+}
+
 test "a variable that the main loop of a process puts back too belongs to no transaction" {
     let loop_of = """
 define void @worker_main() {
@@ -285,4 +302,43 @@ out:
     g.prove_anytime(Map.new())
     assert g.is_anytime("deepens")
     for name in ["asserts", "hands_on"] { assert !g.is_anytime(name) }
+}
+
+test "whoever supplies a function answers for it, unless all of them need a transaction, or the server chooses" {
+    let suppliers = """
+%struct.Table = type { ptr, i32 }
+define void @fill_table(ptr %table, ptr %f) {
+  store ptr %f, ptr %table, align 8, !tbaa !1
+  ret void
+}
+define void @plain(ptr %table) {
+  call void @fill_table(ptr %table, ptr @looks)
+  ret void
+}
+define void @careful(ptr %table) {
+  call void @fill_table(ptr %table, ptr @asserts)
+  ret void
+}
+define void @through_table(ptr %table) {
+  %f = load ptr, ptr %table, align 8, !tbaa !1
+  call void %f()
+  ret void
+}
+!1 = !{!2, !3, i64 0}
+!2 = !{!"Table", !3, i64 0, !4, i64 8}
+!3 = !{!"any pointer", !4, i64 0}
+!4 = !{!"int", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+"""
+    let chosen = suppliers.replace("call void @fill_table(ptr %table, ptr @looks)", "store ptr @looks, ptr %table, align 8, !tbaa !1").replace("call void @fill_table(ptr %table, ptr @asserts)", "store ptr @asserts, ptr %table, align 8, !tbaa !1").replace("store ptr %f, ptr %table, align 8, !tbaa !1", "store ptr %f, ptr @Given, align 8")
+    for (text, is) in [(suppliers.clone(), true), (suppliers.replace("ptr @looks", "ptr @asserts"), false), (chosen, false)] {
+        let g = Graph.new()
+        let m = Module.parse("$ENDING_ONE\n$text\n")
+        g.add(m, false)
+        g.link(Map.new())
+        g.find_demands()
+        g.prove_anytime(Map.new())
+        assert g.is_anytime("through_table") == is
+    }
 }

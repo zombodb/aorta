@@ -690,14 +690,16 @@ pub fn Graph.callback_claims(g: Graph, c: Contracts, h: Habits, v: Verdicts, cal
     [g.callback_claim(c, h, v, sc, nodes, asked, members, x, structs) for x in callbacks]
 }
 
-/// For each place with a callback, whether its contract says that there may be no transaction. One that only guesses says nothing.
+/// For each place with a callback, whether there may be no transaction when it is called. A contract that says so from what callers
+/// do decides that. One that only guesses does not hold its callers to a transaction: whoever supplies the callback supplies one that
+/// is fine wherever it is called from, and `settle_outside` makes the contract say so. `is_needy` says when what the server has there counts.
 pub fn Graph.may_be_outside(g: Graph, callbacks: Vec<Callback>, claims: Vec<rules.CallbackClaim>) -> Map<str, bool> {
     let out: Map<str, bool> = Map.new()
     for i in 0..callbacks.len() {
-        if claims[i].state == "transaction" && claims[i].state_grade == "strict" { continue }
+        let guessed = claims[i].state == "transaction" && claims[i].state_grade == "strict"
         let places: Vec<str> = [callbacks[i].place.clone()]
         for p in g.links_found.reaches.lookup(callbacks[i].place) ?? [] { add_place(mut places, p) }
-        for p in places { out.insert(p.clone(), claims[i].state == "none" && (out.lookup(p) ?? true)) }
+        for p in places { out.insert(p.clone(), (guessed || claims[i].state == "none") && (out.lookup(p) ?? true)) }
     }
     out
 }
