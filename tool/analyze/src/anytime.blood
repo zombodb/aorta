@@ -6,6 +6,9 @@
 /// and to compare it is allowed. A call through a pointer does what any
 /// of the functions does that the pointer can hold. Of those that nobody knows, the contract of the callback says whether they need a
 /// transaction. What only happens on the way out of the process does not count, and neither does a variable that is put back.
+/// Some variables belong to the process: the main loops of the checkpointer and others put them back too, after an error, with the
+/// function that the end of a transaction uses for it. Such a variable, as the list of open table scans, can be changed at any time.
+/// But what is sure to fail with the number that it is put back to needs somebody to set it first, and that is left as it was.
 namespace analyze
 
 /// These end a transaction. What they and the functions that they call themselves store counts.
@@ -84,9 +87,26 @@ priv fn always_taken(s: Steps, order: Vec<u64>) -> Set<u64> {
     out
 }
 
-/// What the end of a transaction puts back: each place with the number that it holds then, or `UNNAMED`.
-priv fn Graph.put_back(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, returns: Vec<u64>) -> Map<u64, u64> {
+/// The functions that some function calls itself which never returns, but does not end the process either: it goes on without a
+/// transaction.
+priv fn Graph.used_by_loops(g: Graph, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>) -> Vec<bool> {
+    let out = [false for _ in all]
+    for id in 0..all.len() {
+        if e.kinds[id] != .Inside || order[id].is_empty() || order[id].any({ b => all[id].blocks[b].exit is .Return(_) }) { continue }
+        let place = [order[id].len() for _ in all[id].blocks]
+        for i in 0..order[id].len() { place[order[id][i]] = i }
+        if turning(all[id], order[id], place).is_empty() { continue }
+        for b in order[id] { for m in all[id].blocks[b].moves { if m is .Call { function, .. } { out[function] = true } } }
+    }
+    out
+}
+
+/// What the end of a transaction puts back: each place with the number that it holds then, or `UNNAMED`. Apart from those, the
+/// places that belong to the process.
+priv fn Graph.put_back(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, returns: Vec<u64>) -> (Map<u64, u64>, Map<u64, u64>) {
     let out: Map<u64, u64> = Map.new()
+    let loops = g.used_by_loops(e, all, order)
+    let others: Set<u64> = Set.new()
     let empties = g.named(EMPTIES)
     let enders = g.named(ENDS_ONE)
     let sure: Map<u64, u64> = Map.new()
@@ -108,7 +128,7 @@ priv fn Graph.put_back(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
                         if holds != UNNAMED { holds = t.given(holds, given) }
                         if place == UNNAMED || t.about[place] { continue }
                         let fixed = holds != UNNAMED && t.nodes[holds] is .Number(_)
-                        if fixed { if !out.contains(place) { out.insert(place, UNNAMED) } }
+                        if fixed { if !out.contains(place) { out.insert(place, UNNAMED) }; if loops[id] { others.insert(place) } }
                         // From the end back: the first one is the last.
                         let is = if fixed && always && taken.contains(b) { holds } else { UNNAMED }
                         if here.lookup(place) is .Some(so_far) { if id != ender && so_far != is { here.insert(place, UNNAMED) } } else { here.insert(place, is) }
@@ -127,7 +147,9 @@ priv fn Graph.put_back(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
     let all_places: Vec<u64> = []
     out.for_each { place, _ => all_places.push(place) }
     for place in all_places { if out.lookup(place) == .Some(UNNAMED) { out.insert(place, sure.lookup(place) ?? UNNAMED) } }
-    out
+    let own: Map<u64, u64> = Map.new()
+    for place in others.items_view() { if out.remove(place) is .Some(is) { own.insert(place, is) } }
+    (move out, move own)
 }
 
 /// The functions that store in a variable that the end of a transaction puts back, but always leave there what they found, as
@@ -236,11 +258,15 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
     // Without the code that ends one nobody knows what to look for, and nothing is proved.
     let missing = [n.clone() for n in ENDS_ONE.split_whitespace() if !(g.find(n) is .Some(id) && g.functions[id].defined)]
     if !missing.is_empty() { return Anytime { why: [.Some((id, 0, "there is no ${std.text.join(missing, " and no ")}")) for id in 0..all.len()], fails: [false for _ in all] } }
-    let reset = g.put_back(mut t, e, all, order, returns)
+    let (reset, own_places) = g.put_back(mut t, e, all, order, returns)
+    let with_own = reset.clone()
+    own_places.for_each { place, is => let _ = with_own.insert(place, is) }
     let none = t.list([])
     let nobody: Map<u64, u64> = Map.new()
     let answers: Map<u64, u64> = Map.new()
     for id in 0..all.len() { if t.reads_one(returns[id], reset, nobody) { let is = t.outside(returns[id], reset, nobody); answers.insert(id, if t.nodes[is] is .Number(_) || is == TRUE || is == FALSE { is } else { UNNAMED }) } }
+    let own_answers: Map<u64, u64> = Map.new()
+    for id in 0..all.len() { if t.reads_one(returns[id], with_own, nobody) { let is = t.outside(returns[id], with_own, nobody); own_answers.insert(id, if t.nodes[is] is .Number(_) || is == TRUE || is == FALSE { is } else { UNNAMED }) } }
     let restorers = g.restorers(mut t, e, reset, all, order, calls)
     // What happens in each function itself: at a place, on a condition, or somewhere.
     let events: Vec<Vec<(u64, u64, u64, str)>> = [[] for _ in all]
@@ -292,7 +318,12 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
             let (yes_fails, no_fails) = (all[id].blocks[yes].exit is .Fail { .. }, all[id].blocks[no].exit is .Fail { .. })
             if returning[yes] == returning[no] { continue }
             let x = before(mut t, e, on, .Put(known.clone()))
-            if !t.reads_one(x, reset, answers) { continue }
+            if !t.reads_one(x, reset, answers) {
+                if !t.reads_one(x, with_own, own_answers) { continue }
+                let is = t.outside(x, with_own, own_answers)
+                if is == TRUE && !returning[yes] || is == FALSE && !returning[no] { events[id].push((b, all[id].blocks[b].moves.len(), 1000000 + b, "fails if nobody set it")); out.why[id] = .Some((id, 0, "fails if nobody set it")) }
+                continue
+            }
             if yes_fails || no_fails { asserts = true }
             let is = t.outside(x, reset, answers)
             if is == FALSE && returning[no] || is == TRUE && returning[yes] { continue }

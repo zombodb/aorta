@@ -40,8 +40,10 @@ pub struct Contents {
 }
 
 /// What a call does with objects, for its callers: what its result can be, what is in its new memory, and what it stores in what
-/// each argument points at, and in what that leads to. In these, `New` is any new memory of it.
-pub struct Moves { pub result: Vec<Object> = [], pub inside: Vec<Object> = [], pub near: Vec<Vec<Object>> = [], pub far: Vec<Vec<Object>> = [] }
+/// each argument points at, and in what that leads to. In these, `New` is any new memory of it. `away`: what it leaves where
+/// nobody can follow it, in a global variable or with code that nobody knows. `makes`: the calls that its new memory comes from, by
+/// their place in `sites`, and whether it is in the result. None if there are too many to tell them apart.
+pub struct Moves { pub makes: Option<Vec<(u64, bool)>> = .None, pub away: Vec<Object> = [], pub result: Vec<Object> = [], pub inside: Vec<Object> = [], pub near: Vec<Vec<Object>> = [], pub far: Vec<Vec<Object>> = [] }
 
 /// C library functions that store no pointer through their arguments.
 const PLAIN: str = """
@@ -91,6 +93,7 @@ pub fn Flow.where_from(f: Flow, m: Module, mut pointers: Set<str>, value: str) -
             if word == "alloca" { next = .Own(at) }
             else if parse_call(text) is .Some(call) {
                 // What the processor computes is a number.
+                if call.callee is .Named(n) && n.starts_with("llvm.ptrmask") { queue.push((arg_value(call.args[0]), loads)); continue }
                 if call.callee is .Named(n) && n.starts_with("llvm.") { continue }
                 if call.callee is .Named(n) && gives_pointer(text) { let _ = pointers.insert(n.clone()) }
                 next = .Result(at)
@@ -159,7 +162,7 @@ fn Bits.numbers(b: Bits) -> Vec<u64> {
 }
 
 /// One function while its calls are resolved: what its objects hold.
-priv struct Frame { params: u64, sites: u64, own: Map<u64, u64>, holds: Vec<Bits> }
+priv struct Frame { params: u64, sites: u64, own: Map<u64, u64>, holds: Vec<Bits>, away: Bits }
 
 /// In a function with more calls than this, all new memory is one object, and so are its variables. A grammar has thousands.
 const TOO_MANY: u64 = 150
@@ -191,6 +194,7 @@ priv fn Frame.below(h: Frame, from: Bits) -> Bits {
 priv fn Frame.put(mut h: Frame, into: Bits, what: Bits) -> bool {
     let changed = false
     for o in into.numbers() {
+        if (o == GLOBAL || o == NOBODY_KNOWS) && h.away.join(what) { changed = true }
         if o == STATIC || o == NOBODY_KNOWS { continue }
         if h.holds[o].join(what) { changed = true }
         if o == GLOBAL { let all = what.clone(); let _ = all.join(h.below(what)); for x in all.numbers() { if x > NOBODY_KNOWS && h.holds[x].put(GLOBAL) { changed = true } } }
@@ -279,10 +283,10 @@ priv fn Graph.moves(g: Graph, id: u64, all: Vec<Moves>, outside: Set<u64>) -> Mo
     let size = FIRST + 2 * f.params.len() + sites
     for at in f.contents.own { own.insert(at, size); if !many { size += 1 } }
     if many { size += 1 }
-    let h = Frame { params: f.params.len(), sites, own: move own, holds: [] }
+    let h = Frame { params: f.params.len(), sites, own: move own, holds: [], away: Bits {} }
     for _ in 0..size { h.holds.push(Bits {}) }
     // Only these calls store anything.
-    let busy = [i for i in 0..f.sites.len() if outside.contains(f.sites[i].to) || !all[f.sites[i].to].inside.is_empty() || all[f.sites[i].to].near.any({ x => !x.is_empty() }) || all[f.sites[i].to].far.any({ x => !x.is_empty() })]
+    let busy = [i for i in 0..f.sites.len() if outside.contains(f.sites[i].to) || f.gives_more(i, all) || !all[f.sites[i].to].away.is_empty() || !all[f.sites[i].to].inside.is_empty() || all[f.sites[i].to].near.any({ x => !x.is_empty() }) || all[f.sites[i].to].far.any({ x => !x.is_empty() })]
     let changed = true
     while changed {
         changed = false
@@ -299,23 +303,61 @@ priv fn Graph.moves(g: Graph, id: u64, all: Vec<Moves>, outside: Set<u64>) -> Mo
                 if !all[to].near[p].is_empty() { let things = h.renamed(f, i, all[to].near[p], all); if h.put(there, things) { changed = true } }
                 if !all[to].far[p].is_empty() { let things = h.renamed(f, i, all[to].far[p], all); if h.put(h.below(there), things) { changed = true } }
             }
-            if !outside.contains(to) { continue }
+            if !all[to].away.is_empty() { let things = h.renamed(f, i, all[to].away, all); if h.away.join(things) { changed = true } }
+            // What comes after the last named argument is read from a list that nobody follows.
+            if !outside.contains(to) {
+                for a in f.sites[i].args { if a.at >= all[to].near.len() { let there = h.objects(f, f.passed(i, a.at), all); if h.away.join(there) { changed = true } } }
+                continue
+            }
             let things = Bits {}
             let _ = things.put(NOBODY_KNOWS)
-            for a in f.sites[i].args { let there = h.objects(f, f.passed(i, a.at), all); let _ = there.join(h.below(there)); if h.put(there, things) { changed = true } }
+            for a in f.sites[i].args { let there = h.objects(f, f.passed(i, a.at), all); let _ = there.join(h.below(there)); if h.away.join(there) { changed = true }; if h.put(there, things) { changed = true } }
         }
     }
     let from: Vec<Pointer> = if f.places_called.is_empty() { f.contents.result.clone() } else { [Pointer { from: .Result(s.at), loads: 0 } for s in f.sites] }
     let out = Moves { near: [[] for _ in f.params], far: [[] for _ in f.params] }
     let news = Bits {}
     for o in h.objects(f, from, all).numbers() { h.tell(o, mut out.result, mut news) }
+    let returned = news.clone()
+    let _ = returned.join(h.below(news))
     for p in 0..f.params.len() {
         let at = FIRST + 2 * p
         for o in h.holds[at].numbers() { if o != at + 1 { h.tell(o, mut out.near[p], mut news) } }
         for o in h.holds[at + 1].numbers() { if o != at + 1 { h.tell(o, mut out.far[p], mut news) } }
     }
     for o in h.below(news).numbers() { let _ = add_object(mut out.inside, h.outside(o)) }
+    if !many {
+        let _ = news.join(h.below(news))
+        let first = FIRST + 2 * h.params
+        let there = returned.numbers()
+        out.makes = .Some([(o - first, there.contains(o)) for o in news.numbers() if o >= first && o < first + sites])
+    }
+    let away = h.away.clone()
+    let _ = away.join(h.below(h.away))
+    // What nobody follows is no news to callers, and neither is what is there already.
+    for o in away.numbers() { let x = h.outside(o); if x is .Given { .. } | .New(_) { let _ = add_object(mut out.away, x) } }
     out
+}
+
+/// Whether the call at site `i` gets more arguments than its callee has names for.
+priv fn Function.gives_more(f: Function, i: u64, all: Vec<Moves>) -> bool { let count = all[f.sites[i].to].near.len(); f.sites[i].args.any({ a => a.at >= count }) }
+
+/// Whether a function puts nothing into argument `q` but new memory, constants and what was there.
+fn Moves.only_new_in(m: Moves, q: u64) -> bool {
+    m.near[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } }) && m.far[q].all({ o => match o { .New(_) | .Static => true, .Given { at, .. } => at == q, _ => false } })
+}
+
+priv fn Object.is_accounted(o: Object, located: bool, known: Vec<u64>) -> bool { match o { .Static => true, .New(_) => located, .Given { at, deep } => !deep && known.contains(at), _ => false } }
+
+/// Whether nothing holds argument `p` itself once the function has returned, but for its result, if that points at it. For a
+/// pointer to a pointer: whether nothing holds what it leads to, and it leads to nothing new but constants, arguments in `known`, and
+/// new memory if somebody can say where that is.
+fn Moves.settles(m: Moves, p: u64, leads: bool, located: bool, known: Vec<u64>) -> bool {
+    if p >= m.near.len() { return false }
+    let it = Object.Given { at: p, deep: leads }
+    if m.away.contains(it) || m.inside.contains(it) { return false }
+    for q in 0..m.near.len() { if (q != p || !leads) && (m.near[q].contains(it) || m.far[q].contains(it)) { return false } }
+    !leads || m.near[p].all({ o => o.is_accounted(located, known) }) && (!m.near[p].any({ o => o is .New(_) }) || m.inside.all({ o => o.is_accounted(located, known) }))
 }
 
 /// Every function after those that it calls, but for circles.
@@ -363,9 +405,11 @@ pub fn Graph.contents(g: Graph) -> Vec<Moves> {
             if !waiting[id] { continue }
             waiting[id] = false
             let now = g.moves(id, out, outside)
+            out[id].makes = now.makes.clone()
             // Only ever more, so that this ends.
             let changed = false
             for x in now.result { if add_object(mut out[id].result, x) { changed = true } }
+            for x in now.away { if add_object(mut out[id].away, x) { changed = true } }
             for x in now.inside { if add_object(mut out[id].inside, x) { changed = true } }
             for p in 0..now.near.len() {
                 for x in now.near[p] { if add_object(mut out[id].near[p], x) { changed = true } }

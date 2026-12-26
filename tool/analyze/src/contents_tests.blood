@@ -269,3 +269,82 @@ test "what a table of structs without a tag holds is found where a member of one
     assert !g.tagged.contains("Builtin")
     assert (g.links_found.holds.lookup("m Info 0") ?? []) == [g.find("one") ?? 0]
 }
+
+const AWAY: str = """
+source_filename = "src/backend/a.c"
+%struct.Hook = type { ptr }
+@last = internal global ptr null, align 8
+@.str = private constant [4 x i8] c"one\00", align 1
+declare ptr @palloc(i64 noundef)
+declare void @unheard_of(ptr noundef)
+define void @looks(ptr %a, ptr %to) {
+entry:
+  %0 = load i32, ptr %a, align 4
+  store i32 %0, ptr %to, align 4
+  ret void
+}
+define void @remembers(ptr %a) {
+entry:
+  store ptr %a, ptr @last, align 8
+  ret void
+}
+define void @passes_on(ptr %a) {
+entry:
+  call void @remembers(ptr %a)
+  ret void
+}
+define void @hands_out(ptr %a) {
+entry:
+  call void @unheard_of(ptr %a)
+  ret void
+}
+define void @in_new(ptr %a) {
+entry:
+  %call = call ptr @palloc(i64 16)
+  store ptr %a, ptr %call, align 8
+  store ptr %call, ptr @last, align 8
+  ret void
+}
+define void @formats(ptr %a, ...) {
+entry:
+  ret void
+}
+define void @unnamed(ptr %a, ptr %b) {
+entry:
+  call void (ptr, ...) @formats(ptr %b, ptr %a)
+  ret void
+}
+define void @says_why(ptr %a, ptr %why) {
+entry:
+  store ptr @.str, ptr %why, align 8
+  ret void
+}
+define void @gives(ptr %a, ptr %why) {
+entry:
+  %0 = load ptr, ptr %why, align 8
+  store ptr %0, ptr %a, align 8
+  store ptr %a, ptr %why, align 8
+  ret void
+}
+"""
+
+priv fn lets_go(name: str, p: u64, leads: bool, known: Vec<u64>) -> bool {
+    let g = Graph.new()
+    g.add(Module.parse(AWAY.clone()), false)
+    g.align()
+    g.link(Map.new())
+    let id = g.find(name) ?? 0
+    g.contents()[id].settles(p, leads, false, known)
+}
+
+test "an argument that nothing holds is settled, and one that goes where nobody can follow is not" {
+    assert lets_go("looks", 0, false, [])
+    for name in ["remembers", "passes_on", "hands_out", "in_new", "unnamed"] { assert !lets_go(name, 0, false, []) }
+    assert lets_go("unnamed", 1, false, [])
+}
+
+test "what a pointer to a pointer leads to is settled if that is constant or known" {
+    assert lets_go("says_why", 1, true, [])
+    // It holds `a`, which holds what it held before.
+    assert !lets_go("gives", 1, true, [0]) && !lets_go("gives", 1, true, [])
+}

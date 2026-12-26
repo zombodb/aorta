@@ -1,6 +1,36 @@
 /// From source trees to what `rules/contracts.jsonl` says. `aorta` can call this; main.blood is the program for Aorta's own use.
 namespace analyze
 
+/// What is asked about a function that returns with a lightweight lock, as long as nobody can say which.
+const UNRELEASED: str = "how the LWLock is released that it returns with"
+
+/// The lock that a function is sure to return with, always or after one kind of answer, though the caller named another object. One of
+/// an argument is what the caller asked for. `duties` are the names of what those begin that take the lock in an argument.
+priv fn held_unseen(c: rules.Claim, duties: Vec<str>) -> Option<str> {
+    for l in c.locking {
+        if l.does != "holds after" || c.params.any({ p => p.name == l.lock }) { continue }
+        // Held in one mode or another is held too, if callers have to give up a lock.
+        let modes = [x.mode.clone() for x in c.locking if x.does == "holds after" && x.lock == l.lock]
+        if l.maybe is .None || modes.len() > 1 && duties.contains(c.begins) { return .Some(l.lock.clone()) }
+    }
+    .None
+}
+
+priv fn still_holds(move lock: str, maybe: Option<bool>) -> rules.LockClaim { rules.LockClaim { lock, does: "holds after", mode: "LW_SHARED", maybe, by: "f" } }
+
+test "a lock that no argument names is held unseen" {
+    let c = rules.Claim { function: "f", header: "h", c_type: "void (LWLock *)", result: "void", state: "anytime", state_grade: "proved", throws: "no", params: [rules.ParamClaim { name: "lock" }] }
+    c.locking = [still_holds("lock", .None), still_holds("Other", .Some(true))]
+    assert held_unseen(c, []) is .None
+    // It took this one in two modes, but what callers have to end may be something else.
+    c.locking.push(still_holds("Other", .Some(true)))
+    c.begins = "HeldSlot"
+    assert held_unseen(c, ["HeldLwLock"]) is .None && held_unseen(c, ["HeldSlot"]) == .Some("Other")
+    c.begins = ""
+    c.locking.push(still_holds("Table", .None))
+    assert held_unseen(c, []) == .Some("Table")
+}
+
 /// A built source tree, and the declarations of its headers: bindgen's index.txt. `macros` is a C file more, with functions
 /// that are not in the server, or nothing, and `options` are for that file.
 pub struct Sources { pub tree: str, pub index: str, pub macros: str = "", pub options: Vec<str> = [] }
@@ -47,12 +77,12 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
     r.graph.settle_outside(found, mut callbacks)
     let started = started_with(r.tree, r.sources, [x.name.clone() for x in found if x.kind == "hook"])?
     for i in 0..callbacks.len() { if callbacks[i].kind == "hook" && started.contains(callbacks[i].callback) { callbacks[i].without = "never" } }
-    let ties = r.graph.ties(contracts, habits)
+    let ties = r.graph.ties(contracts, habits, declarations)
     let claims = r.graph.claims(contracts, habits, ties, r.verdicts, declarations, structs)
     let ids = [r.graph.declared(d) for d in declarations]
     let _ = withdraw(mut claims, r.graph.check(contracts, habits, claims, ids))
     r.graph.claim_pairs(pairs, r.graph.dependents(pairs), unclear, mut claims, ids)
-    for i in 0..claims.len() { if ids[i] is .Some(id) && ties.lwlock[id] && claims[i].begins == "" && claims[i].finishes == "" { claims[i].open.push("how the LWLock is released that it returns with") } }
+    for i in 0..claims.len() { if ids[i] is .Some(id) && ties.lwlock[id] && claims[i].begins == "" && claims[i].finishes == "" { claims[i].open.push(UNRELEASED.clone()) } }
     for i in 0..claims.len() {
         let .Some(id) = ids[i] else { continue }
         let (asserts, more) = r.graph.assert_claims(id)
@@ -65,6 +95,13 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
         claims[i].locking = locking
         if more { claims[i].locking_open = .Some(true) }
         for k in 0..claims[i].params.len() { r.graph.claim_sizes(id, mut claims[i].params[k]) }
+    }
+    let duties: Vec<str> = [c.begins.clone() for c in claims if c.begins != "" && c.locking.any({ l => l.does == "holds after" && c.params.any({ p => p.name == l.lock }) })]
+    for i in 0..claims.len() {
+        let .Some(lock) = held_unseen(claims[i], duties) else { continue }
+        if claims[i].raw == "" { claims[i].raw = "it returns with $lock held, and nothing that it takes or returns stands for that" }
+        let left = [q.clone() for q in claims[i].open if q != UNRELEASED]
+        claims[i].open = move left
     }
     let quiet = r.graph.ends_nothing(contracts)
     for i in 0..claims.len() { if ids[i] is .Some(id) && quiet[id] { claims[i].ends_nothing = .Some(true) } }

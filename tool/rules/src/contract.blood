@@ -14,6 +14,9 @@ pub struct ParamClaim {
     @std.Json(omit_empty: true) pub null_trips_if: Vec<Vec<str>> = []
     /// Where the pointer is kept: "result", a parameter, or "elsewhere". A person says "session" or "(the context)" instead.
     @std.Json(omit_empty: true) pub kept: Vec<str> = []
+    /// Proved: nothing holds the pointer after the call but what `kept` and `from` say. For a pointer to a pointer: the same of what it
+    /// leads to, and that this is nothing new but constants, and arguments that `kept` has.
+    @std.Json(omit_empty: true) pub settled: Option<bool> = .None
     /// The call ends the argument's life: "memory", "context", "owner", "system" or "pointer"; "yes" or "alone" if a person says so.
     @std.Json(omit_empty: true) pub ends: str = ""
     @std.Json(omit_empty: true) pub written: str = ""

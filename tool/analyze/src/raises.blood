@@ -33,6 +33,12 @@ struct Pointees {
     /// For `Goal.After` and `Goal.Result`: what is known of the variable after each function that changes it, and of the results.
     after: Map<u64, Vec<Escape>> = Map.new()
     gives: Map<u64, Vec<Escape>> = Map.new()
+    /// For `Goal.Back`: when each function hands back what it was given. Nobody knows of one that is missing.
+    backs: Map<u64, Vec<Escape>> = Map.new()
+    /// For `Goal.Zero`: when each function returns NULL. Nobody knows of one that is missing. And by function and position, the
+    /// arguments that it reads through on every way back.
+    zeroes: Map<u64, Vec<Escape>> = Map.new()
+    solid: Vec<Vec<bool>> = []
     /// The functions whose result is never NULL.
     never_null: Vec<bool> = []
     /// By a member of a struct, the functions that leave in it what the variable held before them, and by function whether it
@@ -58,6 +64,10 @@ enum Goal {
     After(u64, bool)
     /// What the function returns, where that can be what this variable held.
     Result(u64)
+    /// What the function returns, where that can be something that it was given.
+    Back
+    /// That the function returns NULL.
+    Zero
     /// What this variable, or this formula if it is not `UNNAMED`, holds just before a move: the block and the move.
     /// With `false` no condition is looked at.
     Then(u64, u64, u64, u64, bool)
@@ -95,6 +105,7 @@ priv fn possible(mut t: Terms, guards: Vec<u64>) -> Option<u64> {
         }
         if turn == 0 { waiting = kept.clone(); kept = [] }
     }
+    if !t.bytes_agree(mut kept) { return .None }
     if kept.len() > MOST_ESCAPE_GUARDS {
         // What the arguments alone decide is worth more to a caller than what memory holds.
         let first = [g for g in kept if !t.looks[g]]
@@ -308,7 +319,11 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
             let now: Vec<Escape> = []
             if goal is .Returned(member) && s.blocks[b].exit is .Return(x) && x != ZERO { now.push(Escape { guards: none, called: member_of(mut t, x, member), to: id, line: 0 }) }
             if goal is .After(_, _) && s.blocks[b].exit is .Return(_) { let unnamed = t.text(""); now.push(Escape { guards: none, called: t.load(variable, 64, unnamed), to: id, line: 0 }) }
-            if goal is .Result(_) && s.blocks[b].exit is .Return(x) { now.push(Escape { guards: none, called: x, to: id, line: 0 }) }
+            if goal is .Result(_) | .Back && s.blocks[b].exit is .Return(x) { now.push(Escape { guards: none, called: x, to: id, line: 0 }) }
+            if goal is .Zero && s.blocks[b].exit is .Return(x) {
+                let is = if x == UNNAMED { UNNAMED } else { t.test(.Eq, x, ZERO, 64) }
+                if possible(mut t, [is]) is .Some(y) { now.push(Escape { guards: y, called: UNNAMED, to: id, line: 0 }) }
+            }
             let next = s.blocks[b].exit.next()
             let asserted = !(goal is .Null(_, _, _)) && next.any({ n => fails[n] })
             for n in next {
@@ -361,6 +376,18 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                 let given = given_by(mut t, e, m)
                 let change = changed_by(t, e, m)
                 for x in now {
+                    if goal is .Back && m is .Call { to, .. } && to != NO_VALUE && x.called != UNNAMED && t.has(x.called, to) {
+                        for y in p.back_from(mut t, e, x, m, change) { if t.lists[y.guards] != [FALSE] { changed.push(y) } }
+                        continue
+                    }
+                    if goal is .Zero {
+                        if p.read_through(mut t, x, m) { continue }
+                        let unnamed = if given is .Some((_, is)) { is == UNNAMED } else { true }
+                        if unnamed && m is .Call { to, .. } && to != NO_VALUE && t.says_null(x, to) {
+                            for y in p.zero_from(mut t, e, x, m, change) { if t.lists[y.guards] != [FALSE] { changed.push(y) } }
+                            continue
+                        }
+                    }
                     let guards = t.lists[x.guards].clone()
                     if variable != UNNAMED && m is .Call { to, function, .. } && to != NO_VALUE && function < p.never_null.len() && p.never_null[function] {
                         let result = t.value(to)
@@ -411,7 +438,10 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                     }
                     let called = x.called
                     if called != UNNAMED && given is .Some((to, is)) { called = t.put(called, one(to, is)) }
-                    called = p.earlier(mut t, e, id, called, m, change)
+                    let was = called
+                    called = if goal is .Back && t.is_somewhere(was) { t.somewhere_before(e, was, change) } else { p.earlier(mut t, e, id, called, m, change) }
+                    // What was stored through an argument just now is there for as long as the argument, whoever made it.
+                    if goal is .Back && called != was && !t.is_somewhere(was) && !(t.nodes[t.source(was)] is .Local(_)) { called = UNNAMED }
                     if possible(mut t, guards) is .Some(y) { if p.settle(g, t, known, can, id, Escape { guards: y, called, ..x }) is .Some(x) { changed.push(x) } }
                 }
                 let settled_here = false

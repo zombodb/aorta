@@ -261,7 +261,7 @@ priv fn Finder.home_of(mut c: Finder, g: Graph, mut t: Terms, w: Walker, id: u64
 }
 
 /// The contexts that the new memory in each result is in, and what that says of how long it lasts.
-fn Graph.find_contexts(g: Graph, mut t: Terms, mut w: Walker) -> (Vec<Vec<u64>>, Vec<Vec<Home>>) {
+fn Graph.find_contexts(g: Graph, mut t: Terms, mut w: Walker, moves: Vec<Moves>) -> (Vec<Vec<u64>>, Vec<Vec<Home>>) {
     let count = g.functions.len()
     let variable = t.global(CURRENT)
     let unnamed = t.text("")
@@ -335,10 +335,80 @@ fn Graph.find_contexts(g: Graph, mut t: Terms, mut w: Walker) -> (Vec<Vec<u64>>,
         if whole.contains(UNNAMED) || whole.len() > MOST_CONTEXTS { whole = [UNNAMED] }
         if now != c.of[id] || whole != c.whole[id] { c.of[id] = move now; c.whole[id] = move whole; for x in callers[id] { if !waiting[x] { waiting[x] = true; queue.push(x) } } }
     }
+    c.through_variables(g, mut t, w, moves, fixed)
     let homes = [[t.home(x, same, chunk, emptied) for x in list] for list in c.of]
     (c.of.clone(), move homes)
 }
 priv const MOST_CONTEXTS: u64 = 6
+
+/// Finds the contexts of results that a function reads from a variable of its own, as `buf.data` after `initStringInfo(&buf)`. The
+/// contents say which calls made them. For those calls it needs the contexts of all the new memory that they leave anywhere.
+priv fn Finder.through_variables(mut c: Finder, g: Graph, mut t: Terms, w: Walker, moves: Vec<Moves>, fixed: Set<u64>) {
+    let wanted = [id for id in 0..moves.len() if !fixed.contains(id) && (c.of[id].is_empty() || c.of[id].contains(UNNAMED)) && !moves[id].result.is_empty() && moves[id].result.all({ x => x is .New(_) | .Static })]
+    // By function, where all its new memory is: that in its result, and that it leaves with its arguments.
+    let news: Map<u64, Vec<u64>> = Map.new()
+    let order: Vec<u64> = []
+    let queue = wanted.clone()
+    while (try queue.pop()).ok() is .Some(id) {
+        if news.contains(id) { continue }
+        news.insert(id, if fixed.contains(id) { c.of[id].clone() } else { [] })
+        if fixed.contains(id) { continue }
+        order.push(id)
+        if moves[id].makes is .Some(all) { for (i, _) in all { queue.push(g.functions[id].sites[i].to) } }
+    }
+    // Where the calls are.
+    let there: Map<(u64, u64), (u64, u64)> = Map.new()
+    for id in order { for b in w.order[id] { for i in 0..w.all[id].blocks[b].moves.len() { if w.all[id].blocks[b].moves[i] is .Call { site, .. } { there.insert((id, site), (b, i)) } } } }
+    let changed = true
+    while changed {
+        changed = false
+        for at in 0..order.len() {
+            let id = order[order.len() - 1 - at]
+            let now = news.lookup(id) ?? []
+            if now.contains(UNNAMED) { continue }
+            let more = c.made_by(g, mut t, w, moves, news, there, id, false)
+            for x in now { if !more.contains(x) { more.push(x) } }
+            if more.contains(UNNAMED) || more.len() > MOST_CONTEXTS { more = [UNNAMED] }
+            if more != now { news.insert(id, more); changed = true }
+        }
+    }
+    for id in wanted {
+        let found = c.made_by(g, mut t, w, moves, news, there, id, true)
+        if !found.is_empty() && !found.contains(UNNAMED) && found.len() <= MOST_CONTEXTS { c.of[id] = found.clone() }
+    }
+}
+
+/// The contexts of the new memory of a function, or of that in its result, if that of its callees is in `news`.
+priv fn Finder.made_by(mut c: Finder, g: Graph, mut t: Terms, w: Walker, moves: Vec<Moves>, news: Map<u64, Vec<u64>>, there: Map<(u64, u64), (u64, u64)>, id: u64, returned: bool) -> Vec<u64> {
+    let f = g.functions[id]
+    let .Some(makes) = moves[id].makes.clone() else { return [UNNAMED] }
+    if !f.places_called.is_empty() { return [UNNAMED] }
+    let out: Vec<u64> = []
+    for (i, in_result) in makes {
+        if returned && !in_result { continue }
+        let to = f.sites[i].to
+        let .Some((b, k)) = there.lookup((id, f.sites[i].at)) else { if w.order[id].is_empty() { return [UNNAMED] }; continue }
+        let .Call { args, .. } = w.all[id].blocks[b].moves[k] else { return [UNNAMED] }
+        for home in news.lookup(to) ?? [UNNAMED] {
+            // What takes the place of something in a variable is where that was, and what was there counts already.
+            if c.inside(t, home) is .Some(what) && t.nodes[t.source(what)] is .Param(p) && t.nodes[what] is .Load { .. } {
+                let given = f.passed(i, p)
+                if !given.is_empty() && given.all({ x => x.loads == 0 && x.from is .Own(_) }) { continue }
+                // The same goes for an argument, but there something was before. What this function put there is new memory too.
+                if given.len() == 1 && given[0].loads == 0 && given[0].from is .Given(q) && q < moves[id].near.len() && moves[id].only_new_in(q) {
+                    let is = t.param(q)
+                    let there = [if a == p { is } else { UNNAMED } for a in 0..args.len()]
+                    let x = t.given(home, there)
+                    if x != UNNAMED { if !out.contains(x) { out.push(x) }; continue }
+                }
+            }
+            let x = if home == UNNAMED { UNNAMED } else { t.given(home, args) }
+            let seen: Set<(u64, u64)> = Set.new()
+            for y in c.at_start(g, mut t, w, id, x, b, k, mut seen) { if !out.contains(y) { out.push(y) } }
+        }
+    }
+    out
+}
 
 /// How long what is in the context `x` lasts, for a caller.
 priv fn Terms.home(t: Terms, x: u64, same: u64, chunk: u64, emptied: Set<u64>) -> Home {

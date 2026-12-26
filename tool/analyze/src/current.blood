@@ -49,7 +49,7 @@ fn Graph.find_currents(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, orde
     let same = t.load(variable, 64, unnamed)
     let nothing: Vec<Vec<Escape>> = [[] for _ in all]
     let out = Currents { after: [[same] for _ in all], same }
-    let nulls = g.null_results()
+    let nulls = g.null_results(Set.new())
     let p = Pointees { before: [[] for _ in all], never_null: [nulls[id] is .Never && g.functions[id].returns_pointer for id in 0..all.len()], even: [true for _ in all] }
     let callers: Vec<Vec<u64>> = [[] for _ in all]
     for id in 0..all.len() { for c in calls[id] { callers[c].push(id) } }

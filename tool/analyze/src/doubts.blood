@@ -3,6 +3,9 @@
 /// the others, one in eight. So whoever calls one is told what nobody has looked at.
 namespace analyze
 
+/// Whether the code alone says too little about where this argument, or what it leads to, is afterwards.
+fn is_asked_about(p: rules.ParamClaim) -> bool { p.ends == "" && (p.c_type.ends_with("**") || p.c_type == "Datum" || p.c_type.ends_with("void *")) }
+
 fn doubt(mut c: rules.Claim) {
     if !c.open.is_empty() { return }
     if c.c_type == "void (void)" {
@@ -12,7 +15,7 @@ fn doubt(mut c: rules.Claim) {
     let lasting = c.result != "value" && c.result != "void"
     for i in 0..c.params.len() {
         let p = c.params[i]
-        if p.ends != "" { continue }
+        if p.ends != "" || p.settled is .Some(true) { continue }
         if p.c_type.ends_with("**") { c.open.push("${rules.DOUBT}what ${p.name} leads to afterwards, and how long that lasts") }
         else if p.c_type == "Datum" || p.c_type.ends_with("void *") {
             // Somewhere it must have gone: into the result, or into something that the function writes.

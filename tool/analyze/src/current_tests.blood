@@ -314,6 +314,65 @@ define ptr @grows_either(ptr %a, i1 %keep) {
   %y = call ptr @repalloc(ptr %x, i64 16)
   ret ptr %y
 }
+define void @fill(ptr %text) {
+  %x = call ptr @palloc(i64 8)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  store ptr %x, ptr %at, align 8, !tbaa !1
+  ret void
+}
+define void @widen(ptr %text) {
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  %x = load ptr, ptr %at, align 8, !tbaa !1
+  %y = call ptr @repalloc(ptr %x, i64 16)
+  store ptr %y, ptr %at, align 8, !tbaa !1
+  ret void
+}
+define void @widen_often(ptr %text, i32 %n) {
+entry:
+  br label %turn
+turn:
+  %i = phi i32 [ 0, %entry ], [ %next, %turn ]
+  call void @widen(ptr %text)
+  %next = add nsw i32 %i, 1
+  %is = icmp slt i32 %next, %n
+  br i1 %is, label %turn, label %done
+done:
+  ret void
+}
+define ptr @from_variable_often(i32 %n) {
+  %text = alloca %struct.Owner, align 8
+  call void @fill(ptr %text)
+  call void @widen_often(ptr %text, i32 %n)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  %x = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %x
+}
+define ptr @from_variable() {
+  %text = alloca %struct.Owner, align 8
+  call void @fill(ptr %text)
+  call void @widen(ptr %text)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  %x = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %x
+}
+define ptr @from_variable_for_owner(ptr %owner) {
+  %text = alloca %struct.Owner, align 8
+  %x = call ptr @for_owner(ptr %owner)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  store ptr %x, ptr %at, align 8, !tbaa !1
+  call void @widen(ptr %text)
+  %y = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %y
+}
+define ptr @from_variable_either(ptr %owner) {
+  %text = alloca %struct.Owner, align 8
+  call void @fill(ptr %text)
+  %x = call ptr @for_owner(ptr %owner)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  store ptr %x, ptr %at, align 8, !tbaa !1
+  %y = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %y
+}
 !1 = !{!2, !4, i64 8}
 !2 = !{!"Owner", !3, i64 0, !4, i64 8}
 !3 = !{!"long", !5, i64 0}
@@ -327,7 +386,7 @@ test "the context of new memory is known at the start of the function that gives
     let m = Module.parse(MAKES.clone())
     g.add(m, false)
     let c = g.contracts()
-    for (name, home) in [("plain", "current"), ("for_owner", "held0"), ("below", "given0"), ("grows", "held0"), ("same_or_new", "current"), ("grows_either", "held0,current")] {
+    for (name, home) in [("plain", "current"), ("for_owner", "held0"), ("below", "given0"), ("grows", "held0"), ("same_or_new", "current"), ("grows_either", "held0,current"), ("from_variable", "current"), ("from_variable_often", "current"), ("from_variable_for_owner", "held0"), ("from_variable_either", "current,held0")] {
         let id = g.find(name) ?? 0
         let all = in_short(c.homes[id])
         assert "$name $all" == "$name $home"

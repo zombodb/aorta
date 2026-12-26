@@ -261,3 +261,28 @@ test "a callback that nobody knows needs what its contract says" {
         assert g.is_anytime("calls_given") == is
     }
 }
+
+test "a variable that the main loop of a process puts back too belongs to no transaction" {
+    let loop_of = """
+define void @worker_main() {
+entry:
+  br label %again
+again:
+  call void @put_level(i32 1)
+  %level = load i32, ptr @Level, align 4
+  %stop = icmp sgt i32 %level, 9
+  br i1 %stop, label %out, label %again
+out:
+  call void @abort()
+  unreachable
+}
+
+"""
+    let g = Graph.new()
+    let m = Module.parse("$ENDING_ONE\n$loop_of\n")
+    g.add(m, false)
+    g.find_demands()
+    g.prove_anytime(Map.new())
+    assert g.is_anytime("deepens")
+    for name in ["asserts", "hands_on"] { assert !g.is_anytime(name) }
+}

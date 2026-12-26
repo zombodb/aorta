@@ -69,6 +69,8 @@ pub struct Contracts {
     pub made: Vec<Vec<Made>>
     pub disposals: Vec<Vec<Disposal>>
     pub keeps: Vec<Vec<Keep>>
+    /// What each does with what its arguments point at.
+    pub moves: Vec<Moves> = []
     /// Functions whose result something other than an argument refers to as well, such as a global table.
     pub shared: Vec<bool>
     /// Arguments that refer to the new object in the result.
@@ -107,6 +109,25 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
         if g.functions[id].defined && first[id].contains(.Unknown) && !moves[id].result.contains(.Unknown) && !moves[id].result.is_empty() { better.insert(id, instead_of_unknown(first[id], moves[id].result)) }
     }
     let made = g.made(better)
+    // A result can only be an argument where the conditions on the way there allow it.
+    let backs: Vec<Option<Vec<Escape>>> = []
+    {
+        let t = std.mem.replace(mut g.terms, Terms.new())
+        let walker = std.mem.replace(mut g.walker, .None)
+        if walker is .Some(w) {
+            let w = move w
+            backs = g.handed_back(mut t, mut w, made)
+            g.walker = .Some(move w)
+        }
+        let less = false
+        for id in 0..backs.len() {
+            let .Some(found) = backs[id] else { continue }
+            let left = [m for m in made[id] if !(m is .Param { at, reach } && (reach is .Itself | .Inside && !t.hands_back(found, at, false) || reach == .Loaded && !t.hands_back(found, at, true)))]
+            if left.len() < made[id].len() && !left.is_empty() { better.insert(id, move left); less = true }
+        }
+        g.terms = move t
+        if less { made = g.made(better) }
+    }
     for id in 0..g.functions.len() {
         for i in 0..g.functions[id].sites.len() {
             for a in 0..g.functions[id].sites[i].args.len() {
@@ -133,15 +154,27 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     let t = std.mem.replace(mut g.terms, Terms.new())
     let walker = std.mem.replace(mut g.walker, .None)
     let found: Vec<Vec<Home>> = []
-    if walker is .Some(w) { let w = move w; let (contexts, all) = g.find_contexts(mut t, mut w); g.currents.homes = move contexts; found = move all; g.walker = .Some(move w) }
+    if walker is .Some(w) { let w = move w; let (contexts, all) = g.find_contexts(mut t, mut w, moves); g.currents.homes = move contexts; found = move all; g.walker = .Some(move w) }
     g.terms = move t
     let (homes, left, differ) = g.homes(found)
     g.currents.differ = move differ
-    let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
+    let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(Set.new()), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
+    {
+        let t = std.mem.replace(mut g.terms, Terms.new())
+        let walker = std.mem.replace(mut g.walker, .None)
+        if walker is .Some(w) {
+            let w = move w
+            let never = g.never_null(mut t, mut w, c.nulls, c.needed)
+            if !never.is_empty() { c.nulls = g.null_results(never) }
+            g.walker = .Some(move w)
+        }
+        g.terms = move t
+    }
     c.lasting = g.lasting(g.owners)
     c.opaque = g.opaque()
     c.opaque_through = [f.opaque_through(c.opaque) for f in g.functions]
     c.held = [[at for at in 0..g.functions[id].params.len() if better.contains(id) && moves[id].result.contains(.New(0)) && moves[id].inside.contains(.Given { at, deep: false })] for id in 0..moves.len()]
+    c.moves = move moves
     c.uses = g.argument_uses()
     c.counts = g.count(c)
     c
@@ -533,8 +566,8 @@ priv fn add_keep(mut out: Vec<Keep>, param: u64, place: KeptIn) -> bool {
     if place == KeptIn.Param(param) || out.contains(k) { false } else { out.push(k); true }
 }
 
-/// Whether each result can be NULL or zero.
-fn Graph.null_results(g: Graph) -> Vec<Null> {
+/// Whether each result can be NULL or zero, if those in `never` cannot.
+fn Graph.null_results(g: Graph, never: Set<u64>) -> Vec<Null> {
     let out: Vec<Null> = [if f.defined { .Never } else { .Unknown } for f in g.functions]
     let fixed: Set<u64> = Set.new()
     for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() { if g.ids.lookup(name) is .Some(id) { out[id] = .Never; fixed.insert(id) } }
@@ -544,6 +577,7 @@ fn Graph.null_results(g: Graph) -> Vec<Null> {
         if may.is_empty() { break }
         for id in may { let _ = fixed.remove(id) }
     }
+    for id in never.items_view() { fixed.insert(id) }
     let changed = true
     while changed {
         changed = false
