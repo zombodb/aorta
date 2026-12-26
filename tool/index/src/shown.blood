@@ -194,7 +194,7 @@ pub fn Names.shown(x: Names, n: Name, contracts: Contracts, major: u32) -> Shown
         let why = if !k.raw.is_empty() { k.raw.clone() } else { std.text.join(k.open, "; ") }
         out.also = match (x.all.find { m => m.full.starts_with("pgapi.") && m.last() == n.last() }) {
             .Some(m) => "The same with types: aorta show ${m.full}",
-            .None => if why.is_empty() { "" } else { "It is not in pgapi, because this is not known: $why" },
+            .None => if x.known("pgapi.critical") && (match k.critical { .Some(s) => s.turns != "" && k.params.is_empty(), .None => false }) { "In pgapi a block does it, together with its counterpart: aorta show pgapi.critical" } else if why.is_empty() { "" } else { "It is not in pgapi, because this is not known: $why" },
         }
     }
     out
@@ -213,9 +213,9 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
         for i in (if typed { std.num.min(rules.MOST_DEMANDS, demands.len()) } else { 0u64 })..demands.len() { out.rules.push(demands[i].clone()) }
     }
     let when = match c { .Some(k) => k.about_errors(), .None => "" }
-    out.rules.push(if !n.sig.contains("fails {") { "It raises no error." } else if when == "" { "It can raise an error." } else { when })
+    out.rules.push(if !n.sig.contains("fails {") { "It raises no error." } else if row_of(n.sig, "fails") == .Some("E") && n.sig.contains("<") { "Its type says that it fails as its block does." } else if when == "" { "It can raise an error." } else { when })
     // In pgapi these are in the comment.
-    if !typed && c is .Some(k) { for l in k.about_locks() { out.rules.push(l.clone()) } }
+    if !typed && c is .Some(k) { for l in k.about_locks() { out.rules.push(l.clone()) }; if k.about_critical() is .Some(l) { out.rules.push(l) } }
     // The rest is about what C hands out. In Blood's own library the signature says all.
     if n.full.starts_with("std.") { return }
     let given = result_of(n.sig)
@@ -234,7 +234,8 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
         let lent = x.lent_by(core_of(parts_of(given)[parts_of(given).len() - 1]))
         if !lent.is_empty() { out.rules.push("It lends what other functions take: ${std.text.join(["${g.name}.$m(), a pgapi.$t" for (m, t) in lent], "; ")}.") }
     }
-    if row_of(n.sig, "from") is .Some(w) { out.rules.push("The result lasts no longer than ${w.replace(", ", " and ")}.") }
+    let blocks = [p.name.clone() for p in params_of(n.sig) if is_block(p)]
+    if row_of(n.sig, "from") is .Some(w) && !blocks.contains(w) { out.rules.push("The result lasts no longer than ${w.replace(", ", " and ")}.") }
     if !typed && c is .Some(k) {
         if k.result == "owned" && !k.release.is_empty() { out.rules.push("The result has to be ended with ${std.text.join(k.release[0..std.num.min(k.release.len(), 3)].to_vec(), " or ")}.") }
         if k.result == "allocated" { out.rules.push("The result is new memory.") }
@@ -275,16 +276,19 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
     let owner = n.last()
     // `t.rel()`: an operation of a type of aorta or pgapi.
     let dotted = !all.is_empty() && !space.is_empty() && x.find(space).is_some() && !(match x.find(space) { .Some(s) => s.kind == .Service, .None => false }) && core_of(all[0].typ) == space[(space.rfind(".") ?? 0) + 1..space.len()]
-    let mark = if n.sig.contains("fails {") { "?" } else { "" }
-    let args = [if p.moved && !dotted { "move ${p.name}" } else { p.name.clone() } for p in (if dotted { all[1..all.len()].to_vec() } else { all.clone() })]
-    let call = "${if dotted { "${all[0].name}.$owner" } else { n.full.clone() }}(${std.text.join(args, ", ")})$mark"
+    // What only the block can fail with needs no `?` as long as the block is empty.
+    let mark = if n.sig.contains("fails {") && !fails_of(n).is_empty() { "?" } else { "" }
+    let block = !all.is_empty() && is_block(all[all.len() - 1])
+    let plain = if block { all[0..all.len() - 1].to_vec() } else { all.clone() }
+    let args = [if p.moved && !dotted { "move ${p.name}" } else { p.name.clone() } for p in (if dotted { plain[1..plain.len()].to_vec() } else { plain.clone() })]
+    let call = "${if dotted { "${all[0].name}.$owner" } else { n.full.clone() }}(${std.text.join(args, ", ")})${if block { " { ${takes_of(params_of(n.sig))}=> () }" } else { "" }}$mark"
     let owned: Vec<Given> = if n.full.starts_with("std.") { [] } else { x.given_away(given) }
     let end = if owned.is_empty() || owned[0].memory { "" } else { owned[0].line() }
     let parts = parts_of(given).len()
     let r = if parts == 1 { "r" } else if owned.is_empty() { "(${std.text.join(["r$i" for i in 1..=parts], ", ")})" } else { "(${"_, ".repeat(parts - 1)}${owned[0].name})" }
     if given.starts_with("Option<") && typed { out.call.push("if $call is .Some(r) { ${if end.is_empty() { "" } else { "$end; " }}.. }") }
     else { out.call.push(if given.is_empty() { call } else { "let $r = $call" }); if !end.is_empty() { out.call.push(end) } }
-    for p in all {
+    for p in plain {
         if n.sig.contains("<${p.typ}: LockMode") { out.call.push("// ${p.name}: such as pgapi.AccessShareLock {}, or pgapi.AnyLock { mode: n } for one that is known only when it runs") }
         let core = core_of(p.typ)
         if core == "MemoryContext" { out.call.push("// ${p.name}: a parameter `cx: pgapi.MemoryContext` of your function, or pgapi.here().cx()"); continue }
@@ -299,9 +303,22 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
     let lines = std.text.join(out.call, "")
     if lines.contains("cx.c_string(") { needs.push("aorta.Mem") }
     if lines.contains(".lent") && !needs.contains("pgsys.Raw") { needs.push("pgsys.Raw") }
-    let fails = whole_row(n, "fails")
+    let fails = fails_of(n)
     if !needs.is_empty() || !fails.is_empty() { out.call.push("// in a function with${braced("needs", needs)}${braced("fails", fails)}") }
 }
+/// A parameter that is a function: C has none in `pgapi`, so it is one that takes a block.
+priv fn is_block(p: Param) -> bool { p.typ.contains("-> ") }
+/// `a, b ` for a block that takes two things.
+priv fn takes_of(all: Vec<Param>) -> str {
+    let typ = all[all.len() - 1].typ
+    let before = typ[0..typ.find("->") ?? 0].trim()
+    if before == "()" || before.is_empty() { return "" }
+    let names = "a b c d e f".split(" ")
+    let count = std.num.min(before.split(",").len(), names.len())
+    "${std.text.join(names[0..count].to_vec(), ", ")} "
+}
+/// What it can fail with, without a parameter of its type.
+priv fn fails_of(n: Name) -> Vec<str> { [w.clone() for w in whole_row(n, "fails") if !w.ends_with(".E")] }
 priv fn braced(word: str, all: Vec<str>) -> str { if all.is_empty() { "" } else { " $word { ${std.text.join(all, ", ")} }" } }
 /// A row with the names as an author writes them, who is in another namespace.
 priv fn whole_row(n: Name, word: str) -> Vec<str> {
@@ -365,4 +382,17 @@ test "a function with an owner, and what is not known" {
     let whole = "{\"c_type\":\"Relation (Oid)\",\"documents\":[\"Close it.\"],\"evidence\":[{\"file\":\"a.c\",\"symbol\":\"table_try\"}],\"function\":\"table_try\",\"majors\":[18],\"set\":{\"result\":\"owned\",\"release\":[\"table_close\"]},\"whole\":true}\n"
     let read = x.shown(found[0], Contracts { inferred, reviewed: whole }, 18)
     assert read.rules[read.rules.len() - 1] == "These rules were read from the C code." && read.unchecked.len() == 1
+}
+test "a function that takes a block is called with one" {
+    let x = Names {}
+    x.read("a.blood", """
+        namespace pgapi
+        pub fn held<T>(body: () -> T from { body } fails E) -> T from { body } needs { Backend } fails { E } { body()? }
+        pub fn each(n: i32, body: (i32, str) -> () fails E) fails { aorta.Error, E } { body(n, "")? }
+        """, true)
+    let none = Contracts { inferred: "" }
+    let a = x.shown(x.named("held")[0], none, 18)
+    assert a.call == ["let r = pgapi.held() { => () }", "// in a function with needs { pgapi.Backend }"] && a.rules == ["Its type says that it fails as its block does."]
+    let b = x.shown(x.named("each")[0], none, 18)
+    assert b.call == ["pgapi.each(n) { a, b => () }?", "// in a function with fails { aorta.Error }"]
 }
