@@ -240,6 +240,8 @@ pub fn changed_under_share(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { 
     defer pgapi.Backend.LockBufferUnlockShare(move l)
     pgapi.Backend.MarkBufferDirty(l)?
 }
+// a page written out without its lock, which the function only asserts: type_mismatch
+pub fn flushed_unlocked(b: view pgapi.Buffer) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.FlushOneBuffer(b)? }
 // 18. a page locked twice through one pin: live_view
 pub fn locked_twice(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } {
     let l = pgapi.Backend.LockBufferShare(mut b)?
