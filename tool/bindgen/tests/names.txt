@@ -4957,6 +4957,17 @@ attribute_reloptions: 15 16 17 18 19
 autovac_init: 15 16 17 18 19
 base_yylex: 15
 base_yyparse: 15
+be_tls_close: 15 16 17 18 19
+be_tls_destroy: 15 16 17 18 19
+be_tls_get_certificate_hash: 15 16 17 18 19
+be_tls_get_cipher_bits: 15 16 17 18 19
+be_tls_get_peer_issuer_name: 15 16 17 18 19
+be_tls_get_peer_serial: 15 16 17 18 19
+be_tls_get_peer_subject_name: 15 16 17 18 19
+be_tls_init: 15 16 17 18 19
+be_tls_open_server: 15 16 17 18 19
+be_tls_read: 15 16 17 18 19
+be_tls_write: 15 16 17 18 19
 before_shmem_exit: 15 16 17 18 19
 begin_heap_rewrite: 15 16 17 18 19
 begin_startup_progress_phase: 15 16 17 18 19
@@ -6566,6 +6577,7 @@ given_ldap_password: 16 17 18 19
 given_needs_fmgr: 15 16 17 18 19
 given_object_access: 15 16 17 18 19
 given_object_access_hook_str: 15 16 17 18 19
+given_openssl_tls_init: 15 16 17 18 19
 given_pg_comp_crc32c: 15 16 17 18 19
 given_pg_popcount32: 15 16 17 18
 given_pg_popcount64: 15 16 17 18
@@ -7611,6 +7623,7 @@ op_strict: 15 16 17 18 19
 op_volatile: 15 16 17 18 19
 opclass_for_family_datatype: 15 16 17 18 19
 open_auth_file: 16 17 18 19
+openssl_tls_init_hook_prev: 15 16 17 18 19
 oper: 15 16 17 18 19
 opfamily_can_sort_type: 15 16 17 18 19
 oprfuncid: 15 16 17 18 19
@@ -9459,6 +9472,7 @@ service ldap_password_hook: 16 17 18 19
 service needs_fmgr_hook: 15 16 17 18 19
 service object_access_hook: 15 16 17 18 19
 service object_access_hook_str_hook: 15 16 17 18 19
+service openssl_tls_init_hook: 15 16 17 18 19
 service pairingheap_calls_anytime: 15 16 17 18 19
 service pairingheap_table: 15 16 17 18 19
 service pg_be_sasl_mech_calls_anytime: 15 16 17 18 19
