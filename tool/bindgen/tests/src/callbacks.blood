@@ -110,7 +110,7 @@ pub layer ListIndex: pgapi.IndexAmRoutine_calls needs { pgapi.Transaction, pgapi
         pgapi.IndexBuildResult.lent(cx, pgapi.put(cx, pgsys.IndexBuildResult { heap_tuples: n, index_tuples: rows.list.len().to_f64() })?)
     }
     fn ambuildempty(index: pgapi.Relation) fails { aorta.Error } { fail aorta.Error.new(aorta.sqlstate("0A000"), "no unlogged tables") }
-    fn aminsert(index: pgapi.Relation, values: pgapi.Datum_pointer, isnull: pgapi.bool_pointer, tid: pgapi.ItemPointer, heap: Option<view pgapi.Relation>, unique: u32, unchanged: bool, info: Option<view pgapi.IndexInfo>) -> bool fails { aorta.Error } {
+    fn aminsert(index: pgapi.Relation, values: pgapi.Datum_pointer, isnull: pgapi.bool_pointer, tid: pgapi.ItemPointer, heap: Option<view pgapi.Relation>, unique: pgapi.IndexUniqueCheck, unchanged: bool, info: Option<view pgapi.IndexInfo>) -> bool fails { aorta.Error } {
         if !pgapi.raw_bool_pointer(isnull).read() { append(index, entry(tid, values))? }
         false
     }
@@ -133,7 +133,7 @@ pub layer ListIndex: pgapi.IndexAmRoutine_calls needs { pgapi.Transaction, pgapi
         !bad }
 }
 pub layer ListScan: pgapi.IndexAmRoutine_amgettuple_calls needs { pgsys.Raw } {
-    fn amgettuple(scan: pgapi.IndexScanDesc, dir: i32) -> bool fails { aorta.Error } {
+    fn amgettuple(scan: pgapi.IndexScanDesc, dir: pgapi.ScanDirection) -> bool fails { aorta.Error } {
         let p = scan.raw()
         let s = p.read()
         let at = std.ffi.MutPtr.from_raw<Place>(s.opaque.raw())

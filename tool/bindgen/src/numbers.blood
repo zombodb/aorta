@@ -1,0 +1,101 @@
+/// Numbers that are not interchangeable. C has an integer for an enum, a lock mode and a set of flags, so one in place of another
+/// compiles there. In `pgapi` each has a type of its own around the same integer. The number inside is private: the constants are the
+/// values that an author can write, what C gives can go back to C, and only `pgsys.Raw` makes one of any number. No name of a Postgres
+/// function is in this file.
+namespace bindgen
+
+/// The type for a lock mode that is known only when the program runs. The modes themselves are types: `AccessShareLock {}`.
+const ANY_LOCK: str = "AnyLock"
+
+/// The enum that a C type is, "" if it is none.
+fn enum_of(h: headers.Model, c_type: str) -> str {
+    if c_type.contains("*") || c_type.contains("(") { return "" }
+    if h.ctype(c_type, "") is .Enum(name) { if h.enums.get_view(name) is .Some(e) { if !e.header.is_empty() && !e.items.is_empty() { return name } } }
+    ""
+}
+
+/// The type in `pgapi` for a number of this C type, which `pgsys` has as `below`, "" if it is a plain one there too.
+fn Module.number(mut m: Module, h: headers.Model, c_type: str, below: str) -> str {
+    if c_type == "LOCKMODE" { return ANY_LOCK }
+    let name = enum_of(h, c_type)
+    if name != "" { m.numbers.insert(name.clone()); if below != "" { m.kinds.insert(name.clone(), Held.Number(below.clone())) } }
+    name
+}
+
+/// One type, for the values `all`.
+priv fn number_type(name: str, about: str, word: str, all: Vec<(str, i64)>) -> str {
+    let out = "/// $about\n@derive(Copy, Eq, Ord) @repr(transparent) pub struct $name { priv v: $word }\n"
+    for (c, n) in all { out.push("pub const ${ident(c)}: $name = $name { v: $n }\n") }
+    out.push("${cases(name, [(c.clone(), "$n") for (c, n) in all], word)}pub fn ${method(name, "number")}(x: $name) -> $word { x.v }\n/// For a number that `pgsys` gave.\npub fn ${method(name, "adopt")}(n: $word) -> $name needs { pgsys.Raw } { $name { v: n } }\n")
+    out
+}
+/// The enum for a `match`, and the method that gives it. Two constants with one number are one case, with the first name.
+fn cases(name: str, all: Vec<(str, str)>, word: str) -> str {
+    let (names, arms, seen): (str, str, Set<str>) = ("", "", Set.new())
+    for (c, n) in all { if seen.insert(n.clone()) { names.push("${ident(c)}, "); arms.push("$n => .${ident(c)}, ") } }
+    "/// Which one it is, for a `match`. `Other` is a number that has no name in these headers.\n@derive(Copy, Eq) pub enum ${name}Case { ${names}Other($word) }\npub fn ${method(name, "case")}(x: $name) -> ${name}Case { match x.v { ${arms}n => .Other(n) } }\n"
+}
+
+/// The declarations of all that is in use.
+fn Module.number_types(m: Module, h: headers.Model, f: headers.Facts) -> str {
+    let names: Vec<str> = [n.clone() for n in m.numbers.items_view()]
+    names.sort()
+    let out = ""
+    for name in names {
+        let .Some(e) = h.enums.get_view(name) else { continue }
+        out.push(number_type(name, "C's enum `$name`, from ${e.header}.", enum_word(h, f, name), [(i.clone(), f.enumerators.lookup(i) ?? 0) for i in e.items]))
+    }
+    out
+}
+
+/// The arguments of `o` that are lock modes. An author gives one of the types for them or an `AnyLock`, so the function around the
+/// operation has a type parameter for each: in brackets, or "".
+fn Operation.modes(mut o: Operation) -> str {
+    let all: Vec<str> = []
+    for i in 0..o.arguments.len() {
+        if o.arguments[i].typ != ANY_LOCK { continue }
+        let letter = if all.is_empty() { "L" } else { "L${all.len() + 1}" }
+        all.push("$letter: LockMode + std.Copy")
+        o.arguments[i].typ = letter
+    }
+    if all.is_empty() { "" } else { "<${std.text.join(all, ", ")}>" }
+}
+/// An argument as the function around an operation hands it on.
+fn Argument.passed(a: Argument) -> str { if a.typ == ANY_LOCK { "$ANY_LOCK.of(${a.name})" } else if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } }
+/// The same for one that calls C itself: the statements before its body, which gets the names that they declare.
+fn Operation.modes_first(mut o: Operation) -> str {
+    let out = ""
+    for i in 0..o.arguments.len() {
+        let name = o.arguments[i].name.clone()
+        if o.arguments[i].typ == ANY_LOCK { out.push("    let ${name}_ = $ANY_LOCK.of($name)\n"); o.arguments[i].name = "${name}_" }
+    }
+    out
+}
+
+/// The lock modes. `modes` are their names by number.
+fn lock_modes(modes: Map<str, str>, demanded: Map<u64, str>) -> str {
+    let text = "\n/// A lock mode of a relation or of another object. It is one of the types here, or an `$ANY_LOCK`.\npub trait LockMode { fn number(m: Self) -> i32 }\n/// A mode that is chosen when the program runs, so no type says what it allows.\n@derive(Copy, Eq, Ord) @repr(transparent) pub struct $ANY_LOCK { priv v: i32 }\nimpl LockMode for $ANY_LOCK { fn number(m: Self) -> i32 { m.v } }\npub fn $ANY_LOCK.of<L: LockMode>(m: L) -> $ANY_LOCK { $ANY_LOCK { v: m.number() } }\n/// For a number that `pgsys` gave.\npub fn $ANY_LOCK.adopt(n: i32) -> $ANY_LOCK needs { pgsys.Raw } { $ANY_LOCK { v: n } }\n"
+    let least: Vec<u64> = [n for n in demanded.keys_view()]
+    least.sort()
+    for n in least { text.push("pub trait AtLeast${rules.type_name(mode_words(demanded.lookup(n) ?? ""))} {}\n") }
+    let all: Vec<(str, str)> = []
+    for n in 0u64..20u64 {
+        let .Some(mode) = modes.lookup("$n") else { continue }
+        all.push((mode.clone(), "$n"))
+        text.push("@derive(Copy) pub struct $mode {}\nimpl LockMode for $mode { fn number(m: Self) -> i32 { $n } }\n")
+        for l in least { if n >= l { text.push("impl AtLeast${rules.type_name(mode_words(demanded.lookup(l) ?? ""))} for $mode {}\n") } }
+    }
+    "$text${cases(ANY_LOCK, all, "i32")}"
+}
+
+/// `x.jointype()` for the members of a struct that are such numbers, for all types that point at one. The copy of the struct that `get`
+/// gives has them as integers.
+fn Module.number_members(mut m: Module, h: headers.Model, name: str, r: headers.Record) -> str {
+    let out = ""
+    for x in r.members {
+        if x.bitfield || x.unnamed || ["raw", "get", "lent", "adopt", "let_go"].any({ w => w == x.name }) { continue }
+        let number = m.number(h, x.typ, "")
+        if number != "" { out.push("pub fn ${method(name, x.name)}(x: $name) -> $number needs { Fields } { $number { v: ${method(name, "get")}(x).${ident(x.name)} } }\n") }
+    }
+    out
+}

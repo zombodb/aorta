@@ -12,6 +12,8 @@ pub enum Held {
     Owner { inner: str, modes: Vec<(u64, str)>, linear: bool, only: str }
     /// A public field: `BufferShare` has the `Buffer` that it locks. `owned` if the field is not a view.
     Within { field: str, inner: str, owned: bool }
+    /// A number of this type that is not interchangeable with others.
+    Number(str)
 }
 
 /// A parameter of an operation. `how` is "", "mut" or "move".
@@ -184,6 +186,7 @@ priv fn behind(kinds: Map<str, Held>, t: str, e: str) -> (str, str) {
     match kinds.lookup(plain(t)) {
         .Some(.Lent) => ("address_of<$t>($e)", "address")
         .Some(.Whole(c)) => ("$e.p", c)
+        .Some(.Number(c)) => ("$e.v", c)
         .Some(.Owner { inner, only, .. }) => behind(kinds, inner, if only == "" { "$e.r" } else { "$e.$only.v" })
         .Some(.Within { field, inner, .. }) => behind(kinds, inner, "$e.$field")
         .None => (e.clone(), t.clone())
@@ -248,6 +251,7 @@ priv fn raised(kinds: Map<str, Held>, t: str, c: str, lent: bool) -> str {
         return if lent && kinds.lookup(t[5..t.len()]) is .Some(.Lent) && c.starts_with("std.ffi.") { "standing<${t[5..t.len()]}>(r_.raw())" } else { "" }
     }
     match kinds.lookup(plain(t)) {
+        .Some(.Number(own)) => if c == own { "$t { v: r_ }" } else { "" }
         .Some(.Whole(own)) => { let e = as_c("r_", c, own); if e == "" { "" } else { "$t { p: $e, lease: standing<Anchor>(1) }" } }
         .Some(.Owner { inner, modes, only, linear }) => {
             if !c.starts_with("std.ffi.") { return "" }

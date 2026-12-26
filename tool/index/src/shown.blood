@@ -285,7 +285,7 @@ priv fn Names.call_of(x: Names, n: Name, typed: bool, mut out: Shown) {
     if given.starts_with("Option<") && typed { out.call.push("if $call is .Some(r) { ${if end.is_empty() { "" } else { "$end; " }}.. }") }
     else { out.call.push(if given.is_empty() { call } else { "let $r = $call" }); if !end.is_empty() { out.call.push(end) } }
     for p in all {
-        if n.sig.contains("<${p.typ}: LockMode") { out.call.push("// ${p.name}: such as pgapi.AccessShareLock {}, or pgapi.AnyLock { mode: n } for one that is known only when it runs") }
+        if n.sig.contains("<${p.typ}: LockMode") { out.call.push("// ${p.name}: such as pgapi.AccessShareLock {}, or a pgapi.AnyLock for one that is known only when it runs") }
         let core = core_of(p.typ)
         if core == "MemoryContext" { out.call.push("// ${p.name}: a parameter `cx: pgapi.MemoryContext` of your function, or pgapi.here().cx()"); continue }
         if core == "CString" { out.call.push("// ${p.name}: cx.c_string(text)?"); continue }

@@ -8,7 +8,7 @@ fn number(n: u32) -> pgsys.Datum { pgsys.Datum { v: n.to_u64() } }
 fn blocks(id: pgsys.Oid) -> u32 needs { pgapi.Transaction } fails { aorta.Error } {
     let r = pgapi.table_open(id, pgapi.AccessShareLock {})?
     defer pgapi.table_close(move r, pgapi.AccessShareLock {})
-    pgapi.Transaction.RelationGetNumberOfBlocksInFork(r.rel(), 0)?
+    pgapi.Transaction.RelationGetNumberOfBlocksInFork(r.rel(), pgapi.MAIN_FORKNUM)?
 }
 @pg.test
 pub fn typed_open_use_close() needs { pgsys.Raw } fails { aorta.Error } {
@@ -18,7 +18,7 @@ pub fn typed_open_use_close() needs { pgsys.Raw } fails { aorta.Error } {
 pub fn typed_error() needs { pgsys.Raw } fails { aorta.Error } { provide { pgapi.Transaction } { let _ = blocks(pgsys.Oid { v: 1 })? } }
 
 fn is_there(id: u32) -> bool needs { pgapi.Transaction } fails { aorta.Error } {
-    let .Some(r) = pgapi.try_table_open(pgsys.Oid { v: id }, pgapi.AnyLock { mode: 1 })? else { return false }
+    let .Some(r) = pgapi.try_table_open(pgsys.Oid { v: id }, pgapi.AnyLock.of(pgapi.AccessShareLock {}))? else { return false }
     pgapi.table_close(move r, pgapi.NoLock {})
     true
 }
