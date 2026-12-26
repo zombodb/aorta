@@ -63,7 +63,7 @@ fn Flow.place_at(f: Flow, m: Module, mut g: Graph, instruction: str, address: st
     out
 }
 /// What `address` can be, through merges and selections.
-priv fn Flow.merged(f: Flow, address: str) -> Vec<str> {
+fn Flow.merged(f: Flow, address: str) -> Vec<str> {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
     let queue: Vec<str> = [address.clone()]
@@ -218,6 +218,7 @@ priv fn Graph.links(g: Graph, members: Map<str, Vec<str>>) -> Links {
 /// arguments to each of them, and returns what one of them returns. For a variable or a parameter that is not all:
 /// those are for others to fill, so what they reach stays unknown.
 pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
+    g.owners = members.clone()
     let known: Set<str> = Set.new()
     members.for_each { member, owners => for o in owners { let _ = known.insert("m $o ${member.split_whitespace()[1]}") } }
     for id in 0..g.functions.len() {

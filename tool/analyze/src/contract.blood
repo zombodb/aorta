@@ -59,6 +59,7 @@ pub struct Counts {
 pub enum Need { Nothing, Sometimes, Always }
 
 pub struct Contracts {
+    pub lasting: Lasting = Lasting {}
     pub made: Vec<Vec<Made>>
     pub disposals: Vec<Vec<Disposal>>
     pub keeps: Vec<Vec<Keep>>
@@ -124,6 +125,7 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     let (homes, left, differ) = g.homes(found)
     g.currents.differ = move differ
     let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
+    c.lasting = g.lasting(g.owners)
     c.uses = g.argument_uses()
     c.counts = g.count(c)
     c

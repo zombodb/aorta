@@ -335,6 +335,14 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
                 if g.housed(c, id) is .Some(all) { for n in all { if !claim.from.contains(n) { claim.from.push(n.clone()) } } } else { claim.from.push("(the context)"); claim.open.push("which context its new memory is in") }
             }
         } else if made.all({ m => m is .Static }) { claim.result = "static"; claim.result_grade = "proved" }
+        else if c.lasting.results[id] == .Fixed || c.lasting.results[id] == .Shared && rules.base_type(c_type) != "CString" {
+            // It is part of one of these arguments if it is not there for good.
+            let whose = [p for p in c.lasting.passes[id] if p < f.params.len()]
+            whose.sort()
+            claim.result = if whose.is_empty() { "static" } else { "borrowed" }
+            claim.result_grade = "proved"
+            claim.from = [f.params[p].clone() for p in whose]
+        }
         else {
             let parts: Vec<str> = [match m { .Param { at, .. } => if at < f.params.len() { f.params[at].clone() } else { "?" }, .Fresh => "new memory", .Global => "a global", .Static => "static memory", .Unknown => "unknown memory" } for m in made]
             parts.sort()

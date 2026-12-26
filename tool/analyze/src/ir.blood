@@ -215,6 +215,15 @@ pub fn Module.member_at(m: Module, args: Vec<str>) -> Option<(str, u64)> {
     .None
 }
 
+/// The struct that each struct starts with, if it starts with one.
+pub fn Module.first_structs(m: Module, mut out: Map<str, str>) {
+    for c_type in m.types.keys_view() {
+        if !c_type.starts_with("%struct.") { continue }
+        let parts = parts_of(m, c_type)
+        if !parts.is_empty() && parts[0].starts_with("%struct.") { out.insert(c_type[8..c_type.len()].clone(), parts[0][8..parts[0].len()].clone()) }
+    }
+}
+
 /// The struct and the offset in it of what is `offset` bytes into a `c_type`. For a struct inside another it is the inner one.
 pub fn Module.member_in(m: Module, c_type: str, offset: u64) -> Option<(str, u64)> {
     if !c_type.starts_with("%struct.") { return .None }
@@ -326,6 +335,8 @@ pub struct Module {
     /// The named struct types, and each variable with an initial value that holds a function.
     priv types: Map<str, str>
     pub tables: Vec<str>
+    /// The initial value of each variable that starts with a pointer in it, by name.
+    pub starts: Vec<(str, str)>
 }
 
 pub fn Module.parse(move text: str) -> Module {
@@ -337,6 +348,7 @@ pub fn Module.parse(move text: str) -> Module {
     let defined: Map<str, str> = Map.new()
     let types: Map<str, str> = Map.new()
     let tables: Vec<str> = []
+    let starts: Vec<(str, str)> = []
     let (source, dir) = ("", "")
     let at: u64 = 0
     while at < text.len() {
@@ -358,12 +370,16 @@ pub fn Module.parse(move text: str) -> Module {
             let start = std.text.find_sub_in(body, 0, body.len(), " constant ") ?? (std.text.find_sub_in(body, 0, body.len(), " global ") ?? body.len())
             if start < body.len() && !body[0..start].contains(" external") {
                 let from = std.text.find_byte_in(body, start + 1, body.len(), ' ') + 1
-                let end = if body.byte(from) == '[' || body.byte(from) == '{' { rules.bracket_end(body, from) } else if body[from..body.len()].starts_with("<{") { (std.text.find_sub_in(body, from, body.len(), "}>") ?? from) + 2 } else { from }
+                let end = if body.byte(from) == '[' || body.byte(from) == '{' { rules.bracket_end(body, from) } else if body[from..body.len()].starts_with("<{") { (std.text.find_sub_in(body, from, body.len(), "}>") ?? from) + 2 } else if body.byte(from) == '%' { name_end(body, from) } else { from }
                 if end > from { defined.insert(line[0..name_end(line, 0)].clone(), body[from..end].clone()) }
             }
             if start < body.len() && body.contains("ptr @") && body.contains("{ ") {
                 let from = std.text.find_byte_in(body, start + 1, body.len(), ' ') + 1
                 tables.push(body[from..body.len()].clone())
+            }
+            if start < body.len() && body.contains("ptr @") {
+                let from = std.text.find_byte_in(body, start + 1, body.len(), ' ') + 1
+                starts.push((line[0..name_end(line, 0)].clone(), body[from..body.len()].clone()))
             }
             if c_string(line) is .Some(s) { strings.insert(line[0..name_end(line, 0)].clone(), s.clone()) }
         } else if line.starts_with("%") && std.text.find_sub_in(line, 0, line.len(), " = type ") is .Some(is_at) {
@@ -371,7 +387,7 @@ pub fn Module.parse(move text: str) -> Module {
         }
         at = end + 1
     }
-    Module { text, source, dir, metadata, strings, constants, own, defined, functions, types, tables }
+    Module { text, source, dir, metadata, strings, constants, own, defined, functions, types, tables, starts }
 }
 
 priv fn Module.node(m: Module, id: u64) -> view str {

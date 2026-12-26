@@ -53,6 +53,7 @@ pub struct Function {
     pub nulls: Vec<NullPoint> = []
     /// Each pointer written to memory that is not a local variable: what it is, and where it goes.
     pub puts: Vec<Put> = []
+    pub handed: Handed = Handed {}
     /// Memory that it copies as it is: from what, and to where.
     pub copies: Vec<Put> = []
     /// Where its result points, and what it writes, as in `changes.blood`.
@@ -136,6 +137,17 @@ pub struct Graph {
     pub putters: Map<str, Vec<u64>> = Map.new()
     /// The variables that nobody can change, by their names in `terms`.
     pub fixed: Set<str> = Set.new()
+    /// For `lasting.blood`: the names of all functions, what the constants with pointers lead to, what the places that others can
+    /// change start with, and the places whose address goes somewhere.
+    pub code: Set<str> = Set.new()
+    pub led_to: Map<str, Vec<str>> = Map.new()
+    pub starts: Map<str, Vec<str>> = Map.new()
+    pub loose: Set<str> = Set.new()
+    /// The structs behind the pointers in a place, as the code uses them, and the struct that another starts with.
+    pub leads: Map<str, Set<str>> = Map.new()
+    pub firsts: Map<str, str> = Map.new()
+    /// The struct of each member, as `link` got it.
+    pub owners: Map<str, Vec<str>> = Map.new()
     /// Structs that hold no pointer. For a struct that is missing here, nothing is known.
     pub pointer_free: Set<str> = Set.new()
     /// The formulas in the steps of all functions.
@@ -190,7 +202,8 @@ pub fn Graph.find(g: Graph, name: str) -> Option<u64> {
 pub fn Graph.add(mut g: Graph, m: Module, outside: bool) {
     m.pointer_free(mut g.pointer_free)
     for name in m.constants.items_view() { let plain = plain_name(name, 0, name.len()); let _ = g.fixed.insert(if m.own.contains(name) { "$plain ${m.source}" } else { plain }) }
-    m.defined.for_each { name, c_type => let plain = plain_name(name, 0, name.len()); g.arrays.insert(if m.own.contains(name) { "$plain ${m.source}" } else { plain }, size_of(m, c_type).size) }
+    m.defined.for_each { name, c_type => if c_type.starts_with("%") { return }; let plain = plain_name(name, 0, name.len()); g.arrays.insert(if m.own.contains(name) { "$plain ${m.source}" } else { plain }, size_of(m, c_type).size) }
+    g.note_starts(m)
     let lines = m.text.lines()
     let private: Map<str, u64> = Map.new()
     let copies: Map<str, Vec<str>> = Map.new()
@@ -414,6 +427,7 @@ priv fn Graph.note_flow(mut g: Graph, m: Module, private: Map<str, u64>, copies:
     let always = flow.unavoidable()
     f.uses = flow.param_uses(always)
     flow.note_after(m, mut g, mut f)
+    flow.note_handed(m, mut g, mut f)
     let empties = flow.empties()
     f.nulls = flow.null_points()
     let reports = REPORTS.split_whitespace()
