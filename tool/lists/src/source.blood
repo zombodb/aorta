@@ -21,6 +21,8 @@ pub struct Source {
     /// The functions of the header that has `List` itself, and what `learn` finds out about them.
     pub of_lists: Set<str> = Set.new()
     pub same: Map<str, Vec<Same>> = Map.new()
+    /// Functions that return NULL if they get NULL for a parameter, and which one that is.
+    pub gives_back: Map<str, u64> = Map.new()
     /// What is read now is an extension.
     pub outside: bool = false
 }
@@ -65,19 +67,70 @@ pub fn Source.read(mut s: Source, text: str, header: bool) {
     if header && new && s.records.contains("List") { for name in s.public.items_view() { if !before.contains(name) && s.params.contains(name) { s.of_lists.insert(name.clone()) } } }
 }
 
-/// A grammar for yacc: what each rule does is a function of its own, and C follows the rules. Nothing is known of `$1`.
+/// How the names of rules begin.
+pub const OF_A_RULE: str = "rule of grammar "
+/// A grammar for yacc: each rule is a function, called once for each of its actions, and C follows the rules. `$$ = x` returns `x`, and `$2` is what the
+/// rule of the second symbol returned.
 pub fn Source.read_grammar(mut s: Source, text: str) {
     let parts = text.split("\n%%")
     if parts.len() < 2 { return }
     if parts.len() > 2 { s.read(parts[2], false) }
+    // Another grammar may have rules of the same names.
+    let own = "$OF_A_RULE${s.functions.len()}_"
+    let types = types_of_symbols(tokens(parts[0]))
+    for name in types.keys_view() { s.results.insert("$own$name", types.lookup(name) ?? Type { name: "void", stars: 0 }); s.params.insert("$own$name", []) }
     let t = tokens(parts[1])
+    let (rule, symbols, acted, i): (str, Vec<str>, bool, u64) = ("", [], false, 0)
+    while i < t.len() {
+        let w = t[i].text.clone()
+        if w == "{" {
+            let end = past(t, i, t.len())
+            s.functions.push(Function { name: "$own$rule", params: [], result: (types.lookup(rule) ?? Type { name: "void", stars: 0 }), body: action(t[i..end], own, rule, symbols, types) })
+            // One in the middle of a rule counts as a symbol.
+            symbols.push(""); acted = true
+            i = end
+            continue
+        }
+        if w == "|" || w == ";" {
+            // No action is `$$ = $1`.
+            if !acted && symbols.len() > 0 && types.contains(rule) { s.functions.push(Function { name: "$own$rule", params: [], result: types.lookup(rule) ?? Type { name: "void", stars: 0 }, body: action(tokens("{ $$$$ = $1; }"), own, rule, symbols, types) }) }
+            symbols = []; acted = false
+            if w == ";" { rule = "" }
+        }
+        else if i + 1 < t.len() && t[i + 1].text == ":" { rule = w; symbols = []; acted = false; i += 1 }
+        else if w == "%" { i += if i + 1 < t.len() && t[i + 1].text == "prec" { 2 } else { 1 } }
+        else { symbols.push(w); acted = false }
+        i += 1
+    }
+}
+/// `%type <list> a b`, where `list` is in the `%union`.
+priv fn types_of_symbols(t: [Token]) -> Map<str, Type> {
+    let (union, out): (Map<str, Type>, Map<str, Type>) = (Map.new(), Map.new())
+    for i in 0..t.len() {
+        if t[i].text != "%" || i + 4 >= t.len() { continue }
+        if t[i + 1].text == "union" { for d in fields_in(t, i + 2, past(t, i + 2, t.len())) { union.insert(d.name.clone(), d.typ.clone()) } }
+        if t[i + 1].text == "type" && t[i + 2].text == "<" { if union.lookup(t[i + 3].text) is .Some(typ) {
+            let j = i + 5
+            while j < t.len() && t[j].text != "%" { out.insert(t[j].text.clone(), typ.clone()); j += 1 }
+        } }
+    }
+    out
+}
+/// What a rule does, in C.
+priv fn action(t: [Token], own: str, rule: str, symbols: Vec<str>, types: Map<str, Type>) -> Vec<Token> {
+    let out: Vec<Token> = []
     let i: u64 = 0
     while i < t.len() {
-        if t[i].text != "{" { i += 1; continue }
-        let end = past(t, i, t.len())
-        s.functions.push(Function { name: "a rule of the grammar", params: [], result: Type { name: "void", stars: 0 }, body: [x.clone() for x in t[i..end]] })
-        i = end
+        if t[i].text != "$" || i + 2 >= t.len() { out.push(t[i].clone()); i += 1; continue }
+        let whole = t[i + 1].text == "$"
+        if whole && t[i + 2].text == "=" { out.push(Token { text: "return", first: false }); i += 3; continue }
+        let name = if whole { rule.clone() } else { let n = std.num.parse_u64(t[i + 1].text) ?? 0; if n > 0 && n <= symbols.len() { symbols[n - 1].clone() } else { "" } }
+        // Of a word, which has no rule, nothing is known.
+        if types.contains(name) { for w in ["$own$name", "(", ")"] { out.push(Token { text: w.clone(), first: false }) } }
+        else { out.push(t[i].clone()); out.push(t[i + 1].clone()) }
+        i += 2
     }
+    out
 }
 
 priv fn Source.statement(mut s: Source, t: [Token], from: u64, to: u64, header: bool) {

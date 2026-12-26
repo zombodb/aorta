@@ -61,6 +61,8 @@ So it can still be wrong for about one in 70 (95 % confidence).
 
 That was before the program looked at NULL, single nodes, callbacks and the grammar. Of the 241 lines that are new or different since, 34 picked at random were compared with the C code: 31 are the same, 3 say less, and none is wrong.
 
+Of 25 others, picked at random with only their NULLs in mind, one was wrong: `TableFunc.ns_names` had no `or NULL`. So all places in 18.7 that write `NULL` into a list, or that compare an element with it, were looked at. The rules that came of it are those for `c ? a : NULL`, for functions that return NULL if they get one, and for the grammar, whose rules are read as functions. The names in statements are `String *` since then, not `Node *`: they were compared with `gram.y`.
+
 `or NULL` is often too careful. `OpExpr.args` has it though nothing puts a NULL there: one reader, in PL/pgSQL, looks out for it.
 
-It does not see what the grammar puts into lists, macros, and what comes out of a list that was cast to something else before. It finds a NULL only where somebody writes `NULL` or compares an element with it.
+It does not see what macros put into lists, and what comes out of a list that was cast to something else before. It finds a NULL only where somebody writes `NULL` or compares an element with it, and not what a function returns for reasons of its own.

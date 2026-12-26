@@ -46,7 +46,7 @@ const HEADER: str = """
     typedef struct Append { Plan plan; List *subplans; List *names pg_node_attr(ignore); } Append;
     typedef struct RelationData { int id; } RelationData;
     typedef struct RelationData *Relation;
-    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; List *holes; List *whole; List *firsts; } Query;
+    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; List *holes; List *whole; List *firsts; List *cases; List *checked; List *named; List *states; List *sure; List *either; List *later; List *known; } Query;
     extern List *names_of(Query *q, List *plans);
     extern List *rels_of(void);
     extern List *given(List *private);
@@ -91,6 +91,21 @@ const CODE: str = """
     void setup(Routine *r, Query *q) { if (r) q->limit = NULL; else q->shared = lappend(NIL, makeNode(Var)); use_hook = user; r->walk = user; r->own = user; r->walk(q->rtable); (*use_hook) (q->rtable); }
     void gaps(Query *q) { foreach(lc, q->rtable) { Var *v = lfirst(lc); if (!v->no) lfirst(lc) = v; } q->gaps = lappend(q->gaps, NULL); q->gaps = lappend(q->gaps, makeNode(Var)); foreach_node(Var, v, q->gaps) use(v); }
     void holes(Query *q) { Var *v; if (q->no) v = makeNode(Var); else v = NULL; q->holes = lappend(q->holes, v); q->holes = list_concat(q->holes, q->whole); foreach_node(Var, w, q->whole) use(w); }
+    void cases(Query *q) { Var *v; Var *w;
+        foreach(lc, q->firsts) { switch (q->no) { case 1: v = NULL; break; case 2: v = makeNode(Var); break; } q->cases = lappend(q->cases, v); }
+        if (q->no) { w = NULL; } else w = makeNode(Var);
+        if (!w) return;
+        q->checked = lappend(q->checked, w); w = NULL; w = makeNode(Var); q->checked = lappend(q->checked, w); }
+    void either(Query *q, Var *v) { Var *w = q->no ? v : NULL; q->either = lappend(q->either, q->no ? makeNode(Var) : NULL); q->later = lappend(q->later, w); }
+    void known(Query *q) { foreach(lc, q->known) { Var *v = lfirst_node(Var, lc); int n = v ? v->varno : 0; } }
+    Plan *state_of(Var *v, int flags) { if (v == NULL) return NULL; return makeNode(Plan); }
+    void states(Query *q) { foreach(lc, q->gaps) { Var *v = lfirst(lc); Plan *p; p = state_of(v, 0); q->states = lappend(q->states, p); } }
+    void named(Query *q) { char *name = NULL; char *other = NULL; foreach(lc, q->firsts) {
+        if (q->no) name = "a"; else if (q->some) name = NULL;
+        if (name) { use(name); }
+        q->named = lappend(q->named, name);
+        if (q->both) other = "b";
+        if (q->both) q->sure = lappend(q->sure, other); } }
     void firsts(Query *q) { Var *v = (Var *) linitial(q->firsts); if (v == NULL) return; use(v); }
     void asker(List *vars) { foreach(lc, vars) { Var *v = (Var *) lfirst(lc); if (v == NULL) continue; } }
     void kinds(Query *q) {
@@ -116,7 +131,7 @@ fn read() -> Map<str, str> {
     s.outside = true
     s.read("void ext(Query *q) { q->theirs = lappend(q->theirs, makeNode(Var)); foreach_node(Var, v, q->theirs) use(v); foreach_node(Var, v, q->shared) use(v); }", false)
     s.outside = false
-    s.read_grammar("%token X\n%%\nstmt: SELECT expr { Query *n = makeNode(Query); n->parsed = $2; $$ = (Node *) n; } ;\n%%\nstatic int more(void) { return 1; }\n")
+    s.read_grammar("%token X\n%%\nstmt: SELECT expr { Query *n = makeNode(Query); n->parsed = $2; $$$$ = (Node *) n; } ;\n%%\nstatic int more(void) { return 1; }\n")
     s.learn()
     s.public_answers(s.evidence())
 }
@@ -145,11 +160,59 @@ test "a single node" {
     // The parser puts in something else than the planner.
     assert all.lookup("Query.parsed") == .Some("")
 }
+test "a rule of the grammar is a function" {
+    let s = Source {}
+    s.read(LISTS, true)
+    s.read(HEADER, true)
+    s.read("typedef struct Stmt { NodeTag type; List *names; List *args; List *mixed; } Stmt;", true)
+    s.read(LISTS_CODE, false)
+    s.read("""
+    void run(Stmt *n) {
+        foreach(lc, n->names) { String *x = lfirst(lc); use(x->sval); }
+        foreach(lc, n->args) { Var *x = lfirst(lc); use(x->no); }
+        foreach(lc, n->mixed) { Node *x = lfirst(lc); use(x); }
+    }
+    """, false)
+    s.read_grammar("""
+%union { int ival; char *str; List *list; Node *node; }
+%type <list> names args pair mixed
+%type <node> name var either
+%token <str> WORD
+%%
+stmt: WORD names '(' args ')' mixed { Stmt *n = makeNode(Stmt); n->names = $2; n->args = $4; n->mixed = $6; } ;
+names: name { $$$$ = list_make1($1); } | names ',' name { $$$$ = lappend($1, $3); } ;
+name: WORD { $$$$ = (Node *) makeNode(String); } ;
+args: pair | { $$$$ = NIL; } ;
+pair: var { $$$$ = list_make2(NULL, $1); } ;
+var: WORD { use($1); } WORD { $$$$ = (Node *) makeNode(Var); } ;
+mixed: either { $$$$ = list_make1($1); } ;
+either: name | var ;
+%%
+""")
+    s.learn()
+    let e = s.evidence()
+    let all = s.public_answers(e)
+    // `run` has three variables of one name.
+    assert (all.lookup("Stmt.names") ?? "none") == "String *"
+    // `args: pair` has no action, which is `$$ = $1`.
+    assert (all.lookup("Stmt.args") ?? "none") == "Var * or NULL"
+    assert (all.lookup("Stmt.mixed") ?? "none") == "Node *"
+}
 test "NULL among the elements" {
     let all = read()
     assert all.lookup("Query.gaps") == .Some("Var * or NULL") && all.lookup("asker(vars)") == .Some("Var * or NULL") && all.lookup("Query.rtable") == .Some("Var *")
     // A NULL goes on with the list that it is in, and not back to where the others come from. Whoever asks if there is a first says nothing of NULLs.
     assert all.lookup("Query.holes") == .Some("Var * or NULL") && all.lookup("Query.whole") == .Some("Var *") && all.lookup("Query.firsts") == .Some("Var *")
+    // A NULL from one branch gets as far as the first `if` that looks at it.
+    assert (all.lookup("Query.cases") ?? "none") == "Node * or NULL"
+    assert all.lookup("Query.checked") == .Some("Node *")
+    assert all.lookup("Query.named") == .Some("char * or NULL") && all.lookup("Query.sure") == .Some("char *")
+    // One of two, and a reader who knows the kind of node.
+    assert (all.lookup("Query.either") ?? "none").ends_with(" or NULL")
+    assert (all.lookup("Query.later") ?? "none").ends_with(" or NULL")
+    assert (all.lookup("Query.known") ?? "none").ends_with(" or NULL")
+    // A function that gives NULL for a NULL passes it on, and not the type.
+    assert all.lookup("Query.states") == .Some("Node * or NULL")
 }
 test "a callback gets what its caller has, whatever the function behind it makes of that" {
     let all = read()

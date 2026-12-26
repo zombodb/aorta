@@ -30,11 +30,15 @@ priv fn Evidence.link(mut e: Evidence, a: str, b: str) {
     all.insert(a.clone())
     e.next.insert(b.clone(), all)
 }
-/// The same, but `b` learns nothing from `a`.
-priv fn Evidence.hand(mut e: Evidence, a: str, b: str) {
+/// Only the NULLs of `b` get to `a`.
+priv fn Evidence.pass(mut e: Evidence, a: str, b: str) {
     let to = e.goes.remove(b) ?? Set.new()
     to.insert(a.clone())
     e.goes.insert(b.clone(), to)
+}
+/// The same as `link`, but `b` learns nothing from `a`.
+priv fn Evidence.hand(mut e: Evidence, a: str, b: str) {
+    e.pass(a, b)
     let all = e.next.remove(a) ?? Set.new()
     all.insert(b.clone())
     e.next.insert(a.clone(), all)
@@ -221,11 +225,17 @@ pub fn Source.study(s: Source, n: u64, alone: bool, mut e: Evidence) {
         if !k.list.is_empty() || alone { e.link("$n:${f.params[i].name}", "${f.name}($i)") }
         if !k.node.is_empty() { e.link(k.node, "@${f.name}($i)") }
     }
+    // A name that is declared again in an inner block: where that begins, and where the other type is back.
+    let again: Vec<(u64, str, Type)> = []
     let from: u64 = 1
     for i in 1..t.len() {
         let w = t[i].text
         if w == "{" || w == "}" { from = i + 1 }
-        if w == ";" { for d in declared(t, from, i) { if d.typ.name != "return" && d.typ.name != "goto" && !r.vars.contains(d.name) { r.vars.insert(d.name.clone(), d.typ.clone()) } }; from = i + 1 }
+        if w == ";" { for d in declared(t, from, i) {
+            if ["return", "goto", "else", "do", "case"].any({ w => w == d.typ.name }) { continue }          // `else x = 1;`
+            if r.vars.lookup(d.name) is .Some(other) { if other != d.typ { again.push((from, d.name.clone(), d.typ.clone())); again.push((end_of_block(t, i), d.name.clone(), other.clone())) } }
+            else { r.vars.insert(d.name.clone(), d.typ.clone()) }
+        }; from = i + 1 }
         if (w == "foreach_node" || w == "foreach_ptr") && i + 4 < t.len() { r.vars.insert(t[i + 4].text.clone(), Type { name: t[i + 2].text.clone(), stars: 1 }) }
         if w == "=" && t[i - 1].is_name() { r.given.insert(t[i - 1].text.clone(), (r.given.lookup(t[i - 1].text) ?? 0) + 1) }
     }
@@ -238,6 +248,7 @@ pub fn Source.study(s: Source, n: u64, alone: bool, mut e: Evidence) {
     sure = 0
     for i in 1..t.len() {
         let w = t[i].text.clone()
+        for (at, name, typ) in again { if at == i { r.vars.insert(name.clone(), typ.clone()) } }
         if w == "Assert" && i + 1 < t.len() { sure = past(t, i + 1, t.len()) }
         if w == "=" { s.assigned(r, t, i, mut e) }
         if w == "return" {
@@ -349,35 +360,151 @@ priv fn Source.puts(s: Source, home: str, r: Reader, t: [Token], p: Part, mut e:
     let k = s.known(r, t, p)
     let q = unwrapped(t, p)
     if q.to - q.from == 1 && t[q.from].text == "NULL" { e.may_be_null(home); return }
-    // `else x = NULL;`, and later `lappend(list, x)`.
-    if q.to - q.from == 1 { for j in 2..q.from {
-        if t[j].text != t[q.from].text || t[j + 1].text != "=" || t[j + 2].text != "NULL" { continue }
-        // Somebody has looked at it or changed it in between.
-        if t[j + 3..q.from].any({ x => x.text == t[j].text }) { continue }
-        let from = j - 1
-        while from > 1 && t[from].text != "{" && t[from].text != "}" && t[from].text != "else" { from -= 1 }
-        if t[from].text == "else" || t[from].text == "{" && t[from - 1].text == "else" { e.may_be_null(home) }
+    // `r->name ? makeString(r->name) : NULL`
+    if choice(t, q) is .Some((yes, no)) { s.puts(home, r, t, yes, mut e); s.puts(home, r, t, no, mut e); return }
+    // `lappend(result, ExecInitExpr(lfirst(l), parent))`: where the one list has a NULL, so has the other.
+    let made = given_last(t, q)
+    if made.to - made.from > 2 && t[made.from + 1].text == "(" { if s.gives_back.lookup(t[made.from].text) is .Some(k) {
+        let a = arguments(t, made.from + 1, made.to)
+        if k < a.len() { let from = s.taken_from(r, t, a[k]); if from != "" { e.pass(home, from) } }
     } }
+    // `x = NULL;` in one branch, and `lappend(list, x)` after it.
+    if q.to - q.from == 1 { for j in 2..q.from {
+        if t[j].text != t[q.from].text || t[j + 1].text != "=" || t[j - 1].text == "." || t[j - 1].text == "->" { continue }
+        let end = end_of_value(t, j + 2)
+        if end >= q.from { continue }
+        let given = Part { from: j + 2, to: end }
+        let null = is_null(t, given) || if choice(t, unwrapped(t, given)) is .Some((yes, no)) { is_null(t, yes) || is_null(t, no) } else { false }
+        if null && stays(t, t[j].text, end + 1, q.from, []) { e.may_be_null(home) }
+    } }
+    // A rule of the grammar that returns a `Node *` returns what its actions make.
+    if k.node.starts_with("@$OF_A_RULE") { e.hand(home, k.node); return }
     if !k.within.is_empty() { e.link(home, k.within) } else { e.say(home, pointer(k.typ), false) }
 }
-/// A variable that only ever has an element of a list, in a loop over that, and that is compared with NULL.
+/// The list from which something is an element: `lfirst(l)`, or a variable that got that last.
+priv fn Source.taken_from(s: Source, r: Reader, t: [Token], p: Part) -> str {
+    let p = given_last(t, p)
+    if p.from < p.to && t[p.from].text == "(" { let after = past(t, p.from, p.to); if cast_in(t, p.from, after) is .Some(_) { return s.taken_from(r, t, Part { from: after, to: p.to }) } }
+    if p.to - p.from < 2 { "" } else { s.known(r, t, p).within }
+}
+/// What a variable got last before `p`, or `p` itself if it is something else.
+priv fn given_last(t: [Token], p: Part) -> Part {
+    let p = unwrapped(t, p)
+    if p.to - p.from != 1 { return p }
+    let i = p.from
+    while i > 1 {
+        i -= 1
+        if t[i].text != t[p.from].text || t[i + 1].text != "=" || t[i - 1].text == "->" || t[i - 1].text == "." { continue }
+        let end = end_of_value(t, i + 2)
+        return if end < p.from { given_last(t, Part { from: i + 2, to: end }) } else { p }
+    }
+    p
+}
+/// Where what is assigned from `from` on ends.
+priv fn end_of_value(t: [Token], from: u64) -> u64 {
+    let end = from
+    while end < t.len() && t[end].text != ";" && t[end].text != "," { end = if t[end].text == "(" { past(t, end, t.len()) } else { end + 1 } }
+    end
+}
+priv fn is_null(t: [Token], p: Part) -> bool { let p = unwrapped(t, p); p.to == p.from + 1 && t[p.from].text == "NULL" }
+/// The two sides of `c ? a : b`.
+priv fn choice(t: [Token], p: Part) -> Option<(Part, Part)> {
+    let (i, asked, depth): (u64, u64, u64) = (p.from, 0, 0)
+    while i < p.to {
+        let w = t[i].text.clone()
+        if w == "(" { i = past(t, i, p.to); continue }
+        if w == "?" { if asked == 0 { asked = i } else { depth += 1 } }
+        if w == ":" && asked > 0 { if depth == 0 { return .Some((Part { from: asked + 1, to: i }, Part { from: i + 1, to: p.to })) }; depth -= 1 }
+        i += 1
+    }
+    .None
+}
+/// Whether the NULL that the variable `x` has at `from` can still be in it at `to`, further down, on one of the ways.
+/// `not`: conditions that do not hold on this way.
+priv fn stays(t: [Token], x: str, from: u64, to: u64, not: Vec<str>) -> bool {
+    let i = from
+    let not = not.clone()
+    let ended = true
+    while i < to {
+        // The end of a branch: the others are not for it.
+        if ended && t[i].text == "else" { i = past_statement(t, i + 1); continue }
+        let w = t[i].text.clone()
+        ended = w == ";" || w == "}"
+        if w == "return" || w == "continue" || w == "goto" || w == "ERROR" { return false }
+        if w == "break" { i = end_of_switch(t, i); ended = false; continue }
+        if w == x && t[i - 1].text != "." && t[i - 1].text != "->" && (t[i + 1].text == "=" || t[i + 1].text == "->") { return false }
+        if w == "Assert" && t[i + 1].text == "(" && t[i + 2].text == x { return false }
+        if w == "if" && t[i + 1].text == "(" {
+            let body = past(t, i + 1, t.len())
+            let behind = past_statement(t, body)
+            let other = if behind < t.len() && t[behind].text == "else" { behind + 1 } else { behind }
+            // `if (x)` and `if (x && ..)` do nothing for a NULL. `if (!x)` is for it. Any other `if` may do it or not.
+            let has_it = t[i + 2].text == x && (t[i + 3].text == ")" || t[i + 3].text == "&&" || t[i + 3].text == "!=" && t[i + 4].text == "NULL")
+            let has_none = t[i + 2].text == "!" && t[i + 3].text == x || t[i + 2].text == x && t[i + 3].text == "==" && t[i + 4].text == "NULL"
+            let condition = std.text.join([a.text.clone() for a in t[i + 1..body]], " ")
+            if to >= body && to < behind { if has_it || not.contains(condition) { return false }; i = body; continue }
+            if !has_it && !not.contains(condition) && stays(t, x, body, to, not) { return true }
+            if has_none { return false }
+            not.push(condition)
+            i = other
+            ended = false
+            continue
+        }
+        i += 1
+    }
+    i == to
+}
+/// Behind the statement that begins at `from`.
+priv fn past_statement(t: [Token], from: u64) -> u64 {
+    let i = from
+    if i < t.len() && t[i].text == "{" { return past(t, i, t.len()) }
+    if i < t.len() && ["if", "while", "for", "foreach", "switch"].any({ w => w == t[i].text }) {
+        let end = past_statement(t, past(t, i + 1, t.len()))
+        while end < t.len() && t[end].text == "else" { end = past_statement(t, end + 1) }
+        return end
+    }
+    while i < t.len() && t[i].text != ";" { i = if t[i].text == "(" || t[i].text == "{" { past(t, i, t.len()) } else { i + 1 } }
+    i + 1
+}
+/// The `}` of the block that `from` is in.
+priv fn end_of_block(t: [Token], from: u64) -> u64 {
+    let i = from
+    while i < t.len() && t[i].text != "}" { i = if t[i].text == "{" { past(t, i, t.len()) } else { i + 1 } }
+    i
+}
+/// Behind the block that a `break` at `from` leaves: that of a `switch` or a loop.
+priv fn end_of_switch(t: [Token], from: u64) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i > 0 {
+        i -= 1
+        if t[i].text == "}" { depth += 1 }
+        if t[i].text != "{" { continue }
+        if depth > 0 { depth -= 1; continue }
+        // Before the brace is what the block belongs to: `switch (x)`, `if (x)`, or `else`.
+        let open = i
+        if i > 0 && t[i - 1].text == ")" { let n: u64 = 0; while open > 0 { open -= 1; if t[open].text == ")" { n += 1 } else if t[open].text == "(" { n -= 1; if n == 0 { break } } } }
+        if open > 0 && open < i && t[open - 1].text != "if" { return past(t, i, t.len()) }
+    }
+    t.len()
+}
+/// A variable that only ever has an element of a list, in a loop over that or by its number, and that is compared with NULL.
 priv fn Source.looks_out(s: Source, r: Reader, t: [Token], i: u64, mut e: Evidence) {
     if i + 3 >= t.len() || !t[i].is_name() || t[i + 1].text != "=" || r.given.lookup(t[i].text) != .Some(1) || t[i - 1].text == "->" || t[i - 1].text == "." { return }
-    let end = i + 2
-    while end < t.len() && t[end].text != ";" && t[end].text != "," { end = if t[end].text == "(" { past(t, end, t.len()) } else { end + 1 } }
-    let from = i + 2
+    let (from, end) = (i + 2, end_of_value(t, i + 2))
     if t[from].text == "(" { let past_cast = past(t, from, end); if past_cast < end && cast_in(t, from, past_cast) is .Some(_) { from = past_cast } }
-    let within = s.known(r, t, Part { from, to: end }).within
+    let node = t[from].text == "lfirst_node" || t[from].text == "list_nth_node"
+    let within = if node { let a = arguments(t, from + 1, end); if a.len() < 2 { "" } else if t[from].text == "lfirst_node" { s.list_of_cell(r, t, a[1]) } else { s.known(r, t, a[1]).list } } else { s.known(r, t, Part { from, to: end }).within }
     if within.is_empty() { return }
     // Whoever takes the first by `linitial` asks for something else: whether there is one.
-    if t[from].text != "lfirst" { return }
+    if !node && t[from].text != "lfirst" && t[from].text != "list_nth" { return }
     let name = t[i].text.clone()
     let found = false
     for j in end..t.len() - 1 {
         if t[j].text != name { continue }
         let (a, b) = (t[j - 1].text.clone(), t[j + 1].text.clone())
         let compared = (b == "==" || b == "!=") && j + 2 < t.len() && t[j + 2].text == "NULL"
-        let asked = a == "!" && (b == ")" || b == "&&" || b == "||") || (a == "&&" || a == "||") && (b == ")" || b == "&&" || b == "||") || a == "(" && (b == "&&" || b == "||") || a == "(" && b == ")" && t[j - 2].text == "if"
+        let asked = a == "!" && (b == ")" || b == "&&" || b == "||") || (a == "&&" || a == "||") && (b == ")" || b == "&&" || b == "||") || a == "(" && (b == "&&" || b == "||") || a == "(" && b == ")" && t[j - 2].text == "if" || b == "?" && (a == "=" || a == "(" || a == "," || a == "return")
         if compared || asked { found = true; break }
     }
     if found { e.looked.insert(within, e.now.clone()) }
@@ -462,6 +589,7 @@ priv fn Source.elements_in(s: Source, r: Reader, t: [Token], p: Part) -> str {
 pub const RESULT: u64 = 1000
 /// Works out the functions that are declared where `List` itself is: which of their lists have the same elements. They call each other, so each round knows more.
 pub fn Source.learn(mut s: Source) {
+    for f in s.functions { if f.null_for_null() is .Some(k) { s.gives_back.insert(f.name.clone(), k) } }
     let own = [n for n in 0..s.functions.len() if s.of_lists.contains(s.functions[n].name)]
     for _ in 0..4 {
         for n in own {
@@ -488,6 +616,20 @@ pub fn Source.learn(mut s: Source) {
             s.same.insert(f.name.clone(), groups)
         }
     }
+}
+
+/// The parameter for which a NULL gives a NULL: `if (node == NULL) return NULL;`.
+priv fn Function.null_for_null(f: Function) -> Option<u64> {
+    let t = f.body.view_of()
+    for i in 0..t.len() {
+        if t[i].text != "if" || i + 8 >= t.len() || t[i + 1].text != "(" { continue }
+        let name = if t[i + 2].text == "!" && t[i + 4].text == ")" { t[i + 3].text.clone() } else if t[i + 3].text == "==" && t[i + 4].text == "NULL" && t[i + 5].text == ")" { t[i + 2].text.clone() } else { continue }
+        let k = f.params.find_index({ p => p.name == name }) ?? continue
+        let then = past(t, i + 1, t.len())
+        if t[then].text == "{" { then += 1 }
+        if t[then].text == "return" && t[then + 1].text == "NULL" { return .Some(k) }
+    }
+    .None
 }
 
 /// Whether a function takes the elements of its list for pointers. It may do so only if one of its parameters is true.

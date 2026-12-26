@@ -18,7 +18,7 @@
 15 16 17 18 19	AggState.aggs	Aggref *
 15 16 17 18 19	AggState.all_grouped_cols	int
 15 16 17 18 19	AggState.hash_batches	HashAggBatch *
-15 16 17 18 19	AggStatePerAggData.aggdirectargs	ExprState *
+15 16 17 18 19	AggStatePerAggData.aggdirectargs	ExprState * or NULL
 15 16 17 18 19	AggTransInfo.args	Node *
 15 16 17 18 19	Aggref.aggargtypes	Oid
 15 16 17 18 19	Aggref.aggdirectargs	Node *
@@ -37,7 +37,7 @@
 15 16 17 18 19	AggregateCreate(aggtransfnName)	Node *
 15 16 17 18 19	AggregateCreate(parameterDefaults)	Node *
 15 16 17 18 19	Alias.colnames	Node *
-15 16 17 18 19	AlterCollationStmt.collname	Node *
+15 16 17 18 19	AlterCollationStmt.collname	String *
 15 16 17 18 19	AlterDatabaseStmt.options	DefElem *
 15 16 17 18 19	AlterDefaultPrivilegesStmt.options	DefElem *
 15 16 17 18 19	AlterDomainAddConstraint(names)	String *
@@ -61,13 +61,13 @@
 17 18 19	AlterReplicationSlotCmd.options	DefElem *
 15 16 17 18 19	AlterRoleStmt.options	DefElem *
 15 16 17 18 19	AlterSeqStmt.options	DefElem *
-15 16 17 18 19	AlterStatsStmt.defnames	Node *
+15 16 17 18 19	AlterStatsStmt.defnames	String *
 15 16 17 18 19	AlterSubscriptionStmt.options	DefElem *
 15 16 17 18 19	AlterSubscriptionStmt.publication	String *
-15 16 17 18 19	AlterTSConfigurationStmt.cfgname	Node *
+15 16 17 18 19	AlterTSConfigurationStmt.cfgname	String *
 15 16 17 18 19	AlterTSConfigurationStmt.dicts	List *
 15 16 17 18 19	AlterTSConfigurationStmt.tokentype	String *
-15 16 17 18 19	AlterTSDictionaryStmt.dictname	Node *
+15 16 17 18 19	AlterTSDictionaryStmt.dictname	String *
 15 16 17 18 19	AlterTSDictionaryStmt.options	DefElem *
 15 16 17 18 19	AlterTableGetLockLevel(cmds)	AlterTableCmd *
 15 16 17 18 19	AlterTableGetRelOptionsLockLevel(defList)	DefElem *
@@ -92,7 +92,7 @@
 15 16 17 18 19	ArrayExpr.elements	Node *
 15 16 17 18 19	BaseBackupCmd.options	DefElem *
 15 16 17 18 19	BeginCopyFrom(attnamelist)	Node *
-15 16 17 18 19	BeginCopyFrom(options)	Node *
+15 16 17 18 19	BeginCopyFrom(options)	DefElem *
 15 16 17 18 19	BeginCopyTo(attnamelist)	Node *
 15 16 17 18 19	BeginCopyTo(options)	DefElem *
 15 16 17 18 19	BitmapAnd.bitmapplans	Plan *
@@ -121,7 +121,7 @@
 15 16 17 18 19	CachedPlanSource.query_list	Node *
 15 16 17 18 19	CachedPlanSource.relationOids	Oid
 15 16 17 18 19	CallStmt.outargs	Node *
-15 16 17 18 19	CaseExpr.args	Node *
+15 16 17 18 19	CaseExpr.args	CaseWhen *
 15 16 17 18 19	CheckAttributeType(containing_rowtypes)	Oid
 15 16 17 18 19	CheckIndexCompatible(attributeList)	IndexElem *
 15 16 17 18 19	CheckIndexCompatible(exclusionOpNames)	List *
@@ -133,8 +133,9 @@
 15 16 17 18 19	ChoosePortalStrategy(stmts)	Node *
 15 16 17 18	ClusterStmt.params	DefElem *
 15 16 17 18 19	CoalesceExpr.args	Node *
-15 16 17 18 19	CollateClause.collname	Node *
+15 16 17 18 19	CollateClause.collname	String *
 15 16 17 18 19	ColumnDef.constraints	Constraint *
+15 16 17 18 19	ColumnDef.fdwoptions	DefElem *
 15 16 17 18 19	ColumnRef.fields	Node *
 16 17 18 19	CombineRangeTables(src_perminfos)	RTEPermissionInfo *
 16 17 18 19	CombineRangeTables(src_rtable)	RangeTblEntry *
@@ -144,6 +145,7 @@
 15 16 17 18 19	CommonTableExpr.ctecoltypes	Oid
 15 16 17 18 19	CommonTableExpr.ctecoltypmods	int
 15 16 17 18 19	CompleteCachedPlan(querytree_list)	Node *
+15 16 17 18 19	CompositeTypeStmt.coldeflist	Node *
 15 16 17 18 19	Constraint.exclusions	List *
 15 16 17 18 19	Constraint.fk_attrs	String *
 15 16 17 18 19	Constraint.fk_del_set_cols	String *
@@ -151,7 +153,7 @@
 15 16 17 18 19	Constraint.keys	String *
 15 16 17 18 19	Constraint.old_conpfeqop	Oid
 15 16 17 18 19	Constraint.options	DefElem *
-15 16 17 18 19	Constraint.pk_attrs	String *
+15 16 17 18 19	Constraint.pk_attrs	String * or NULL
 15 16 17 18 19	ConstraintsSetStmt.constraints	RangeVar *
 15 16 17 18 19	CopyFormatOptions.convert_select	String *
 15 16 17 18 19	CopyFormatOptions.force_notnull	String *
@@ -163,45 +165,45 @@
 15 16 17 18 19	CopyGetAttnums()	int
 15 16 17 18 19	CopyGetAttnums(attnamelist)	String *
 15 16 17 18 19	CopyStmt.attlist	Node *
-15 16 17 18 19	CopyStmt.options	Node *
-15 16 17 18 19	CreateAmStmt.handler_name	Node *
-15 16 17 18 19	CreateConversionStmt.conversion_name	Node *
-15 16 17 18 19	CreateConversionStmt.func_name	Node *
+15 16 17 18 19	CopyStmt.options	DefElem *
+15 16 17 18 19	CreateAmStmt.handler_name	String *
+15 16 17 18 19	CreateConversionStmt.conversion_name	String *
+15 16 17 18 19	CreateConversionStmt.func_name	String *
 15 16 17 18 19	CreateDecodingContext(output_plugin_options)	DefElem *
 15 16 17 18 19	CreateDomainStmt.constraints	Node *
-15 16 17 18 19	CreateDomainStmt.domainname	Node *
-15 16 17 18 19	CreateEnumStmt.typeName	Node *
+15 16 17 18 19	CreateDomainStmt.domainname	String *
+15 16 17 18 19	CreateEnumStmt.typeName	String *
 15 16 17 18 19	CreateEnumStmt.vals	String *
-15 16 17 18 19	CreateEventTrigStmt.funcname	Node *
+15 16 17 18 19	CreateEventTrigStmt.funcname	String *
 15 16 17 18 19	CreateEventTrigStmt.whenclause	DefElem *
 15 16 17 18 19	CreateExtensionStmt.options	DefElem *
 15 16 17 18 19	CreateFdwStmt.func_options	DefElem *
 15 16 17 18 19	CreateFdwStmt.options	DefElem *
 15 16 17 18 19	CreateForeignServerStmt.options	DefElem *
 15 16 17 18 19	CreateForeignTableStmt.options	DefElem *
-15 16 17 18 19	CreateFunctionStmt.funcname	Node *
+15 16 17 18 19	CreateFunctionStmt.funcname	String *
 15 16 17 18 19	CreateFunctionStmt.options	DefElem *
 15 16 17 18 19	CreateFunctionStmt.parameters	Node *
 15 16 17 18 19	CreateOpClassItem.class_args	TypeName *
 15 16 17 18 19	CreateOpClassItem.order_family	String *
 15 16 17 18 19	CreateOpClassStmt.items	CreateOpClassItem *
-15 16 17 18 19	CreateOpClassStmt.opclassname	Node *
+15 16 17 18 19	CreateOpClassStmt.opclassname	String *
 15 16 17 18 19	CreateOpClassStmt.opfamilyname	String *
-15 16 17 18 19	CreateOpFamilyStmt.opfamilyname	Node *
-15 16 17 18 19	CreatePLangStmt.plhandler	Node *
-15 16 17 18 19	CreatePLangStmt.plinline	Node *
+15 16 17 18 19	CreateOpFamilyStmt.opfamilyname	String *
+15 16 17 18 19	CreatePLangStmt.plhandler	String *
+15 16 17 18 19	CreatePLangStmt.plinline	String *
 15 16 17 18 19	CreatePLangStmt.plvalidator	Node *
 15 16 17 18 19	CreatePolicyStmt.roles	RoleSpec *
 15 16 17 18 19	CreatePublicationStmt.options	DefElem *
 15 16 17 18 19	CreatePublicationStmt.pubobjects	PublicationObjSpec *
 15 16 17 18 19	CreateRangeStmt.params	DefElem *
-15 16 17 18 19	CreateRangeStmt.typeName	Node *
+15 16 17 18 19	CreateRangeStmt.typeName	String *
 15 16 17 18 19	CreateReplicationSlotCmd.options	DefElem *
 15 16 17 18 19	CreateRoleStmt.options	DefElem *
 15 16 17 18 19	CreateSchemaStmt.schemaElts	Node *
 15 16 17 18 19	CreateSeqStmt.options	DefElem *
 15 16 17 18 19	CreateStatistics(relids)	Oid
-15 16 17 18 19	CreateStatsStmt.defnames	Node *
+15 16 17 18 19	CreateStatsStmt.defnames	String *
 15 16 17 18 19	CreateStatsStmt.exprs	StatsElem *
 15 16 17 18 19	CreateStatsStmt.relations	Node *
 15 16 17 18 19	CreateStatsStmt.stat_types	String *
@@ -226,24 +228,26 @@
 15 16 17 18 19	CustomScanState.custom_ps	PlanState *
 15 16 17 18 19	DeconstructQualifiedName(names)	String *
 15 16 17 18 19	DefineAggregate(args)	Node *
-15 16 17 18 19	DefineAggregate(name)	Node *
+15 16 17 18 19	DefineAggregate(name)	String *
 15 16 17 18 19	DefineAggregate(parameters)	DefElem *
-15 16 17 18 19	DefineCollation(names)	Node *
+15 16 17 18 19	DefineCollation(names)	String *
 15 16 17 18 19	DefineCollation(parameters)	DefElem *
 15 16 17 18 19	DefineCompositeType(coldeflist)	Node *
-15 16 17 18 19	DefineOperator(names)	Node *
+15 16 17 18 19	DefineOperator(names)	String *
 15 16 17 18 19	DefineOperator(parameters)	DefElem *
 15 16 17 18 19	DefineQueryRewrite(action)	Query *
-15 16 17 18 19	DefineStmt.definition	Node *
-15 16 17 18 19	DefineTSConfiguration(names)	Node *
+15 16 17 18 19	DefineStmt.args	Node *
+15 16 17 18 19	DefineStmt.definition	DefElem *
+15 16 17 18 19	DefineStmt.defnames	String *
+15 16 17 18 19	DefineTSConfiguration(names)	String *
 15 16 17 18 19	DefineTSConfiguration(parameters)	DefElem *
-15 16 17 18 19	DefineTSDictionary(names)	Node *
+15 16 17 18 19	DefineTSDictionary(names)	String *
 15 16 17 18 19	DefineTSDictionary(parameters)	DefElem *
-15 16 17 18 19	DefineTSParser(names)	Node *
+15 16 17 18 19	DefineTSParser(names)	String *
 15 16 17 18 19	DefineTSParser(parameters)	DefElem *
-15 16 17 18 19	DefineTSTemplate(names)	Node *
+15 16 17 18 19	DefineTSTemplate(names)	String *
 15 16 17 18 19	DefineTSTemplate(parameters)	DefElem *
-15 16 17 18 19	DefineType(names)	Node *
+15 16 17 18 19	DefineType(names)	String *
 15 16 17 18 19	DefineType(parameters)	DefElem *
 15 16 17	DeleteStmt.returningList	ResTarget *
 15 16 17 18 19	DeleteStmt.usingClause	Node *
@@ -264,12 +268,12 @@
 15 16 17 18 19	EState.es_insert_pending_result_relations	ResultRelInfo *
 15 16 17 18 19	EState.es_opened_result_relations	ResultRelInfo *
 18 19	EState.es_part_prune_infos	PartitionPruneInfo *
-18 19	EState.es_part_prune_results	Bitmapset *
-18 19	EState.es_part_prune_states	PartitionPruneState *
+18 19	EState.es_part_prune_results	Bitmapset * or NULL
+18 19	EState.es_part_prune_states	PartitionPruneState * or NULL
 15 16 17 18 19	EState.es_range_table	RangeTblEntry *
 15	EState.es_resultrelinfo_extra	ResultRelInfoExtra *
 16 17 18 19	EState.es_rteperminfos	RTEPermissionInfo *
-15 16 17 18 19	EState.es_subplanstates	PlanState *
+15 16 17 18 19	EState.es_subplanstates	PlanState * or NULL
 15 16 17 18 19	EState.es_trig_target_relations	ResultRelInfo *
 15 16 17 18 19	EState.es_tupleTable	TupleTableSlot *
 15 16 17 18 19	EState.es_tuple_routing_result_relations	ResultRelInfo *
@@ -308,12 +312,12 @@
 15 16 17 18 19	ExecCleanTypeFromTL(targetList)	TargetEntry *
 15 16 17 18 19	ExecFindJunkAttributeInTlist(targetlist)	TargetEntry *
 15 16 17 18 19	ExecGetAncestorResultRels()	ResultRelInfo *
-15 16 17	ExecHashGetHashValue(hashkeys)	ExprState *
+15 16 17	ExecHashGetHashValue(hashkeys)	ExprState * or NULL
 15 16 17	ExecHashTableCreate(hashCollations)	Oid
 15 16 17	ExecHashTableCreate(hashOperators)	Oid
 15 16 17 18 19	ExecIndexBuildScanKeys(quals)	Expr *
 15 16 17 18 19	ExecInitCheck(qual)	Node *
-15 16 17 18 19	ExecInitExprList()	ExprState *
+15 16 17 18 19	ExecInitExprList()	ExprState * or NULL
 15 16 17 18 19	ExecInitExprList(nodes)	Node * or NULL
 15 16 17 18 19	ExecInitJunkFilter(targetList)	TargetEntry *
 15 16 17 18 19	ExecInitJunkFilterConversion(targetList)	TargetEntry *
@@ -343,7 +347,7 @@
 15 16 17 18 19	ExplainState.deparse_cxt	deparse_namespace *
 15 16 17 18 19	ExplainState.grouping_stack	int
 15 16 17 18 19	ExplainState.rtable	RangeTblEntry *
-15 16 17 18 19	ExplainState.rtable_names	char *
+15 16 17 18 19	ExplainState.rtable_names	char * or NULL
 15 16 17 18 19	ExplainStmt.options	DefElem *
 15 16 17 18 19	FdwRoutine.ExecForeignTruncate(#0)	RelationData *
 15 16 17 18 19	FdwRoutine.GetForeignPlan(#4)	TargetEntry *
@@ -421,16 +425,16 @@
 15 16 17 18 19	HashJoin.hashoperators	Oid
 15 16 17	HashJoinState.hj_Collations	Oid
 15 16 17	HashJoinState.hj_HashOperators	Oid
-15 16 17	HashJoinState.hj_OuterHashKeys	ExprState *
+15 16 17	HashJoinState.hj_OuterHashKeys	ExprState * or NULL
 15 16 17 18 19	HashPath.path_hashclauses	RestrictInfo *
-15 16 17	HashState.hashkeys	ExprState *
+15 16 17	HashState.hashkeys	ExprState * or NULL
 15 16 17 18 19	HbaLine.databases	AuthToken *
 19	HbaLine.oauth_opt_keys	char *
 19	HbaLine.oauth_opt_vals	char *
 15 16 17 18	HbaLine.radiusservers	char *
 15 16 17 18 19	HbaLine.roles	AuthToken *
 19	HostsLine.hostnames	char *
-15 16 17 18 19	ImportForeignSchemaStmt.options	Node *
+15 16 17 18 19	ImportForeignSchemaStmt.options	DefElem *
 15 16 17 18 19	ImportForeignSchemaStmt.table_list	RangeVar *
 15 16 17 18 19	IncrementVarSublevelsUp_rtable(rtable)	RangeTblEntry *
 15 16 17 18 19	IndexAmRoutine.amadjustmembers(#2)	OpFamilyMember *
@@ -459,7 +463,7 @@
 15 16 17 18 19	IndexScan.indexorderbyorig	Node *
 15 16 17 18 19	IndexScan.indexqual	Expr *
 15 16 17 18 19	IndexScan.indexqualorig	Node *
-15 16 17 18 19	IndexScanState.indexorderbyorig	ExprState *
+15 16 17 18 19	IndexScanState.indexorderbyorig	ExprState * or NULL
 15 16 17 18 19	IndexStmt.excludeOpNames	List *
 15 16 17 18 19	IndexStmt.indexIncludingParams	IndexElem *
 15 16 17 18 19	IndexStmt.indexParams	IndexElem *
@@ -504,7 +508,7 @@
 15 16 17 18 19	LockStmt.relations	RangeVar *
 15 16 17 18 19	LockingClause.lockedRels	RangeVar *
 15 16 17 18 19	LogicalDecodingContext.output_plugin_options	DefElem *
-15 16 17 18 19	LookupCollation(collnames)	Node *
+15 16 17 18 19	LookupCollation(collnames)	String *
 15 16 17 18 19	LookupFuncName(funcname)	Node *
 15 16 17 18 19	LookupOperName(opername)	String *
 15 16 17 18 19	Memoize.param_exprs	Node *
@@ -531,6 +535,7 @@
 15 16 17 18 19	ModifyTable.exclRelTlist	TargetEntry *
 15 16 17 18 19	ModifyTable.fdwPrivLists	List *
 15 16 17 18 19	ModifyTable.mergeActionLists	List *
+17 18 19	ModifyTable.mergeJoinConditions	Node *
 15 16 17 18 19	ModifyTable.onConflictCols	int
 15 16 17 18 19	ModifyTable.onConflictSet	TargetEntry *
 15 16 17 18 19	ModifyTable.resultRelations	int
@@ -552,7 +557,7 @@
 15 16 17 18 19	NameListToQuotedString(names)	String *
 15 16 17 18 19	NameListToString(names)	Node *
 15 16 17 18 19	NestLoop.nestParams	NestLoopParam *
-15 16 17 18 19	ObjectWithArgs.objargs	TypeName *
+15 16 17 18 19	ObjectWithArgs.objargs	TypeName * or NULL
 15 16 17 18 19	ObjectWithArgs.objfuncargs	FunctionParameter *
 15 16 17 18 19	ObjectWithArgs.objname	String *
 15 16 17 18 19	OnConflictClause.targetList	ResTarget *
@@ -700,7 +705,7 @@
 15 16 17 18 19	RangeTableFunc.columns	RangeTableFuncCol *
 15 16 17 18 19	RangeTableFunc.namespaces	ResTarget *
 15 16 17 18 19	RangeTableSample.args	Node *
-15 16 17 18 19	RangeTableSample.method	Node *
+15 16 17 18 19	RangeTableSample.method	String *
 15 16 17 18 19	RangeTblEntry.colcollations	Oid
 15 16 17 18 19	RangeTblEntry.coltypes	Oid
 15 16 17 18 19	RangeTblEntry.coltypmods	int
@@ -779,18 +784,19 @@
 15 16 17 18 19	RuleStmt.actions	Node *
 15 16 17 18 19	SPI_plan_get_plan_sources()	CachedPlanSource *
 17 18 19	SS_compute_initplan_cost(init_plans)	SubPlan *
-15 16 17 18 19	SampleScanState.args	ExprState *
+15 16 17 18 19	SampleScanState.args	ExprState * or NULL
 15 16 17 18 19	ScalarArrayOpExpr.args	Node *
 17 18 19	SearchPathMatcher.schemas	Oid
 15 16 17 18 19	SelectStmt.distinctClause	Node *
 15 16 17 18 19	SelectStmt.fromClause	Node *
+15 16 17 18 19	SelectStmt.groupClause	Node *
 15 16 17 18 19	SelectStmt.lockingClause	LockingClause *
 15 16 17 18 19	SelectStmt.sortClause	SortBy *
 15 16 17 18 19	SelectStmt.targetList	ResTarget *
 15 16 17 18 19	SelectStmt.valuesLists	List *
 15 16 17 18 19	SelectStmt.windowClause	WindowDef *
 15 16 17 18 19	SendRowDescriptionMessage(targetlist)	TargetEntry *
-15 16 17 18 19	SetExprState.args	ExprState *
+15 16 17 18 19	SetExprState.args	ExprState * or NULL
 15 16 17	SetOpPath.distinctList	SortGroupClause *
 18 19	SetOpPath.groupList	SortGroupClause *
 15 16 17 18 19	SetOperationStmt.colCollations	Oid
@@ -808,7 +814,7 @@
 15 16 17 18 19	SubPlan.parParam	int
 15 16 17 18 19	SubPlan.paramIds	int
 15 16 17 18 19	SubPlan.setParam	int
-15 16 17	SubPlanState.args	ExprState *
+15 16 17	SubPlanState.args	ExprState * or NULL
 15 16 17 18 19	SubscriptRoutines.transform(#1)	A_Indices *
 15 16 17 18 19	SubscriptingRef.reflowerindexpr	Node * or NULL
 15 16 17 18 19	SubscriptingRef.refupperindexpr	Node * or NULL
@@ -823,16 +829,16 @@
 15 16 17 18 19	TableFunc.colnames	String *
 15 16 17 18 19	TableFunc.coltypes	Oid
 15 16 17 18 19	TableFunc.coltypmods	int
-17 18 19	TableFunc.colvalexprs	Node *
-15 16 17 18 19	TableFunc.ns_names	String *
+17 18 19	TableFunc.colvalexprs	Node * or NULL
+15 16 17 18 19	TableFunc.ns_names	String * or NULL
 15 16 17 18 19	TableFunc.ns_uris	Node *
 17 18 19	TableFunc.passingvalexprs	Node *
 15 16 17 18 19	TableFuncScanState.coldefexprs	ExprState * or NULL
 15 16 17 18 19	TableFuncScanState.colexprs	ExprState * or NULL
-17 18 19	TableFuncScanState.colvalexprs	ExprState *
-15 16 17 18 19	TableFuncScanState.ns_names	String *
-15 16 17 18 19	TableFuncScanState.ns_uris	ExprState *
-17 18 19	TableFuncScanState.passingvalexprs	ExprState *
+17 18 19	TableFuncScanState.colvalexprs	ExprState * or NULL
+15 16 17 18 19	TableFuncScanState.ns_names	String * or NULL
+15 16 17 18 19	TableFuncScanState.ns_uris	ExprState * or NULL
+17 18 19	TableFuncScanState.passingvalexprs	ExprState * or NULL
 15 16 17 18 19	TableSampleClause.args	Node *
 15 16 17 18 19	TidPath.tidquals	Node *
 15 16 17 18 19	TidRangePath.tidrangequals	Node *
@@ -848,7 +854,7 @@
 15 16 17 18 19	TypeGetTupleDesc(colaliases)	String *
 15 16 17 18 19	TypeName.names	String *
 15 16 17 18 19	TypeName.typmods	Node *
-15 16 17 18 19	TypeNameListToString(typenames)	TypeName *
+15 16 17 18 19	TypeNameListToString(typenames)	TypeName * or NULL
 15 16 17 18	UniquePath.in_operators	Oid
 15 16 17 18	UniquePath.uniq_exprs	Expr *
 15 16 17 18 19	UpdateStmt.fromClause	Node *
@@ -874,9 +880,10 @@
 15 16 17 18 19	WindowClause.partitionClause	SortGroupClause *
 15 16	WindowClause.runCondition	Expr *
 15 16 17 18 19	WindowDef.orderClause	SortBy *
+15 16 17 18 19	WindowDef.partitionClause	Node *
 15 16 17 18 19	WindowFunc.args	Node *
 17 18 19	WindowFunc.runCondition	WindowFuncRunCondition *
-15 16 17 18 19	WindowFuncExprState.args	ExprState *
+15 16 17 18 19	WindowFuncExprState.args	ExprState * or NULL
 15 16 17 18 19	WithClause.ctes	CommonTableExpr *
 15 16 17 18 19	XmlExpr.arg_names	String *
 15 16 17 18 19	XmlExpr.args	Node *
@@ -925,7 +932,7 @@
 15 16 17 18 19	apply_tlist_labeling(dest_tlist)	TargetEntry *
 15 16 17 18 19	apply_tlist_labeling(src_tlist)	TargetEntry *
 15 16 17 18 19	assignSortGroupRef(tlist)	TargetEntry *
-15 16 17 18 19	assign_list_collations(exprs)	Node *
+15 16 17 18 19	assign_list_collations(exprs)	Node * or NULL
 15	base_yy_extra_type.parsetree	Node *
 15 16 17 18 19	bbsink_state.tablespaces	tablespaceinfo *
 15 16 17 18 19	bms_overlap_list(b)	int
@@ -1040,7 +1047,7 @@
 15 16 17 18 19	defGetQualifiedName()	Node *
 15 16 17 18 19	deparse_context_for()	deparse_namespace *
 15 16 17 18 19	deparse_context_for_plan_tree()	deparse_namespace *
-15 16 17 18 19	deparse_context_for_plan_tree(rtable_names)	char *
+15 16 17 18 19	deparse_context_for_plan_tree(rtable_names)	char * or NULL
 15 16 17 18 19	deparse_expression(dpcontext)	deparse_namespace *
 15 16 17 18 19	dependencies_clauselist_selectivity(clauses)	Node *
 15 16 17 18 19	deserialize_deflist()	DefElem *
@@ -1139,20 +1146,21 @@
 15 16 17 18 19	get_sortgroupref_clause(clauses)	SortGroupClause *
 15 16 17 18 19	get_sortgroupref_clause_noerr(clauses)	SortGroupClause *
 15 16 17 18 19	get_sortgroupref_tle(targetList)	Node *
-15 16 17 18 19	get_statistics_object_oid(names)	Node *
+15 16 17 18 19	get_statistics_object_oid(names)	String *
 15 16 17 18 19	get_tle_by_resno(tlist)	TargetEntry *
 15 16 17 18 19	get_tlist_exprs()	Node *
 15 16 17 18 19	get_tlist_exprs(tlist)	TargetEntry *
 15 16 17 18 19	get_transform_fromsql(trftypes)	Oid
 15 16 17 18 19	get_transform_tosql(trftypes)	Oid
 15 16 17 18 19	get_ts_config_oid(names)	Node *
-15 16 17 18 19	get_ts_dict_oid(names)	Node *
+15 16 17 18 19	get_ts_dict_oid(names)	String *
 15 16 17 18 19	get_ts_parser_oid(names)	Node *
 15 16 17 18 19	get_ts_template_oid(names)	Node *
 17 18 19	get_useful_group_keys_orderings()	GroupByOrdering *
 18 19	get_window_frame_options_for_explain(dpcontext)	deparse_namespace *
 15 16 17 18 19	ginadjustmembers(functions)	OpFamilyMember *
 15 16 17 18 19	ginadjustmembers(operators)	OpFamilyMember *
+15 16 17 18 19	gistRelocateBuildBuffersOnSplit(splitinfo)	GISTPageSplitInfo *
 15 16 17 18 19	gistadjustmembers(functions)	OpFamilyMember *
 15 16 17 18 19	gistadjustmembers(operators)	OpFamilyMember *
 15 16 17 18 19	grouping_is_hashable(groupClause)	SortGroupClause *
@@ -1436,7 +1444,7 @@
 15 16 17 18 19	select_common_typmod(exprs)	Node *
 15 16 17 18 19	select_outer_pathkeys_for_merge()	PathKey *
 15 16 17 18 19	select_outer_pathkeys_for_merge(mergeclauses)	RestrictInfo *
-15 16 17 18 19	select_rtable_names_for_explain()	char *
+15 16 17 18 19	select_rtable_names_for_explain()	char * or NULL
 15 16 17 18 19	select_rtable_names_for_explain(rtable)	RangeTblEntry *
 15 16 17 18 19	sequence_options()	DefElem *
 15 16 17 18 19	serialize_deflist(deflist)	DefElem *
@@ -1482,6 +1490,7 @@
 15 16 17 18 19	transformFromClause(frmList)	Node *
 15 16 17 18 19	transformGenericOptions(options)	DefElem *
 15 16 17 18 19	transformGroupClause()	SortGroupClause *
+15 16 17 18 19	transformGroupClause(grouplist)	Node *
 15 16 17 18 19	transformGroupClause(sortClause)	SortGroupClause *
 15 16 17 18 19	transformInsertRow()	Expr *
 15 16 17 18 19	transformInsertRow(attrnos)	int
