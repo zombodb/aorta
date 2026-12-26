@@ -74,6 +74,8 @@ A place stays an integer if
 
 - somebody passes it a bare number other than 0 or a size, or reckons with it;
 - it takes constants of two families, as the options of `heap_insert`;
+- it takes an enum that begins at a number named elsewhere, as wait events do: others can have more of the same numbers;
+- its function has the same C type in another major, and there it is an integer, of another family, or the enum does not exist;
 - C has a type for it, and few places with that type show constants of one family, as `Oid` and `AttrNumber`.
 
 A family is dropped if one in ten of the parameters that take it also takes something else: extensions could then have numbers of their own.
