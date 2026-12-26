@@ -119,3 +119,64 @@ pub fn typed_subtransactions() needs { pgsys.Raw } fails { aorta.Error } {
         assert blocks(pg_class())? > 0
     }
 }
+
+/// An error of Postgres while the author has a lock. The server gives back all of them when it aborts, so the end of the guard
+/// must not do it too: that would count interrupts below zero, and no query could be canceled any more.
+fn an_error_under_the_lock(lock: view pgapi.LWLock) needs { pgapi.Backend, pgapi.Transaction } fails { aorta.Error } {
+    let lock = lock
+    let held = pgapi.Backend.LWLockAcquireExclusive(mut lock)?
+    defer pgapi.Backend.LWLockReleaseExclusive(move held)?
+    let _ = blocks(pgsys.Oid { v: 1 })?
+}
+@pg.test(sqlstate: "XX000", error: "could not open relation with OID 1")
+pub fn typed_error_under_a_lock() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Transaction, pgapi.Backend } {
+        let main = std.ffi.MutPtr.from_raw<pgsys.LWLock>(pgsys.Globals.MainLWLockArray().read().raw() + 128 * 7)
+        let here = aorta.here()
+        let e: Option<aorta.Error> = try { an_error_under_the_lock(pgapi.LWLock.lent(here, main))?; .None } catch { e => .Some(e) }
+        assert pgsys.LWLockHeldByMe(main)
+        assert pgsys.InterruptHoldoffCount() == 0
+        if e is .Some(e) { fail e.clone() }
+    }
+}
+
+/// What an author keeps in shared memory. Here it is this process's own, which the guards cannot tell.
+@derive(Copy) @repr(C) pub struct Tally { pub calls: u64, pub rows: u64 }
+fn count_rows(mut tally: pgapi.LWLockOf<Tally>, n: u64) -> u64 needs { pgapi.Backend } fails { aorta.Error } {
+    let held = pgapi.LWLockAcquireExclusiveOf(mut tally)?
+    defer pgapi.LWLockReleaseExclusiveOf(move held)?
+    held.change { t =>
+        t.calls += 1
+        t.rows += n
+        if n > 100 { fail aorta.Error.new(pgsys.ERRCODE_DATA_EXCEPTION, "too many") }
+    }?
+    held.it().rows
+}
+fn rows_if_free(mut tally: pgapi.LWLockOf<Tally>) -> Option<u64> needs { pgapi.Backend } fails { aorta.Error } {
+    let held = pgapi.LWLockConditionalAcquireSharedOf(mut tally)? ?? return .None
+    defer pgapi.LWLockReleaseSharedOf(move held)?
+    .Some(held.it().rows)
+}
+fn while_taken(lock: view pgapi.LWLock, mut tally: pgapi.LWLockOf<Tally>) -> Option<u64> needs { pgapi.Backend } fails { aorta.Error } {
+    let lock = lock
+    let held = pgapi.Backend.LWLockAcquireExclusive(mut lock)?
+    defer pgapi.Backend.LWLockReleaseExclusive(move held)?
+    assert held.answer
+    rows_if_free(mut tally)?
+}
+@pg.test pub fn typed_data_behind_a_lock() needs { pgsys.Raw } fails { aorta.Error } {
+    provide { pgapi.Backend } {
+        let here = aorta.here()
+        let main = std.ffi.MutPtr.from_raw<pgsys.LWLock>(pgsys.Globals.MainLWLockArray().read().raw() + 128 * 7)
+        let data: std.ffi.MutPtr<Tally> = here.cx().zeroed()?
+        let tally = pgapi.LWLockOf.lent<aorta.Here, Tally>(here, main, data.raw())
+        assert count_rows(mut tally, 5)? == 5 && count_rows(mut tally, 2)? == 7
+        assert data.read().calls == 2 && rows_if_free(mut tally)? == .Some(7)
+        // What fails changes nothing, and gives the lock back.
+        let e: Option<aorta.Error> = try { let _ = count_rows(mut tally, 101)?; .None } catch { e => .Some(e) }
+        assert e.is_some() && !pgsys.LWLockHeldByMe(main)
+        assert data.read().calls == 2 && rows_if_free(mut tally)? == .Some(7)
+        // A lock that is taken is not free, not even for who has it.
+        assert while_taken(pgapi.LWLock.lent(here, main), mut tally)? is .None
+    }
+}

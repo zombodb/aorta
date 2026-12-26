@@ -119,6 +119,10 @@ struct Plan {
     /// The kind of what a begun thing is about, if whoever ends it has to name it again: the lock of a `HeldLwLock`. The
     /// thing remembers it, so nobody can name another.
     about: Map<str, str>
+    /// The kinds of lock with a guard, and the ways to hold them. See locks.blood.
+    holds: Map<str, Vec<Hold>> = Map.new()
+    /// What gives such a lock back too, though no caller was seen to use it for that.
+    seldom: Set<str> = Set.new()
 }
 
 /// The ending function that names the duty of an owned result: the most used one that asks for nothing else.

@@ -30,12 +30,13 @@ About Aorta:
 
 - **Two hooks for shared memory.** `Ask` says how much is needed, `Make` creates the table in it. Each calls `h.prev()`, so other extensions get their turn.
 - **A struct in shared memory.** `Counter` is `@repr(C)`, so it lies there as C would lay it out, and Postgres's own hash table finds it by its name.
-- **Locks that cannot be left locked.** `LWLockAcquire` gives a `held` that has to go to `LWLockRelease`, and that knows its lock. Without that the code does not compile. `defer` does it, also after an error.
+- **Locks that cannot be left locked.** `LWLockAcquireSharedOf` gives a `held` that has to go to `LWLockReleaseSharedOf`. Without that the code does not compile. `defer` does it. After an error Postgres gives the lock back itself, and the `defer` does nothing.
+- **A table that nobody uses without its lock.** `pgapi.LWLockOf<pgapi.HTAB>` is the table with the lock that guards it. `held.it()` is the only way to the table. So a counter that `hash_search` finds cannot be used after the lock is given back: the compiler refuses it.
 - **Atomics.** A counter that exists needs only the shared lock, so sessions count at the same time.
 - **`aorta.Session<Place>`.** What a function found is kept for its next call in the session.
 - **A setting in two lines.** `hits.max` is an operation of a service with `@pg.settings`, and `Settings.max()` reads it as an `i32`. `postmaster` says that Postgres takes it only when it starts. So `aorta run` and `aorta test` load the library then, and a session that loads it later gets an error that says what to do.
 - **One source for all versions.** `@pg.only` is for a function that has other parameters in 19.
-- **Where it is still low level.** The hash table is used through `pgsys`, so the compiler does not check that the lock is held when it is read.
+- **Where it is still low level.** That this lock goes with this table is the word of `guarded`, which says so once. What an entry of the table is, C does not say, so `count_of` turns it into a `Counter` with `pgsys.Raw`. And the compiler does not see that a new counter needs the exclusive lock, because for C the table is an address in either case.
 
 About [Blood](https://blood-lang.org):
 

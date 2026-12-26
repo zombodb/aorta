@@ -43,6 +43,11 @@ priv fn worded(move code: str, move why: str, move text: str) -> Fault { with_ca
 test "a bundle has names for the author, and its parts have none" {
     std.test.expect(ended_by(PARTS, "let b = pgapi.Backend.begin(1)") ?? "", "a pgapi.Batch is ended by pgapi.Backend.end(move b)")
 }
+test "the end that the type names first comes first" {
+    let more = PARTS.replace("pub bundle Backend", "/// A batch. It has to be ended: end, or drop.\npub linear struct Batch { priv n: u64 }\npub bundle Backend").replace("pub fn Backend.end", "pub fn Backend.drop(move batch: Batch) needs { Backend } { Backend_1.drop(move batch) }\npub fn Backend.end")
+    std.test.expect(ended_by(more, "let b = pgapi.Backend.begin(1)") ?? "", "a pgapi.Batch is ended by pgapi.Backend.end(move b) or pgapi.Backend.drop(move b)")
+    std.test.expect(ended_by(more.replace("end, or drop", "drop, or end"), "let b = pgapi.Backend.begin(1)") ?? "", "a pgapi.Batch is ended by pgapi.Backend.drop(move b) or pgapi.Backend.end(move b)")
+}
 test "a name of another service is told with its place" {
     std.test.expect(worded("dot_call", "pgapi.Backend has no `SPI_connect`: ..", "let (n, s) = pgapi.Backend.SPI_connect()?").why, "pgapi.Backend has no `SPI_connect`: it is `pgapi.Transaction.SPI_connect`")
     std.test.expect(worded("dot_call", "pgapi.Backend has no `nothing`: ..", "pgapi.Backend.nothing()").why, "pgapi.Backend has no `nothing`: ..")
