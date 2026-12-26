@@ -242,6 +242,12 @@ pub fn changed_under_share(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { 
 }
 // a page written out without its lock, which the function only asserts: type_mismatch
 pub fn flushed_unlocked(b: view pgapi.Buffer) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.FlushOneBuffer(b)? }
+// a change to a page logged under a share lock, which only a function that it calls asserts: type_mismatch
+pub fn logged_under_share(mut b: pgapi.Buffer, parent: view pgapi.BufferExclusive, xid: pgsys.FullTransactionId) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
+    let l = pgapi.Backend.LockBufferShare(mut b)?
+    defer pgapi.Backend.LockBufferUnlockShare(move l)
+    let _ = pgapi.Transaction.gistXLogPageDelete(l, xid, parent, 1)?
+}
 // 18. a page locked twice through one pin: live_view
 pub fn locked_twice(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } {
     let l = pgapi.Backend.LockBufferShare(mut b)?

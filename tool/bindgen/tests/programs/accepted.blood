@@ -20,10 +20,12 @@ pub fn change_a_page(r: view pgapi.Relation) needs { pgapi.Transaction, pgapi.Ba
     let _ = pgapi.Backend.BufferGetLSNAtomic(l.share())
     let _ = pgapi.Backend.BufferGetBlockNumber(l.buffer())
 }
-pub fn flush_a_page(mut b: pgapi.Buffer) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
-    let l = pgapi.Backend.LockBufferShare(mut b)?
-    defer pgapi.Backend.LockBufferUnlockShare(move l)
-    pgapi.Transaction.FlushOneBuffer(l)?
+pub fn log_a_page_gone(mut b: pgapi.Buffer, mut parent: pgapi.Buffer, xid: pgsys.FullTransactionId) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
+    let l = pgapi.Backend.LockBufferExclusive(mut b)?
+    defer pgapi.Backend.LockBufferUnlockExclusive(move l)
+    let p = pgapi.Backend.LockBufferExclusive(mut parent)?
+    defer pgapi.Backend.LockBufferUnlockExclusive(move p)
+    let _ = pgapi.Transaction.gistXLogPageDelete(l, xid, p, 1)?
 }
 pub fn a_strategy(kind: u32, cx: view pgapi.MemoryContext, r: view pgapi.Relation) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let .Some(s) = pgapi.Backend.GetAccessStrategy(kind, cx)? else { return }
