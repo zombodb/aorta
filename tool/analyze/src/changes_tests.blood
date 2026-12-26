@@ -1,0 +1,40 @@
+/// Tests for what a call writes into its arguments.
+namespace analyze
+
+test "who writes into an argument, itself or through a call, and not what only a member of it points at" {
+    let text = """
+%struct.Thing = type { i32, ptr }
+define void @writes(ptr %t) {
+  store i32 7, ptr %t, align 8
+  ret void
+}
+define void @hands_on(ptr %t) {
+  call void @writes(ptr %t)
+  ret void
+}
+define void @further_in(ptr %t) {
+  %next = getelementptr inbounds i8, ptr %t, i64 8
+  %inner = load ptr, ptr %next, align 8
+  store i32 7, ptr %inner, align 4
+  ret void
+}
+define void @hands_inner_on(ptr %t) {
+  %next = getelementptr inbounds i8, ptr %t, i64 8
+  %inner = load ptr, ptr %next, align 8
+  call void @writes(ptr %inner)
+  ret void
+}
+define i32 @only_reads(ptr %t) {
+  %n = load i32, ptr %t, align 8
+  ret i32 %n
+}
+"""
+    let g = Graph.new()
+    let m = Module.parse("$text\n")
+    g.add(m, false)
+    g.link(Map.new())
+    let writes = g.writes_into()
+    for (name, is) in [("writes", true), ("hands_on", true), ("further_in", false), ("hands_inner_on", false), ("only_reads", false)] {
+        assert g.find(name) is .Some(id) && writes[id].contains(0) == is
+    }
+}

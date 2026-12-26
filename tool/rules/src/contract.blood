@@ -28,6 +28,10 @@ pub struct ParamClaim {
     @std.Json(omit_empty: true) pub filled: str = ""
     /// The call may free, move or overwrite what an earlier result points at that is part of this argument.
     @std.Json(omit_empty: true) pub changes: Option<bool> = .None
+    /// True if the call writes into the object itself, not only into what it points at. That is more than `changes`: a lock that is
+    /// taken is written, but nothing that somebody read before is stale. If it is missing, no write was found; what only fills
+    /// something that was still empty is left out, and so is what happens behind a call through a pointer.
+    @std.Json(omit_empty: true) pub writes_into: Option<bool> = .None
     /// How far the call goes behind the pointer. A fixed size that is no more than what the type says is left out.
     @std.Json(omit_empty: true) pub reads: Vec<SizeClaim> = []
     @std.Json(omit_empty: true) pub writes: Vec<SizeClaim> = []

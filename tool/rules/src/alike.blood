@@ -130,6 +130,7 @@ priv fn Claim.with(mut c: Claim, o: Claim, read: bool) {
         if p.null == "never" { c.params[i].null = "never" }
         for k in p.kept.clone() { let n = named(o, c, k); if !c.params[i].kept.contains(n) { c.params[i].kept.push(n) } }
         if p.changes is .Some(true) { c.params[i].changes = .Some(true) }
+        if p.writes_into is .Some(true) { c.params[i].writes_into = .Some(true) }
         if (p.ends == "") != (c.params[i].ends == "") { let q = "whether it ends ${c.params[i].name}"; if !c.open.contains(q) { c.open.push(q) } }
         else if p.ends == "owner" { c.params[i].ends = "owner" }
     }
