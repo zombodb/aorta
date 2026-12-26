@@ -176,7 +176,7 @@ pub fn a_critical_section(page: view pgapi.BufferExclusive, rmid: u8) -> pgsys.X
         pgapi.Backend.MarkBufferDirty(page)?
         let record = pgapi.Backend.XLogBeginInsert()?
         { errdefer pgapi.Backend.XLogResetInsertion(move record)
-          pgapi.Backend.XLogRegisterBuffer(0, page, 0, mut record)? }
+          pgapi.Backend.XLogRegisterBuffer(0, page, pgapi.REGBUF_STANDARD, mut record)? }
         pgapi.Backend.XLogInsert(rmid, 0, move record)?
     }?
 }

@@ -497,7 +497,7 @@ pub fn two_handles(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.Memor
 }
 // the same in a function of a table: live_view
 pub layer StaleInATable: pgapi.FdwRoutine_GetForeignUpperPaths_calls needs { pgapi.Backend, pgapi.Fields } {
-    fn GetForeignUpperPaths(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, stage: u32, mut input_rel: pgapi.Exclusive<pgapi.RelOptInfo>, mut output_rel: pgapi.Exclusive<pgapi.RelOptInfo>, extra: Option<view pgapi.Pointer>) fails { aorta.Error } {
+    fn GetForeignUpperPaths(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, stage: pgapi.UpperRelationKind, mut input_rel: pgapi.Exclusive<pgapi.RelOptInfo>, mut output_rel: pgapi.Exclusive<pgapi.RelOptInfo>, extra: Option<view pgapi.Pointer>) fails { aorta.Error } {
         let rel = output_rel.it()
         pgapi.Backend.mark_dummy_rel(mut output_rel)?
         if rel.get().relid == 0 { fail aorta.Error.new(1, "no") }
