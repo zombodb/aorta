@@ -28,7 +28,7 @@ priv fn show_command(words: Vec<str>, o: InProject) -> u8 needs { std.sys.Host }
         let these = x.named(a)
         // `Vec`, `sort_by` or `std.text.join`: Blood's own library, read only for what neither Postgres nor aorta has.
         if these.is_empty() {
-            if library is .None { let l = index.Names {}; l.read_map(index.library_map(dir, paths)?); library = .Some(l) }
+            if library is .None { let l = index.Names {}; l.read_map(index.library_map(paths)?); library = .Some(l) }
             if library is .Some(l) {
                 // A part of a name of Postgres can be a whole one there: `insert`. Only a type such as `Vec` comes before those.
                 let of_std = if a.starts_with("std.") || x.like(a).is_empty() && left.like(a).is_empty() { l.named(a) } else { [n.clone() for n in l.all if n.full == "std.$a"] }
