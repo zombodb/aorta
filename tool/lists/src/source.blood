@@ -3,12 +3,14 @@ namespace lists
 
 @derive(Eq) pub struct Type { pub name: str, pub stars: u64 }
 pub struct Named { pub name: str, pub typ: Type }
-/// `body` has its braces.
-pub struct Function { pub name: str, pub params: Vec<Named>, pub result: Type, pub body: Vec<Token> }
+/// `body` has its braces. `outside`: it is in an extension, so what it puts into a list of its own says nothing about others.
+pub struct Function { pub name: str, pub params: Vec<Named>, pub result: Type, pub body: Vec<Token>, pub outside: bool = false }
 
 pub struct Source {
     /// The fields of each struct, those of structs inside it too, in order.
     pub records: Map<str, Vec<Named>> = Map.new()
+    /// Structs with which another one begins, as `Plan` in `Append`.
+    pub bases: Set<str> = Set.new()
     /// What stands behind another name, such as `RelationData *` behind `Relation`.
     pub behind: Map<str, Type> = Map.new()
     pub functions: Vec<Function> = []
@@ -16,6 +18,11 @@ pub struct Source {
     pub params: Map<str, Vec<Named>> = Map.new()
     /// The structs and functions that the server's headers declare.
     pub public: Set<str> = Set.new()
+    /// The functions of the header that has `List` itself, and what `learn` finds out about them.
+    pub of_lists: Set<str> = Set.new()
+    pub same: Map<str, Vec<Same>> = Map.new()
+    /// What is read now is an extension.
+    pub outside: bool = false
 }
 
 pub fn is_list(t: Type) -> bool { t.name == "List" && t.stars == 1 }
@@ -37,6 +44,8 @@ pub fn declaration(t: [Token], from: u64, to: u64) -> Option<(Named, u64)> {
 pub fn Source.read(mut s: Source, text: str, header: bool) {
     let t = tokens(text)
     let (from, i) = (0u64, 0u64)
+    let new = !s.records.contains("List")
+    let before = s.public.clone()
     while i < t.len() {
         let w = t[i].text.clone()
         if w == ";" || w == "}" { s.statement(t, from, i, header); i += 1; from = i }
@@ -47,11 +56,27 @@ pub fn Source.read(mut s: Source, text: str, header: bool) {
             end = std.num.min(end + 1, t.len())
             let closed = past(t, i, end)
             if closed == t.len() || t[closed].first { end = closed }          // one that ends in the middle of a line
-            if s.function(t, from, i, true, header) is .Some(f) { f.body = [x.clone() for x in t[i..end]]; s.functions.push(move f) }
+            if s.function(t, from, i, true, header) is .Some(f) { f.body = [x.clone() for x in t[i..end]]; f.outside = s.outside; s.functions.push(move f) }
             i = end; from = i
         }
         else if w == "{" || w == "(" || w == "[" { i = past(t, i, t.len()) }
         else { i += 1 }
+    }
+    if header && new && s.records.contains("List") { for name in s.public.items_view() { if !before.contains(name) && s.params.contains(name) { s.of_lists.insert(name.clone()) } } }
+}
+
+/// A grammar for yacc: what each rule does is a function of its own, and C follows the rules. Nothing is known of `$1`.
+pub fn Source.read_grammar(mut s: Source, text: str) {
+    let parts = text.split("\n%%")
+    if parts.len() < 2 { return }
+    if parts.len() > 2 { s.read(parts[2], false) }
+    let t = tokens(parts[1])
+    let i: u64 = 0
+    while i < t.len() {
+        if t[i].text != "{" { i += 1; continue }
+        let end = past(t, i, t.len())
+        s.functions.push(Function { name: "a rule of the grammar", params: [], result: Type { name: "void", stars: 0 }, body: [x.clone() for x in t[i..end]] })
+        i = end
     }
 }
 
@@ -69,6 +94,7 @@ priv fn Source.statement(mut s: Source, t: [Token], from: u64, to: u64, header: 
             if !tag.is_empty() && tag != name { s.behind.insert(tag, Type { name: name.clone(), stars: 0 }) }
             if header { s.public.insert(name.clone()) }
             let fields = fields_in(t, open, past(t, open, to))
+            if !fields.is_empty() && fields[0].typ.stars == 0 { s.bases.insert(fields[0].typ.name.clone()) }
             s.records.insert(name, fields)
             return
         }
@@ -81,6 +107,8 @@ priv fn Source.statement(mut s: Source, t: [Token], from: u64, to: u64, header: 
         return
     }
     if t[to - 1].text == ")" { let _ = s.function(t, from, to, false, header) }
+    // A variable, such as a hook.
+    else if header && t[from].text == "extern" && t[to - 1].is_name() { let _ = s.public.insert(t[to - 1].text.clone()) }
 }
 
 priv fn fields_in(t: [Token], open: u64, end: u64) -> Vec<Named> {

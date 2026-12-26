@@ -1,5 +1,31 @@
 namespace lists
 
+/// The header of lists themselves, with some of its functions.
+const LISTS: str = """
+    typedef struct List { NodeTag type; int length; ListCell *elements; } List;
+    extern List *lappend(List *list, void *datum);
+    extern List *lappend_oid(List *list, Oid datum);
+    extern List *list_copy(const List *oldlist);
+    extern List *list_concat(List *list1, const List *list2);
+    extern List *list_copy_deep(const List *oldlist);
+    extern List *list_minus(const List *list1, const List *list2);
+    extern bool list_member(const List *list, const void *datum);
+    extern void list_tidy(List *list);
+    extern void list_tidier(List *list);
+    static inline void *list_nth(const List *list, int n) { return lfirst(list_nth_cell(list, n)); }
+    static inline ListCell *list_nth_cell(const List *list, int n) { return &list->elements[n]; }
+    static inline int list_length(const List *l) { return l ? l->length : 0; }
+    """
+const LISTS_CODE: str = """
+    List *lappend(List *list, void *datum) { if (list == NIL) list = new_list(T_List, 1); llast(list) = datum; return list; }
+    List *lappend_oid(List *list, Oid datum) { llast_oid(list) = datum; return list; }
+    List *list_copy(const List *oldlist) { List *newlist = new_list(oldlist->type, 1); memcpy(newlist->elements, oldlist->elements, 8); return newlist; }
+    List *list_concat(List *list1, const List *list2) { if (list1 == NIL) return list_copy(list2); memcpy(&list1->elements[list1->length], &list2->elements[0], 8); return list1; }
+    List *list_minus(const List *list1, const List *list2) { List *result = NIL; foreach(cell, list1) { if (!list_member(list2, lfirst(cell))) result = lappend(result, lfirst(cell)); } return result; }
+    bool list_member(const List *list, const void *datum) { foreach(cell, list) { if (equal(lfirst(cell), datum)) return true; } return false; }
+    void list_tidier(List *list) { ListCell *all = list->elements; int i = 0; while (all[i].oid_value) i++; }
+    void list_tidy(List *list) { int i = 0; while (list->elements[i].oid_value) i++; }
+    """
 const HEADER: str = """
     typedef struct Node { NodeTag type; } Node;
     typedef struct Expr { NodeTag type; } Expr;
@@ -7,14 +33,21 @@ const HEADER: str = """
     typedef struct Const { Expr xpr; } Const;
     typedef struct String { NodeTag type; char *sval; } String;
     typedef struct Plan { pg_node_attr(abstract) NodeTag type; List *targetlist; } Plan;
+    typedef struct Path { NodeTag type; } Path;
+    typedef struct IndexPath { Path path; } IndexPath;
+    typedef void (*use_hook_type) (List *vars);
+    extern PGDLLIMPORT use_hook_type use_hook;
+    typedef struct Routine { use_hook_type walk; use_hook_type own; } Routine;
     typedef struct Append { Plan plan; List *subplans; List *names pg_node_attr(ignore); } Append;
     typedef struct RelationData { int id; } RelationData;
     typedef struct RelationData *Relation;
-    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; } Query;
+    typedef struct Query { NodeTag type; List *rtable, *oids; List *mixed; List *private; List *plans; List *both; List *gaps; List *asked; List *paths; Node *limit; Node *any; Node *where; Node *parsed; List *theirs; List *shared; } Query;
     extern List *names_of(Query *q, List *plans);
     extern List *rels_of(void);
     extern List *given(List *private);
     extern List *renamed(Query *q);
+    extern void user(List *vars);
+    extern void asker(List *vars);
     #define foreach(cell, list) for (ListCell *cell = 0; {
     """
 const CODE: str = """
@@ -34,7 +67,7 @@ const CODE: str = """
     		Var *v = (Var *) lfirst(lc);
     		int oid = lfirst_oid(other);
     #if ONE
-    		if (v) {
+    		if (v->no) {
     #else
     		if (oid) {
     #endif
@@ -49,15 +82,36 @@ const CODE: str = """
     static List *rels_of(void) { List *l = list_make2(table_open(1), table_open(2)); return l; }
     List *given(List *private) { Query q; q.private = private; return NIL; }
     int fills(Query *q, Append *a) { List *c = list_make1(makeNode(Const)); given(c); q->private = given(NIL); foreach_node(Plan, p, a->subplans) walk(p); list_make1(strVal(linitial(((Append *) a)->names))); a->subplans = q->plans; return 0; }
+    void user(List *vars) { foreach_node(Var, v, vars) use(v); }
+    void setup(Routine *r, Query *q) { if (r) q->limit = NULL; else q->shared = lappend(NIL, makeNode(Var)); use_hook = user; r->walk = user; r->own = user; r->walk(q->rtable); (*use_hook) (q->rtable); }
+    void gaps(Query *q) { foreach(lc, q->rtable) { Var *v = lfirst(lc); if (!v->no) lfirst(lc) = v; } q->gaps = lappend(q->gaps, NULL); q->gaps = lappend(q->gaps, makeNode(Var)); foreach_node(Var, v, q->gaps) use(v); }
+    void asker(List *vars) { foreach(lc, vars) { Var *v = (Var *) lfirst(lc); if (v == NULL) continue; } }
+    void kinds(Query *q) {
+        foreach(lc, q->asked) { Var *v = (Var *) lfirst(lc); if (!IsA(v, Var)) continue; }
+        foreach(lc, q->paths) { Path *p = (Path *) lfirst(lc); if (IsA(p, IndexPath)) use(p); }
+        q->limit = (Node *) makeNode(Const); q->any = (Node *) makeNode(Const); q->any = (Node *) makeNode(Var);
+        Const *c = (Const *) q->limit;
+        Assert(IsA(q->limit, Const));
+        Node *n = q->any;
+        if (IsA(n, Var)) use((Var *) n);
+        q->where = (Node *) makeNode(Var); use(castNode(Var, q->where)); q->parsed = (Node *) makeNode(Var); use(castNode(Var, q->parsed));
+    }
     List *renamed(Query *q) { List *mine = list_copy(q->rtable); return mine; }
     """
 const MORE: str = "extern Relation table_open(int id);\nextern char *pstrdup(const char *s);\nextern String *makeString(char *s);\n"
 fn read() -> Map<str, str> {
     let s = Source {}
+    s.read(LISTS, true)
+    s.read(LISTS_CODE, false)
     s.read(HEADER, true)
     s.read(MORE, true)
     s.read(CODE, false)
-    s.public_answers()
+    s.outside = true
+    s.read("void ext(Query *q) { q->theirs = lappend(q->theirs, makeNode(Var)); foreach_node(Var, v, q->theirs) use(v); foreach_node(Var, v, q->shared) use(v); }", false)
+    s.outside = false
+    s.read_grammar("%token X\n%%\nstmt: SELECT expr { Query *n = makeNode(Query); n->parsed = $2; $$ = (Node *) n; } ;\n%%\nstatic int more(void) { return 1; }\n")
+    s.learn()
+    s.public_answers(s.evidence())
 }
 
 test "a list holds what its readers take it for, and what goes in where it is no node" {
@@ -72,15 +126,44 @@ test "in doubt a list says less" {
     let all = read()
     // Two kinds of node, one that nobody reads, and what is either a node or none.
     assert all.lookup("Query.mixed") == .Some("Node *") && all.lookup("given(private)") == .Some("Node *") && all.lookup("Query.private") == .Some("Node *")
-    assert all.lookup("Query.both").is_none() && all.lookup("Plan.targetlist").is_none() && all.lookup("pocket.own").is_none()
+    assert all.lookup("Query.both") == .Some("") && all.lookup("Plan.targetlist") == .Some("") && all.lookup("pocket.own").is_none()
 }
-test "majors with the same answer share a line, and one that only sees any node decides" {
+test "whoever asks for the kind of a node expects others, but a base stays what it is" {
+    let all = read()
+    assert all.lookup("Query.asked") == .Some("Node *") && all.lookup("Query.paths") == .Some("Path *")
+}
+test "a single node" {
+    let all = read()
+    assert all.lookup("Query.limit") == .Some("is Const *") && all.lookup("Query.any") == .Some("") && all.lookup("Query.where") == .Some("is Var *")
+    // The parser puts in something else than the planner.
+    assert all.lookup("Query.parsed") == .Some("")
+}
+test "NULL among the elements" {
+    let all = read()
+    assert all.lookup("Query.gaps") == .Some("Var * or NULL") && all.lookup("asker(vars)") == .Some("Var * or NULL") && all.lookup("Query.rtable") == .Some("Var *")
+}
+test "a callback gets what its caller has, whatever the function behind it makes of that" {
+    let all = read()
+    assert all.lookup("use_hook(#0)") == .Some("Var *") && all.lookup("Routine.walk(#0)") == .Some("Var *") && all.lookup("Routine.own(#0)") == .None
+}
+test "what only an extension reads can be something else in another" {
+    let all = read()
+    assert all.lookup("Query.theirs") == .Some("Node *") && all.lookup("Query.shared") == .Some("Var *")
+}
+test "the functions of lists themselves take any, and give the same" {
+    let all = read()
+    for home in ["lappend(list)", "lappend(datum)", "lappend()", "list_copy(oldlist)", "list_copy()", "list_concat(list1)", "list_concat(list2)", "list_concat()", "list_nth(list)", "list_nth()", "list_length(l)", "list_minus(list1)", "list_minus()"] { assert all.lookup(home) == .Some("T *") }
+    assert all.lookup("list_minus(list2)") == .Some("U *") && all.lookup("lappend_oid(list)") == .Some("Oid") && all.lookup("list_tidy(list)") == .Some("Oid") && all.lookup("list_tidier(list)") == .Some("Oid")
+    // No body here says what this one does.
+    assert all.lookup("list_copy_deep()") == .Some("") && all.lookup("list_member(datum)").is_none()
+}
+test "the majors have one answer, or none" {
     let (old, new): (Map<str, str>, Map<str, str>) = (Map.new(), Map.new())
-    for (home, a, b) in [("A.x", "Var *", "Var *"), ("A.y", "Var *", "Node *"), ("A.z", "Var *", "Const *"), ("f()", "Oid", "")] {
+    for (home, a, b) in [("A.x", "Var *", "Var *"), ("A.y", "Var *", "Node *"), ("A.z", "Var *", "Const *"), ("A.n", "Var *", "Var * or NULL"), ("A.u", "Var *", "-"), ("A.i", "is Var *", "is Const *"), ("f()", "Oid", "")] {
         old.insert(home.clone(), a.clone())
-        if !b.is_empty() { new.insert(home.clone(), b.clone()) }
+        if !b.is_empty() { new.insert(home.clone(), b.replace("-", "")) }
     }
-    assert lines([(17, old), (18, new)]) == ["17 18\tA.x\tVar *", "17 18\tA.y\tNode *", "17\tA.z\tVar *", "18\tA.z\tConst *", "17\tf()\tOid"]
+    assert lines([(17, old), (18, new)]) == ["17 18\tA.n\tVar * or NULL", "17 18\tA.x\tVar *", "17 18\tA.y\tNode *", "17\tf()\tOid"]
 }
 test "comments, directives and strings are no code" {
     assert [t.text.clone() for t in tokens("a /* b */ -> c; // d\n#define x \\\n y\n\"e\\\"f\" 'g' ++h")] == ["a", "->", "c", ";", "\"\"", "0", "++", "h"]

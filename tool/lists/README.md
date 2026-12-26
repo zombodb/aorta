@@ -11,8 +11,10 @@ Each `TREE` is a source tree. It need not be built, and no compiler reads it: th
 
 ```text
 15 16 17 18 19	Query.rtable	RangeTblEntry *
-15 16 17 18 19	select_rtable_names_for_explain()	char *
-15 16 17 18 19	ExecTypeFromTL(targetList)	Node *
+15 16 17 18 19	PlannedStmt.subplans	Plan * or NULL
+15 16 17 18 19	lappend(datum)	T *
+15 16 17 18 19	ExecutorCheckPerms_hook(#0)	RangeTblEntry *
+15 16 17 18 19	Query.setOperations	is SetOperationStmt *
 ```
 
 ## How it works
@@ -24,14 +26,23 @@ Each `TREE` is a source tree. It need not be built, and no compiler reads it: th
 | `evidence.blood` | Goes through each function: what `lappend` and `list_make` put into a list, as what `lfirst`, `linitial`, `foreach_node` and the others are read, and from where to where a list goes |
 | `decide.blood` | One answer for each list |
 
+`T *` is whatever the caller has: every `T *` of one function is the same type, and `U *` is another one. `or NULL`: some elements are NULL. `#0` is the first parameter of a callback. `is` stands before a field `Node *`, which holds one node and no list.
+
 What readers and writers say of a list itself counts first. Where nobody says anything, the answer comes from the lists that go in or out: `select_rtable_names_for_explain` returns a field into which another function puts what `pstrdup` gave.
+
+**The functions of lists themselves** are those that the header with `struct List` declares. Their bodies say which of their lists have the same elements: `lappend` puts its `datum` into the list that it returns, and `list_copy` copies `elements`. No such function has a name in this program. Only macros do, since it does not expand them.
 
 **In doubt it says less:**
 
 - Nodes of several kinds are `Node *`, or what all of them are, such as `Plan *`.
-- A kind of node that somebody puts in and nobody reads is `Node *` too: an extension may put in something else, as with `fdw_private`.
-- If one major says `Node *`, all do.
+- Who asks for the kind of a node with `IsA` or `nodeTag` expects others, so the cast behind that says nothing. An `Assert` does.
+- A kind of node that somebody puts in and nobody in the server reads is `Node *` too: an extension may put in something else, as with `fdw_private`.
+- A callback gets what its caller has. What the functions behind it make of that says nothing.
+- Majors have one answer, since a program has to compile with all of them. If one says `Node *`, or that some are NULL, all do. If one says nothing, there is no line.
 - A list that holds a node here and something else there has no line, and neither has one of which nothing is known.
+- A single `Node *` needs more: all that is ever put into it, by the grammar as well, has to be of the kind that a reader casts it to. The planner takes `Query.havingQual` for a list where the parser had an expression.
+
+`./lists.out TREE --why Query.rtable` says who shows what, also for `f()`, the first parameter `f(0)` and a single node `@Query.setOperations`.
 
 ## How far to trust it
 
@@ -47,4 +58,8 @@ A reader who did not see the answers worked out 200 of the lists of 18.7 from th
 
 So it can still be wrong for about one in 70 (95 % confidence).
 
-It does not see the grammar (`gram.y`), macros, and what comes out of a list that was cast to something else before. It does not say whether an element can be NULL.
+That was before the program looked at NULL, single nodes, callbacks and the grammar. Of the 241 lines that are new or different since, 34 picked at random were compared with the C code: 31 are the same, 3 say less, and none is wrong.
+
+`or NULL` is often too careful. `OpExpr.args` has it, since a row with a dropped column can get into the same variable, and one reader looks out for NULL.
+
+It does not see what the grammar puts into lists, macros, and what comes out of a list that was cast to something else before. It finds a NULL only where somebody writes `NULL` or compares an element with it.

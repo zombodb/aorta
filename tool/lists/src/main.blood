@@ -5,12 +5,13 @@ namespace lists
 priv struct Options {
     @cli.Command(positional: true, value_name: "TREE", help: "Postgres source trees, one for each major") trees: Vec<str>,
     @cli.Command(short: "o", value_name: "FILE", default: "", help: "write what the lists hold here") output: str,
+    @cli.Command(value_name: "HOME", default: "", help: "say who shows what `Query.rtable`, `f()` or `f(0)` holds, and stop") why: str,
 }
 
 priv const PLACES: str = "src/include src/backend src/pl contrib src/test/modules"
-pub const TITLE: str = "# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element."
+pub const TITLE: str = "# What Postgres's lists hold, made by tool/lists: the majors, a field, a result or a parameter, and the C type of an element. `T *` is any that the call chooses. `is` stands before what one `Node *` points at."
 
-priv fn read_version(tree: str) -> (u32, Map<str, str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, base.Stop, std.Malformed } {
+priv fn read_version(tree: str, why: str) -> (u32, Map<str, str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, base.Stop, std.Malformed } {
     let configure = std.sys.Fs.read_text("$tree/configure")?
     let at = (configure.find("PACKAGE_VERSION='") ?? fail base.Stop { code: 2, why: "$tree is no source tree of Postgres" }) + "PACKAGE_VERSION='".len()
     let digits = at
@@ -20,17 +21,22 @@ priv fn read_version(tree: str) -> (u32, Map<str, str>) needs { std.sys.Fs, std.
     for place in PLACES.split(" ") {
         let files = base.files_in("$tree/$place")?
         files.sort()
+        s.outside = place == "contrib" || place == "src/test/modules"
+        for f in files { if f.ends_with(".y") { s.read_grammar(std.sys.Fs.read_text("$tree/$place/$f")?) } }
         for f in files { if f.ends_with(".c") || f.ends_with(".h") { s.read(std.sys.Fs.read_text("$tree/$place/$f") catch { std.Malformed { .. } => continue, e => fail e }, place == "src/include") } }
     }
-    let out = s.public_answers()
-    std.sys.Stdio.write_out("$major: ${s.functions.len()} functions, ${out.len()} lists\n")?
+    s.learn()
+    let e = s.evidence()
+    if why != "" { for l in s.why(e, why) { std.sys.Stdio.write_out("$l\n")? } }
+    let out = s.public_answers(e)
+    std.sys.Stdio.write_out("$major: ${s.functions.len()} functions, ${[1u64 for a in out.values_view() if a != ""].len()} of ${out.len()} lists and nodes\n")?
     (major, move out)
 }
 
 priv fn run(o: Options) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, base.Stop } {
     if o.trees.is_empty() { fail base.Stop { code: 2, why: "no TREE" } }
     let all: Vec<(u32, Map<str, str>)> = []
-    for t in o.trees { all.push(read_version(t)?) }
+    for t in o.trees { all.push(read_version(t, o.why)?) }
     all.sort_by_key { v => v.0 }
     if o.output != "" { std.sys.write_text(o.output, "$TITLE\n${std.text.join(lines(all), "\n")}\n")? }
 }
