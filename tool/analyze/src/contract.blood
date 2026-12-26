@@ -59,6 +59,12 @@ pub struct Counts {
 pub enum Need { Nothing, Sometimes, Always }
 
 pub struct Contracts {
+    /// What it hands back is what a function of any extension returned.
+    pub opaque: Vec<bool> = []
+    /// The arguments through which it hands back such a thing.
+    pub opaque_through: Vec<Vec<u64>> = []
+    /// The arguments whose address is in the new memory that it returns, where only `Graph.contents` could tell that it is new.
+    pub held: Vec<Vec<u64>> = []
     pub lasting: Lasting = Lasting {}
     pub made: Vec<Vec<Made>>
     pub disposals: Vec<Vec<Disposal>>
@@ -93,7 +99,14 @@ pub struct Contracts {
 /// `PointerGetDatum(x)`, by what the helper was given.
 pub fn Graph.contracts(mut g: Graph) -> Contracts {
     g.find_demands()
-    let made = g.made()
+    // Where the first look sees no more than memory of its own that a pointer was read from, the contents say what it was.
+    let better: Map<u64, Vec<Made>> = Map.new()
+    let moves = g.contents()
+    let first = g.made(better)
+    for id in 0..first.len() {
+        if g.functions[id].defined && first[id].contains(.Unknown) && !moves[id].result.contains(.Unknown) && !moves[id].result.is_empty() { better.insert(id, instead_of_unknown(first[id], moves[id].result)) }
+    }
+    let made = g.made(better)
     for id in 0..g.functions.len() {
         for i in 0..g.functions[id].sites.len() {
             for a in 0..g.functions[id].sites[i].args.len() {
@@ -126,9 +139,67 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     g.currents.differ = move differ
     let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
     c.lasting = g.lasting(g.owners)
+    c.opaque = g.opaque()
+    c.opaque_through = [f.opaque_through(c.opaque) for f in g.functions]
+    c.held = [[at for at in 0..g.functions[id].params.len() if better.contains(id) && moves[id].result.contains(.New(0)) && moves[id].inside.contains(.Given { at, deep: false })] for id in 0..moves.len()]
     c.uses = g.argument_uses()
     c.counts = g.count(c)
     c
+}
+
+/// Where the server keeps the address of a function that SQL can call. Any extension can have made it.
+const CALLED_BY_SQL: str = "m FmgrInfo 0"
+
+/// Whether `r` is what a call to one of `those` returned.
+priv fn Function.is_answer_of(f: Function, those: Vec<bool>, r: Rooted) -> bool {
+    r.root is .Value(at) && r.reach == .Itself && f.site(at) is .Some(i) && those[f.sites[i].to]
+}
+
+/// The functions that hand back nothing but what such a function returned. Nothing can be said of that.
+/// A pointer that can be one of the functions kept there, in an argument too, is one to such a function.
+priv fn Graph.opaque(g: Graph) -> Vec<bool> {
+    let known: Set<u64> = Set.new()
+    for id in g.links_found.holds.lookup(CALLED_BY_SQL) ?? [] { known.insert(id) }
+    let shape = ""
+    for f in g.functions { if f.places_called.contains(CALLED_BY_SQL) { shape = f.shape.clone() } }
+    let out = [f.shape == shape && shape != "" && f.places_called.any({ p => p == CALLED_BY_SQL || (g.links_found.holds.lookup(p) ?? []).any({ id => known.contains(id) }) }) for f in g.functions]
+    let more = true
+    while more {
+        more = false
+        for id in 0..out.len() {
+            let f = g.functions[id]
+            if out[id] || !f.places_called.is_empty() || f.contents.result.is_empty() { continue }
+            // Not `f.result`, which goes on to what is known of the callees.
+            if f.contents.result.all({ p => g.is_opaque(f, out, p, 4) }) { out[id] = true; more = true }
+        }
+    }
+    out
+}
+
+/// Whether `p` is what one of `those` returned, or what a call made of that can hand back as it is, as `DatumGetCString` does.
+priv fn Graph.is_opaque(g: Graph, f: Function, those: Vec<bool>, p: Pointer, depth: u64) -> bool {
+    if p.loads != 0 || depth == 0 { return false }
+    let .Result(at) = p.from else { return false }
+    let .Some(i) = f.site(at) else { return false }
+    let to = f.sites[i].to
+    if those[to] { return true }
+    for r in g.functions[to].contents.result {
+        if r.loads == 0 && r.from is .Given(q) {
+            let given = f.passed(i, q)
+            if !given.is_empty() && given.all({ x => g.is_opaque(f, those, x, depth - 1) }) { return true }
+        }
+    }
+    false
+}
+
+/// The arguments through which it hands back what such a function returned.
+priv fn Function.opaque_through(f: Function, those: Vec<bool>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in f.puts {
+        if !p.value.any({ r => f.is_answer_of(those, r) }) { continue }
+        for r in p.place { if r.root is .Param(at) && r.reach == .Itself && !out.contains(at) { out.push(at) } }
+    }
+    out
 }
 
 /// How a value relates to a root, if it has relation `outer` to something that has relation `inner` to the root.
@@ -206,8 +277,20 @@ priv fn add_made(mut out: Vec<Made>, m: Made) -> bool {
 const RETURNS_ARGUMENT: str = "memcpy memmove memset strcpy strncpy strcat strncat fgets"
 const RETURNS_INSIDE: str = "strchr strrchr strstr strpbrk memchr memrchr stpcpy strchrnul"
 
-/// What each function's result is made of.
-priv fn Graph.made(g: Graph) -> Vec<Vec<Made>> {
+/// What is known of a result, with what `all` says in place of what is not. An object counts as a whole there, so that what is
+/// known of the same argument already is closer.
+priv fn instead_of_unknown(known: Vec<Made>, all: Vec<Object>) -> Vec<Made> {
+    let out: Vec<Made> = [m for m in known if m != .Unknown]
+    for o in all {
+        if o is .Given { at, deep } {
+            if !out.any({ m => m is .Param { at: p, reach } && p == at && (reach == .Loaded) == deep }) { add_made(mut out, .Param { at, reach: if deep { .Loaded } else { .Inside } }) }
+        } else { add_made(mut out, match o { .New(_) => Made.Fresh, .Global => .Global, .Static => .Static, _ => .Unknown }) }
+    }
+    out
+}
+
+/// What each function's result is made of. `known` has some of the answers.
+priv fn Graph.made(g: Graph, known: Map<u64, Vec<Made>>) -> Vec<Vec<Made>> {
     let out: Vec<Vec<Made>> = [if f.defined || f.name == "" { [] } else { [Made.Unknown] } for f in g.functions]
     out[INDIRECT] = [Made.Unknown]
     let fixed: Set<u64> = Set.new()
@@ -215,6 +298,7 @@ priv fn Graph.made(g: Graph) -> Vec<Vec<Made>> {
     for name in RETURNS_ARGUMENT.split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id] = [Made.Param { at: 0, reach: .Itself }] } }
     for name in REUSES_ARGUMENT.split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id] = [Made.Param { at: 0, reach: .Inside }] } }
     for name in RETURNS_INSIDE.split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id] = [Made.Param { at: 0, reach: .Inside }] } }
+    known.for_each { id, all => out[id] = all.clone(); let _ = fixed.insert(id) }
     let changed = true
     while changed {
         changed = false

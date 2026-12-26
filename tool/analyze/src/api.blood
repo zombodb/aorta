@@ -115,6 +115,9 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
             for on in x.on { claim.switches.push("$on ${h.name_of(id, on)}") }
         }
         g.tie(t, id, types, result, structs, holders, freed, mut claim)
+        if claim.result == "allocated" { for p in c.held[id] { if p < claim.params.len() && f.pointers[p] && claim.params[p].kept.is_empty() { claim.params[p].kept.push("result") } } }
+        // A number is no more than that, whoever computed it.
+        if c.opaque[id] && (f.returns_pointer || result == "Datum") || c.opaque_through[id].any({ p => p < types.len() && types[p].replace(" ", "") == "Datum*" }) { claim.raw = "it hands back what a function of any extension returned" }
         claim.snapshot = match c.snapshot[id] { .Always => "always", .Sometimes => if c.snapshot_steps[id] is .Some(n) && n <= NEAR { "sometimes" } else { "" }, .Nothing => "" }
         out.push(move claim)
     }
@@ -152,7 +155,8 @@ priv fn Graph.handles(g: Graph, c: Contracts, owners: Vec<Option<Owned>>, declar
         let .Some(id) = g.declared(d) else { continue }
         let (result, types) = rules.split_type(d.c_type)
         for p in 0..types.len() { if p < g.functions[id].params.len() && result == "void" && types.len() <= 2 && c.ends(id, p) is .Some(how) && how != .Pointer {
-            if how != .Memory && c.demands(id, p) { enders.insert(types[p].clone(), d.name.clone()) }
+            // A Datum or an untyped pointer says nothing of what it stands for.
+            if how != .Memory && c.demands(id, p) && !"Datum void*".split_whitespace().contains(types[p].replace(" ", "")) { enders.insert(types[p].clone(), d.name.clone()) }
             if how != .Owner { let known = out.enders.lookup(types[p]) ?? []; known.push(Ender { name: d.name.clone(), header: d.header.clone(), demands: c.demands(id, p), gives_up: g.functions[id].sites.any({ s => s.always && s.args.any({ a => a.made_of.any({ r => r.root == Root.Param(p) && r.reach == .Loaded }) && c.disposals[s.to].any({ d => d.param == a.at && d.how == .Owner }) }) }) }); out.enders.insert(types[p].clone(), move known) }
         } }
         if g.functions[id].returns_pointer { pointers.insert(result.clone()) }
@@ -300,6 +304,8 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
         let (all_same, all_params) = (true, true)
         for m in made {
             if m == .Fresh { continue }
+            // What is there for good limits nothing.
+            if m == .Static && made.any({ x => x != .Static }) { all_same = false; continue }
             // An entry of a global table, found by a handle: it is there as long as the handle is held.
             if m == .Global && made.any({ x => x is .Param { at: k, reach: .Keyed } && k < types.len() && handles.numbers.contains(types[k]) }) { continue }
             if m is .Param { at, reach: .Keyed } && at < types.len() && handles.numbers.contains(types[at]) { if !from.contains(at) { from.push(at) }; all_same = false; continue }
@@ -325,7 +331,7 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
             } else if handles.orphans.lookup(c_type) is .Some(ender) { claim.open.push("whether its result must go to $ender") }
             else if handles.twins.lookup("${claim.header} $c_type") is .Some(ender) && claim.open.is_empty() { claim.open.push("whether its result must go to $ender") }
         }
-        else if all_params {
+        else if all_params && (!from.is_empty() || made.contains(.Fresh)) {
             claim.result = if all_same { "same" } else { "borrowed" }
             claim.result_grade = "proved"
             claim.from = [f.params[p].clone() for p in from if p < f.params.len()]

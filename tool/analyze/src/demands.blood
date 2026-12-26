@@ -41,28 +41,28 @@ const ONLY_READ: str = "strlen strnlen strcmp strncmp strcasecmp strncasecmp str
 const RETURNS_TWICE: str = "setjmp _setjmp sigsetjmp __sigsetjmp"
 
 /// A set of small numbers.
-priv struct Bits { words: Vec<u64> = [] }
-priv fn Bits.has(b: Bits, n: u64) -> bool { n / 64 < b.words.len() && b.words[n / 64] & (1u64 << (n % 64)) != 0 }
-priv fn Bits.put(mut b: Bits, n: u64) -> bool {
+struct Bits { words: Vec<u64> = [] }
+fn Bits.has(b: Bits, n: u64) -> bool { n / 64 < b.words.len() && b.words[n / 64] & (1u64 << (n % 64)) != 0 }
+fn Bits.put(mut b: Bits, n: u64) -> bool {
     if b.has(n) { return false }
     while b.words.len() <= n / 64 { b.words.push(0) }
     b.words[n / 64] |= 1u64 << (n % 64)
     true
 }
-priv fn Bits.join(mut b: Bits, other: Bits) -> bool {
+fn Bits.join(mut b: Bits, other: Bits) -> bool {
     let changed = false
     while b.words.len() < other.words.len() { b.words.push(0) }
     for i in 0..other.words.len() { let now = b.words[i] | other.words[i]; if now != b.words[i] { b.words[i] = now; changed = true } }
     changed
 }
-priv fn Bits.meets(b: Bits, other: Bits) -> bool {
+fn Bits.meets(b: Bits, other: Bits) -> bool {
     let n = if b.words.len() < other.words.len() { b.words.len() } else { other.words.len() }
     for i in 0..n { if b.words[i] & other.words[i] != 0 { return true } }
     false
 }
-priv fn Bits.is_empty(b: Bits) -> bool { b.words.all({ w => w == 0 }) }
+fn Bits.is_empty(b: Bits) -> bool { b.words.all({ w => w == 0 }) }
 /// What both have.
-priv fn Bits.shared(b: Bits, other: Bits) -> Bits { Bits { words: [b.words[i] & other.words[i] for i in 0..if b.words.len() < other.words.len() { b.words.len() } else { other.words.len() }] } }
+fn Bits.shared(b: Bits, other: Bits) -> Bits { Bits { words: [b.words[i] & other.words[i] for i in 0..if b.words.len() < other.words.len() { b.words.len() } else { other.words.len() }] } }
 
 /// What becomes of the walk at a call: the called function has steps; or it is error reporting, of no interest here; or
 /// nobody knows what it does.

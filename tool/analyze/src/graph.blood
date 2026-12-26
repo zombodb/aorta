@@ -54,6 +54,7 @@ pub struct Function {
     /// Each pointer written to memory that is not a local variable: what it is, and where it goes.
     pub puts: Vec<Put> = []
     pub handed: Handed = Handed {}
+    pub contents: Contents = Contents {}
     /// Memory that it copies as it is: from what, and to where.
     pub copies: Vec<Put> = []
     /// Where its result points, and what it writes, as in `changes.blood`.
@@ -146,6 +147,8 @@ pub struct Graph {
     /// The structs behind the pointers in a place, as the code uses them, and the struct that another starts with.
     pub leads: Map<str, Set<str>> = Map.new()
     pub firsts: Map<str, str> = Map.new()
+    /// The functions that some call gets a pointer from.
+    pub pointer_from: Set<str> = Set.new()
     /// The struct of each member, as `link` got it.
     pub owners: Map<str, Vec<str>> = Map.new()
     /// Structs that hold no pointer. For a struct that is missing here, nothing is known.
@@ -216,6 +219,15 @@ pub fn Graph.add(mut g: Graph, m: Module, outside: bool) {
         let layout = layout_of(line)
         copies.insert(name.clone(), [if p is .Some(k) { layout.names[k].clone() } else { "" } for p in layout.places])
         private.insert(move name, id)
+    }
+    // C's own functions are called through pointers too, as `memcpy` is to copy a key.
+    for line in lines {
+        if !line.starts_with("declare ") { continue }
+        let .Some((at, end)) = callee_at(line, 0) else { continue }
+        let name = plain_name(line, at, end)
+        if name.starts_with("llvm.") { continue }
+        let id = g.resolve(private, name)
+        if g.functions[id].shape == "" { g.functions[id].shape = shape_of(line) }
     }
     let tests: Set<str> = Set.new()
     let echoes: Set<str> = Set.new()
@@ -428,6 +440,7 @@ priv fn Graph.note_flow(mut g: Graph, m: Module, private: Map<str, u64>, copies:
     f.uses = flow.param_uses(always)
     flow.note_after(m, mut g, mut f)
     flow.note_handed(m, mut g, mut f)
+    flow.note_contents(m, mut g.pointer_from, mut f)
     let empties = flow.empties()
     f.nulls = flow.null_points()
     let reports = REPORTS.split_whitespace()
