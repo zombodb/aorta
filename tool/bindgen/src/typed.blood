@@ -345,6 +345,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
     for d in demands[0..std.num.min(demands.len(), rules.MOST_DEMANDS)] { o.about.push("    /// $d\n") }
     if demands.len() > rules.MOST_DEMANDS { o.about.push("    /// Postgres asserts ${demands.len() - rules.MOST_DEMANDS} more things about its arguments. `aorta show` has them all.\n") }
     for l in c.about_locks() { o.about.push("    /// $l\n") }
+    if c.about_critical() is .Some(l) { o.about.push("    /// $l\n") }
     if c.after_error != "" { o.about.push(if c.after_error == "runs" { "    /// It runs while an error waits.\n" } else { "    /// While an error waits it does nothing: the abort does it.\n" }) }
     if c.if_it_fails == "back" {
         let again = o.clone()
@@ -511,6 +512,7 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
     let direct = ""
     let services = ""
     let names_ = SERVICES.split_whitespace()
+    let section = Section.of(claims)
     for at in 0..names_.len() {
         let state = names_[at].clone()
         let inside: Vec<(str, str)> = []
@@ -525,11 +527,13 @@ pub fn emit(headers_: headers.Model, facts: headers.Facts, bound: Map<str, bool>
             let start = "pub fn $state.${o.name}"
             // Only code with `pgsys.Raw` can use a bare address, so it calls C itself.
             if o.is_bare { services.push("$about$start${spelled_out("${head.signature(" needs { $state, pgsys.Raw }", false)} {\n$before${body.replace("\n    ", "\n")[4..body.replace("\n    ", "\n").len()]}}\n", o.name)}"); continue }
+            if section.takes(o.function, "${part(state, inside.len())}.${o.name}()") { inside.push(o.plain(behind, body)); m.left_out.push("${o.name}: `critical` does it"); continue }
             let passed = [if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } for a in o.arguments]
             services.push("$about$start${spelled_out("${head.signature(" needs { $state }", false)} {\n$before    ${o.opened("${part(state, inside.len())}.${o.name}(${std.text.join(passed, ", ")})${if o.throws { "?" } else { "" }}")}\n}\n", o.name)}")
-            inside.push(("    fn ${o.name}${behind.signature("", false)};\n", "    fn ${o.name}${behind.signature("", true)} {\n$body    }\n"))
+            inside.push(o.plain(behind, body))
         }
         if at == 2 && inside.is_empty() { continue }
+        if section.whole(state) { services.push(section.block(state, part(state, inside.len()))); inside.push(section.failed()) }
         services.push(in_parts(state, inside))
     }
     services.push(m.getting(headers_))

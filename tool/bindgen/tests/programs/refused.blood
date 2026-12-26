@@ -391,3 +391,9 @@ pub fn columns_after_release() needs { pgapi.Transaction } fails { aorta.Error }
     pgapi.Transaction.ReleaseTupleDesc(move d)
     pgapi.Transaction.DecrTupleDescRefCount(move d)
 }
+// a critical section whose type says that it can fail, and nobody says what then: unhandled_failure
+pub fn section_unhandled(page: view pgapi.BufferExclusive) needs { pgapi.Backend } { pgapi.critical() { => pgapi.Backend.MarkBufferDirty(page)? } }
+// a critical section begun by hand, which a failure would leave open. pgapi does not have that: construct
+pub fn section_by_hand() needs { pgapi.Backend } { pgapi.Backend.START_CRIT_SECTION() }
+// a WAL record left without its end in a critical section: linear_not_consumed
+pub fn record_left_in_a_section() needs { pgapi.Backend } fails { aorta.Error } { pgapi.critical() { => let record = pgapi.Backend.XLogBeginInsert()? }? }

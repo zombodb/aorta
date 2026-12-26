@@ -14,6 +14,7 @@ priv fn c_string_in(c: std.ffi.MutPtr<pgsys.MemoryContextData>, s: str) -> std.f
 }
 /// An error about an error is worse than a lossy message: if it cannot be converted, `?` stands for what is not ASCII.
 priv fn converted(c: std.ffi.MutPtr<pgsys.MemoryContextData>, b: [u8]) -> std.ffi.MutPtr<u8> needs { pgsys.Raw } fails { Error } {
+    if no_way_back() { return copied_all(c, b, true)? }
     let before = waiting()
     try {
         let p = copied_all(c, b, false)?.raw()
@@ -47,21 +48,26 @@ pub fn c_string(s: str) -> std.ffi.MutPtr<u8> needs { pgsys.Raw } fails { Error 
     c_string_in(pgsys.Globals.CurrentMemoryContext().read(), s)?
 }
 
+/// Whether an error is a PANIC now, and only ErrorContext gives memory: anything else there trips an assertion of Postgres.
+priv fn no_way_back() -> bool needs { pgsys.Raw } { pgsys.CritSectionCount() > 0 }
+
 /// Builds an ErrorData in a context of its own, below `above` when it is whole. Until then it goes with the current
-/// context, in case that a trap comes between. (ErrorContext would not do: a caught error of the conversion empties it.)
+/// context, in case that a trap comes between. (ErrorContext would not do: a caught error of the conversion empties it.
+/// Where nothing is caught, it does, and the next error empties it.)
 priv fn build(e: Error, level: i32, above: std.ffi.MutPtr<pgsys.MemoryContextData>) -> std.ffi.MutPtr<pgsys.ErrorData> needs { pgsys.Raw } fails { Error } {
-    let c = pgsys.AllocSetContextCreateInternal(pgsys.Globals.CurrentMemoryContext().read(), std.ffi.MutPtr.from_raw(c"aorta error".as_ptr()), 0, 1024, 8192)?
-    errdefer { let _ = try { pgsys.MemoryContextDelete(c)? } catch { _ => {} } }
+    let last = no_way_back()
+    let c = if no_way_back() { pgsys.Globals.ErrorContext().read() } else { pgsys.AllocSetContextCreateInternal(pgsys.Globals.CurrentMemoryContext().read(), std.ffi.MutPtr.from_raw(c"aorta error".as_ptr()), 0, 1024, 8192)? }
+    errdefer { if !last { let _ = try { pgsys.MemoryContextDelete(c)? } catch { _ => {} } } }
     let d = std.ffi.MutPtr.from_raw<pgsys.ErrorData>(pgsys.MemoryContextAllocZero(c, std.mem.size_of<pgsys.ErrorData>())?.raw())
     d.write(pgsys.ErrorData {
-        elevel: level, sqlerrcode: e.state, assoc_context: c, output_to_server: true, output_to_client: true
+        elevel: level, sqlerrcode: e.state, assoc_context: if last { std.ffi.MutPtr.null() } else { c }, output_to_server: true, output_to_client: true
         message: c_string_in(c, e.message)?, detail: c_string_in(c, e.detail)?, detail_log: c_string_in(c, e.detail_log)?, hint: c_string_in(c, e.hint)?, context: c_string_in(c, e.context)?
         schema_name: c_string_in(c, e.schema)?, table_name: c_string_in(c, e.table)?, column_name: c_string_in(c, e.column)?, datatype_name: c_string_in(c, e.datatype)?, constraint_name: c_string_in(c, e.constraint)?
         internalquery: c_string_in(c, e.query)?, filename: c_string_in(c, e.file)?, funcname: c_string_in(c, e.function)?
         lineno: e.line, cursorpos: e.cursor, internalpos: e.position, hide_stmt: e.hide_stmt, hide_ctx: e.hide_ctx
         ..d.read()
     })
-    let _ = Core.context_below(c.raw(), above.raw())
+    if !last { let _ = Core.context_below(c.raw(), above.raw()) }
     d
 }
 
@@ -100,6 +106,13 @@ pub fn hand_over(e: Error) needs { pgsys.Raw } {
         let d = build(e, ERROR, pgsys.Globals.TopMemoryContext().read())?
         set_waiting(if e.raised { d } else { std.ffi.MutPtr.from_raw(thrown(d)) })
     } catch { _ => {} }                         // that error, or the lack of memory for it, is waiting now
+}
+
+/// Raises an error where an error of Postgres is a PANIC, so this does not return: for a failure that must not come out.
+pub fn give_up(why: str, detail: str) needs { pgsys.Raw } {
+    let e = Error.new(INTERNAL_ERROR, why)
+    e.detail = detail.clone()
+    try { let _ = thrown(build(e, ERROR, pgsys.Globals.TopMemoryContext().read())?) } catch { _ => {} }
 }
 
 /// `ErrorSaveContext` of Postgres 16 and later. Its caller wants to hear of a bad value without an error.
