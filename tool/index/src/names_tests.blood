@@ -1,0 +1,22 @@
+namespace index
+
+test "only the author's files include private declarations, and the kind must be among the first five words" {
+    verify.property(seed: 1, trials: 300) { mut t =>
+        let own = t.pick(2) == 0
+        let public = t.pick(2) == 0
+        let prefix = if public { "pub " } else { "priv " }
+        let modifiers = ["linear ", "extern ", "shareable ", "inline "]
+        let extra = t.pick(5)
+        for _ in 0..extra { prefix.push(modifiers[t.pick(modifiers.len())]) }
+        let x = Names {}
+        x.read("a.blood", "${prefix}fn Table.open<T>(n: u32, t: T) -> T { t }", own)
+        x.known("Table.open") == ((own || public) && extra < 4)
+    }
+}
+
+test "quoted test names and indented library signatures" {
+    let x = Names {}
+    x.read("a.blood", "test \"a name with spaces\" { }\ntest \"unfinished\npub unknown fn hidden()", true)
+    x.read_map("file.blood\n  pub type std.Count = u64\n  priv fn hidden()\n  pub trait std.Ord")
+    assert [(n.full.clone(), n.kind) for n in x.all] == [("a name with spaces", .Test), ("std.Count", .Struct), ("std.Ord", .Service)]
+}
