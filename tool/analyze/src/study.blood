@@ -74,6 +74,7 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
     let found = r.graph.callbacks(r.index, declarations)
     let callbacks = r.graph.callback_claims(contracts, habits, r.verdicts, found, structs)
     let outside = r.graph.may_be_outside(found, callbacks)
+    r.graph.find_critical()
     r.graph.prove_anytime(outside)
     r.graph.settle_outside(found, mut callbacks)
     let started = started_with(r.tree, r.sources, [x.name.clone() for x in found if x.kind == "hook"])?
@@ -104,6 +105,7 @@ pub fn study(mut r: Read) -> Studied needs { std.sys.Fs } fails { std.sys.IoErro
         let left = [q.clone() for q in claims[i].open if q != UNRELEASED]
         claims[i].open = move left
     }
+    for i in 0..claims.len() { if ids[i] is .Some(id) { claims[i].critical = r.graph.critical_claim(id) } }
     let quiet = r.graph.ends_nothing(contracts)
     for i in 0..claims.len() { if ids[i] is .Some(id) && quiet[id] { claims[i].ends_nothing = .Some(true) } }
     let changes = r.graph.claim_changes(contracts, mut claims, ids)
@@ -138,6 +140,7 @@ pub fn breaches(r: Read, s: Studied, known: rules.Contracts) -> str {
     for x in s.changes.stale { out.push_str("changes\t${x.changer}\t${x.param}\t${x.c_type}\t${std.text.join(x.lenders, " ")}\n") }
     for x in s.changes.unmet { out.push_str("unmet\t${x.changer}\t${x.param}\t${x.c_type}\t${std.text.join(x.lenders, " ")}\n") }
     for h in s.changes.held { out.push_str("held\t${h.changer}\t${h.param}\t${h.lender}\t${h.place}\n") }
+    out.push_str(r.graph.critical_breaches())
     for x in r.graph.demands.broken { out.push_str("assert\t${r.graph.functions[x.to].name}\t${r.graph.clause_in_words(x.to, x.clause) ?? "?"}\t${r.graph.functions[x.by].name}:${x.line}\n") }
     let (broken, checked) = r.graph.callback_check(s.contracts, s.found, known.callbacks)
     for b in broken { out.push_str("callback\t${b.kind}\t${b.grade}\t${b.callback}\t${b.what}\t${b.implementation}\n") }

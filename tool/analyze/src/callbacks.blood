@@ -427,14 +427,14 @@ fn Graph.left_higher(g: Graph, counter: str, callers: Vec<Vec<(u64, u64)>>) -> V
 
 /// The levels of a counter at every call, from the start of the function that makes it. A function that can end at several
 /// levels does so on a condition that its callers know, and most tidy up: it counts as one that changes nothing if it can.
-priv fn Graph.levels(g: Graph, counter: str, callers: Vec<Vec<(u64, u64)>>) -> Map<(u64, u64), u64> {
+fn Graph.levels(g: Graph, counter: str, callers: Vec<Vec<(u64, u64)>>) -> Map<(u64, u64), u64> {
     let effects = g.effects_on(counter, callers)
     let out: Map<(u64, u64), u64> = Map.new()
     for id in 0..effects.len() { let _ = g.run_levels(id, counter, 1u64 << GROUND, effects, mut out) }
     out
 }
 /// What each function does to a counter.
-priv fn Graph.effects_on(g: Graph, counter: str, callers: Vec<Vec<(u64, u64)>>) -> Vec<u64> {
+fn Graph.effects_on(g: Graph, counter: str, callers: Vec<Vec<(u64, u64)>>) -> Vec<u64> {
     let ground = 1u64 << GROUND
     let effects: Vec<u64> = [ground for _ in g.functions]
     let none: Map<(u64, u64), u64> = Map.new()

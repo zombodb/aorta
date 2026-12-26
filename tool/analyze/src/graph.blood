@@ -166,6 +166,7 @@ pub struct Graph {
     pub escapes: Escapes = Escapes {}
     /// Which functions need no transaction.
     pub anytime: Anytime = Anytime {}
+    pub critical: Critical = Critical {}
     /// Which memory context is current after each function.
     pub currents: Currents = Currents {}
     pub walker: Option<Walker> = .None

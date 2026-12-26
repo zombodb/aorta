@@ -87,6 +87,7 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         out.raises_if = own.raises_if.clone()
         out.locking_open = own.locking_open
         out.ends_nothing = own.ends_nothing
+        out.critical = own.critical.clone()
         if own.locks != "" { out.locks = own.locks.clone() }
         for i in 0..out.params.len() {
             out.params[i].name = own.params[i].name.clone()
