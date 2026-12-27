@@ -180,7 +180,7 @@ priv fn stop_of(mut t: Terms, e: Effects, s: Steps, order: Vec<u64>, c: Critical
             match s.blocks[b].moves[i] {
                 .Load { to, at, width, member, .. } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
                 .Store { at, is, width, .. } => change = if width == 0 { .Fill(at) } else { .Store { at, is, width } },
-                .Fill { at, .. } => change = .Fill(at),
+                .Fill { at, from, size, .. } => change = t.filled(at, from, size),
                 .Within { .. } => {},
                 .Call { to, function, args, .. } => {
                     if to != NO_VALUE && now is .Stops(f) { now = if f.before(mut t, e, .Put(one(to, UNNAMED)), c.free) is .Some(f) { .Stops(f.clone()) } else { .Fine } }

@@ -276,6 +276,13 @@ test "a variable that starts with a function and is never empty holds what the s
     }
 }
 
+test "a call of one of two functions that are named there can do what those do" {
+    let g = Graph.new()
+    g.add(Module.parse("source_filename = \"src/backend/a.c\"\ndefine void @fast() {\n  ret void\n}\ndefine void @slow() {\n  ret void\n}\ndefine void @chooses(i1 %0) {\n  %2 = select i1 %0, ptr @fast, ptr @slow\n  tail call void %2()\n  ret void\n}\n"), false)
+    g.link(Map.new())
+    assert g.verdicts(Externals.new()).throws[g.find("chooses") ?? 0] == .No
+}
+
 test "a library needs no transaction, but what sorts may call what only its caller knows" {
     for (name, is) in [("library_works", true), ("qsort", false)] {
         let g = Graph.new()

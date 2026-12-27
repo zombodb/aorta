@@ -322,7 +322,11 @@ pub fn Terms.test(mut t: Terms, is: Is, a: u64, b: u64, width: u64) -> u64 {
 }
 
 /// What becomes of a part of a formula.
-@derive(std.Eq, Copy) pub enum Becomes { Same, Lost, New(u64) }
+@derive(std.Eq, Copy) pub enum Becomes {
+    Same, Lost, New(u64)
+    /// What is read is the same, but `by` bytes into `of`.
+    From { of: u64, by: i64 }
+}
 
 /// `x` with its innermost parts first put through `change`, which may say of any part that it is something else now.
 pub fn Terms.change(mut t: Terms, x: u64, change: (Terms, u64) -> Becomes) -> u64 {
@@ -352,7 +356,10 @@ priv fn Terms.changed(mut t: Terms, x: u64, once: bool, change: (Terms, u64) -> 
         },
         _ => x,
     }
-    let y = if once && !t.parts(x).is_empty() { y } else { match change(t, y) { .Same => y, .Lost => UNNAMED, .New(z) => z } }
+    let y = if once && !t.parts(x).is_empty() { y } else { match change(t, y) {
+        .Same => y, .Lost => UNNAMED, .New(z) => z,
+        .From { of, by } => if t.nodes[y] is .Load { width, member, .. } { let there = t.offset(of, by); t.load(there, width, member) } else { UNNAMED },
+    } }
     known.insert(x, y)
     y
 }

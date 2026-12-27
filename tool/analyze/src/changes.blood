@@ -290,6 +290,9 @@ fn Graph.writes_into(g: Graph) -> Vec<Set<u64>> {
     out
 }
 
+/// Whether parameter `p` is a struct that the caller copies for the call, so that nothing done to it reaches the caller.
+priv fn Function.is_copy(f: Function, p: u64) -> bool { p < f.addresses.len() && f.addresses[p] && !f.pointers[p] }
+
 /// What is so for a parameter is so for whoever hands its own parameter on to it.
 priv fn Graph.hand_up(g: Graph, mut out: Vec<Set<u64>>) {
     let callers: Vec<Vec<u64>> = [[] for _ in g.functions]
@@ -301,7 +304,7 @@ priv fn Graph.hand_up(g: Graph, mut out: Vec<Set<u64>>) {
         for id in callers[changed] {
             if skip[id] { continue }
             let news = false
-            for s in g.functions[id].sites { if s.to == changed { for a in s.args { if out[changed].contains(a.at) && !a.fills { for x in a.spots { if x.root is .Param(p) && x.chain.is_empty() && out[id].insert(p) { news = true } } } } } }
+            for s in g.functions[id].sites { if s.to == changed { for a in s.args { if out[changed].contains(a.at) && !a.fills && !g.functions[changed].is_copy(a.at) { for x in a.spots { if x.root is .Param(p) && x.chain.is_empty() && out[id].insert(p) { news = true } } } } } }
             if news { queue.push(id) }
         }
     }
@@ -389,7 +392,8 @@ fn Graph.claim_changes(g: Graph, c: Contracts, mut claims: Vec<rules.Claim>, ids
         let .Some(id) = ids[i] else { continue }
         if claims[i].params.len() != g.functions[id].params.len() { continue }
         for p in frees[id].items_view() { if claims[i].params[p].ends == "" && claims[i].params[p].changes is .None { claims[i].params[p].changes = .Some(true) } }
-        for p in writes[id].items_view() { claims[i].params[p].writes_into = .Some(true) }
+        // Some processors pass a struct, or a list of arguments, by its address. That is a copy, and no pointer that can be NULL.
+        for p in writes[id].items_view() { if !(g.functions[id].addresses[p] && claims[i].params[p].null == "") { claims[i].params[p].writes_into = .Some(true) } }
     }
     Staleness { held, stale, unmet }
 }

@@ -220,6 +220,15 @@ priv fn Graph.links(g: Graph, members: Map<str, Vec<str>>) -> Links {
 /// arguments to each of them, and returns what one of them returns. For a hook or a parameter that is not all: those are for
 /// others to fill, so what they reach stays unknown. A variable that is never empty is no hook: the server chooses there.
 pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
+    let members = members.clone()
+    // No header knows a struct without a tag that only one file has, but some address in that file may say whose member it is.
+    let more: Map<str, Vec<str>> = Map.new()
+    g.member_names.for_each { place, name =>
+        let words = place.split_whitespace()
+        let member = "$name ${words[2]}"
+        if !members.contains(member) { let known = more.remove(member) ?? []; known.push(words[1].clone()); more.insert(member, move known) }
+    }
+    more.for_each { member, owners => members.insert(member.clone(), owners.clone()) }
     g.owners = members.clone()
     let known: Set<str> = Set.new()
     members.for_each { member, owners => for o in owners { let _ = known.insert("m $o ${member.split_whitespace()[1]}") } }
@@ -243,9 +252,11 @@ pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
         if g.functions[id].places_called.is_empty() { continue }
         let shape = g.functions[id].shape.clone()
         let targets: Vec<u64> = []
+        // Whether the server alone decides what each of these places holds. A function that is named is all that there is.
+        let known = true
         for place in g.functions[id].places_called {
             let is_chosen = g.filled.contains(place) && !g.unsure.contains(place) && !(links.into.lookup(place) ?? []).contains(NOTHING)
-            if is_chosen { chosen.insert(id) }
+            if !is_chosen && !place.starts_with("f ") { known = false }
             if is_chosen || place.starts_with("m ") || place.starts_with("n ") || place.starts_with("f ") {
                 for t in links.holds.lookup(place) ?? [] { if g.functions[t].shape == shape && !targets.contains(t) { targets.push(t) } }
             } else if !targets.contains(INDIRECT) { targets.push(INDIRECT) }
@@ -273,7 +284,7 @@ pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
             f.nulls.push(NullPoint { why: .Call(i), never_if: [] })
         }
         f.trace = Trace.of_member(passed, types.len())
-        if chosen.contains(id) && !targets.contains(INDIRECT) { f.calls = [Site { to: t, line: 0 } for t in targets] } else { let _ = chosen.remove(id) }
+        if known && !targets.contains(INDIRECT) { chosen.insert(id); f.calls = [Site { to: t, line: 0 } for t in targets] }
         g.functions[id] = move f
     }
     // Where the server chose what is there, a call through it can do what one of those does, and no more.

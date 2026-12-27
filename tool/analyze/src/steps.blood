@@ -310,7 +310,8 @@ priv fn Graph.computed_from(mut g: Graph, m: Module, private: Map<str, u64>, bod
             return .Some(match word {
                 "and" => g.terms.both(a, b),
                 "or" => g.terms.either(a, b),
-                "xor" => if b == TRUE { g.terms.not(a) } else { UNNAMED },
+                // Exactly one of the two, which other versions of clang write as a comparison of two numbers.
+                "xor" => if b == TRUE { g.terms.not(a) } else { g.terms.test(.Ne, a, b, 32) },
                 _ => UNNAMED,
             })
         }
