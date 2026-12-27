@@ -35,7 +35,7 @@ Blood is pre-alpha and changes quickly. Its guides can lag its compiler; the com
 - **Test the code we write, and only that.** Blood, Linux and macOS are trusted. Do not test Blood itself.
 - The command-line tool, the bindings generator and the analyzer have ordinary Blood tests: `test "..." { }` in `*_tests.blood` beside the code, run with `blood test` in `tool/`. Prefer small inputs and in-memory services to real files and servers.
 - What needs a real server is tested with `aorta test`: the runtime in `runtime/tests`, the bindings of each major in `tool/bindgen/tests`. Aorta is its own first user.
-- **Nothing runs on GitHub.** No workflows, no Actions, not for releases either. Tests run on our own machines; Linux with `tool/linux/run`.
+- **GitHub Actions runs the tests** for each pull request and for `main`: [`.github/workflows/tests.yml`](.github/workflows/tests.yml). On Linux that is all of `tool/linux/run`, in parts; on macOS an installation from source, the tests of `tool/`, and those of the runtime and the bindings on 18. The rest on macOS runs on our own machines, before a release. Only standard runners, which are free, and no secrets: a pull request can come from anybody. No workflow makes releases.
 - **Test on the newest minor of each major.** Old ones hide errors: a crash in Aorta showed only from 18.7 on. `aorta doctor` says when a newer one is out. Checkouts on one machine share installs, each with its own registry:
 
   ```sh

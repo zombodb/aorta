@@ -1,7 +1,8 @@
-# What tool/linux/run does in the container. The source is a copy, in /tmp/aorta.
+# What tool/linux/run does in the container. The source is a copy, in /tmp/aorta. AORTA_PART is what of it to run, as there.
 set -e
 cd /tmp/aorta/tool
-failed=""
+failed=""; part=${AORTA_PART:-all}
+case $part in all|tool|live|1[5-9]) ;; *) echo "AORTA_PART is no part of the tests: $part" >&2; exit 2 ;; esac
 note() { failed="$failed
   $1"; }
 # The last lines say how it went, also if it stops before the end.
@@ -16,16 +17,20 @@ finish() {
 trap finish EXIT
 step="fetching packages"; blood pkg fetch >/dev/null
 step="the tests of tool"
-AORTA_LIVE= blood test || note "$step"
+case $part in all|tool) AORTA_LIVE= blood test || note "$step" ;; esac
+[ $part != tool ] || { step="the end"; exit; }
 [ -z "$AORTA_LIVE" ] || blood test --tag live --timeout 900 || note "$step, with a server"
 step="building aorta"; blood build aorta.main -o /tmp/aorta/.dev/bin/aorta
 step="aorta init"; /tmp/aorta/.dev/bin/aorta init
 for p in $(find .. -name aorta.toml -not -path "*/testing/live/*"); do      # that one is made to fail; its own test runs it
   step="${p%/aorta.toml}"; step="${step#../}"
-  echo "== $step"; /tmp/aorta/.dev/bin/aorta test all -C "${p%/aorta.toml}" "$@" || note "$step"
+  [ $part != live ] || continue
+  [ $part = all ] || grep -Eq "^versions = .*[^0-9]$part[^0-9]" "$p" || { echo "== $step is not for $part"; continue; }
+  echo "== $step"; /tmp/aorta/.dev/bin/aorta test $part -C "${p%/aorta.toml}" "$@" || note "$step"
 done
 # After the others, which made the bindings: Blood gives each test only so long.
 # Apart, because one of the first gives its tests only a second.
+case $part in all|live) ;; *) step="the end"; exit ;; esac
 for t in live new upgrade versioned together lsp critical; do
   step="testing/live, $t"; AORTA=/tmp/aorta/.dev/bin/aorta testing/live/run src/${t}_tests.blood || note "$step"
 done

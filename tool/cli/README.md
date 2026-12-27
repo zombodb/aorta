@@ -18,7 +18,7 @@ cd ../runtime/tests                                # the first project that uses
 
 [`tool/testing/live/run`](../testing/live/run) runs that `aorta` as people use it: from `new` to a query, on tests that fail, crash and hang, through upgrades, on wrong programs, on the code in `docs/`, and in an editor's session. Run it after a change to any of these. It needs Postgres 15 to 19, from `aorta init all` or from `AORTA_PG_CONFIG`, and says so if one is missing. All of it takes minutes, because it builds dozens of extensions; `tool/testing/live/run src/lsp_tests.blood` runs one file, and `AORTA=/another/aorta` tries another program. A test may take half an hour, or `LIVE_TIMEOUT` seconds: that is only for one that hangs.
 
-[`tool/linux/run`](../linux/run) runs all of Aorta's tests on Linux, in a container with Postgres 15 to 19. It needs only Docker. `AORTA_LIVE=1 tool/linux/run` also builds a Postgres and runs development servers; without Docker: `AORTA_LIVE=/an/empty/directory blood test --tag live`.
+[`tool/linux/run`](../linux/run) runs all of Aorta's tests on Linux, in a container with Postgres 15 to 19. It needs only Docker. `AORTA_PART=18 tool/linux/run` runs one part, which is how GitHub does it for each pull request. `AORTA_LIVE=1 tool/linux/run` also builds a Postgres and runs development servers; without Docker: `AORTA_LIVE=/an/empty/directory blood test --tag live`.
 
 ## An extension
 
