@@ -11,6 +11,7 @@ priv fn is_only_unseen(q: str) -> bool { q == "which context its new memory is i
 priv struct Place { v: u64, n: u64, major: u32, read: bool, answer: Option<u64> }
 
 pub fn make_alike(mut all: Vec<Contracts>, answers: Vec<Answer>) {
+    let modes = [numbers_in(v) for v in all]
     let whole: Map<str, u64> = Map.new()
     for i in 0..answers.len() { if answers[i].whole == .Some(true) { for m in answers[i].majors { whole.insert("${answers[i].function} $m ${answers[i].c_type}", i) } } }
     let groups: Map<str, Vec<Place>> = Map.new()
@@ -29,15 +30,51 @@ pub fn make_alike(mut all: Vec<Contracts>, answers: Vec<Answer>) {
         if list.len() < 2 { continue }
         let given: Vec<u64> = []
         for p in list { if p.answer is .Some(i) && !given.contains(i) { given.push(i) } }
-        if given.len() < 2 { level(mut all, list.clone()); continue }
+        if given.len() < 2 { level(mut all, list.clone(), modes); continue }
         // No answer has a word for errors.
         if list.any({ p => all[p.v].claims[p.n].throws != "no" }) { for p in list { if all[p.v].claims[p.n].throws == "no" { all[p.v].claims[p.n].throws = "error" } } }
         // A major without an answer goes with the nearest that has one.
         for i in given {
             let these: Vec<Place> = []
             for p in list { if nearest(list, p.major) == i { these.push(p.clone()) } }
-            level(mut all, these)
+            level(mut all, these, modes)
         }
+    }
+    make_callbacks_alike(mut all)
+}
+
+/// The number of each constant that a function takes for a lock, such as `LockBuffer BUFFER_LOCK_EXCLUSIVE`, and the names of those functions.
+priv fn numbers_in(v: Contracts) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    v.modes.for_each { n, name => out.insert("LOCKMODE $name", n.clone()); out.insert("LOCKMODE", "") }
+    for c in v.claims { for i in 2..std.num.max(c.switches.len(), 2) {
+        let w = c.switches[i].split_whitespace()
+        if w.len() == 2 { out.insert("${c.function} ${w[1]}", w[0].clone()); out.insert(c.function.clone(), "") }
+    } }
+    out
+}
+
+/// What `needs`, which another major demands, is called in a major with these `numbers`; "" if it has no such lock.
+priv fn demand_here(needs: str, numbers: Map<str, str>) -> str {
+    let w = needs.split_whitespace()
+    if w.len() != 3 || !numbers.contains(w[0]) { return needs.clone() }
+    if numbers.lookup("${w[0]} ${w[2]}") is .Some(n) { "${w[0]} $n ${w[2]}" } else { "" }
+}
+
+/// One callback is written for all majors too.
+priv fn make_callbacks_alike(mut all: Vec<Contracts>) {
+    let groups: Map<str, Vec<(u64, u64)>> = Map.new()
+    for v in 0..all.len() { for n in 0..all[v].callbacks.len() {
+        let k: view CallbackClaim = all[v].callbacks[n]
+        let key = "${k.callback} ${k.c_type.replace("struct ", "")} ${k.params.len()}"
+        let list = groups.remove(key) ?? []
+        list.push((v, n))
+        groups.insert(key, move list)
+    } }
+    for list in groups.values_view() {
+        if list.len() < 2 { continue }
+        let same = [all[p.0].callbacks[p.1].clone() for p in list]
+        for i in 0..list.len() { all[list[i].0].callbacks[list[i].1] = strictest_callback(same[i], same) }
     }
 }
 priv fn nearest(list: Vec<Place>, major: u32) -> u64 {
@@ -50,7 +87,7 @@ priv fn nearest(list: Vec<Place>, major: u32) -> u64 {
     best
 }
 
-priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
+priv fn level(mut all: Vec<Contracts>, list: Vec<Place>, modes: Vec<Map<str, str>>) {
     // What a person says comes first, then what leaves the least open, then the newest.
     let first = list[0].clone()
     for p in list[1..list.len()].to_vec() {
@@ -69,6 +106,16 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         }
     }
     for (q, majors) in unseen { if !c.open.contains(q) { c.notes.push("$q in Postgres ${std.text.join([std.text.show(m) for m in majors], ", ")}. What is said of it is what others show") } }
+    // What a lock allows differs from major to major, so each keeps its own demand. One that has none gets the strictest of the others.
+    let demands: Vec<str> = []
+    for i in 0..c.params.len() {
+        let (most, needs): (u64, str) = (0, "")
+        for p in list {
+            let a = all[p.v].claims[p.n].params.get(i) ?? continue
+            if how_much(a.needs) > most { most = how_much(a.needs); needs = a.needs.clone() }
+        }
+        demands.push(move needs)
+    }
     for p in list {
         let own = all[p.v].claims[p.n].clone()
         let out = c.clone()
@@ -97,7 +144,7 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
             out.params[i].writes = own.params[i].writes.clone()
             out.params[i].measured = own.params[i].measured
             // The number of a lock is that of its own headers.
-            if own.params[i].needs != "" || !out.params[i].needs.starts_with("LOCKMODE") { out.params[i].needs = own.params[i].needs.clone() }
+            out.params[i].needs = if own.params[i].needs != "" || first.read { own.params[i].needs.clone() } else { demand_here(demands[i], modes[p.v]) }
         }
         if c.params.any({ a => own.params.find_index({ b => b.name == a.name }) is .None }) { out.rename(c, own) }
         all[p.v].claims[p.n] = move out
@@ -131,6 +178,7 @@ priv fn Claim.with(mut c: Claim, o: Claim, read: bool) {
         if p.null == "never" { c.params[i].null = "never" }
         for k in p.kept.clone() { let n = named(o, c, k); if !c.params[i].kept.contains(n) { c.params[i].kept.push(n) } }
         if p.changes is .Some(true) { c.params[i].changes = .Some(true) }
+        if p.filled == "object" || c.params[i].filled == "" { c.params[i].filled = p.filled.clone() }
         if p.writes_into is .Some(true) { c.params[i].writes_into = .Some(true) }
         if p.settled is .None { c.params[i].settled = .None }
         if p.null == "maybe" && p.null_grade == "strict" && c.params[i].null == "maybe" { c.params[i].null_grade = "strict" }
@@ -150,3 +198,6 @@ priv fn Claim.rename(mut out: Claim, c: Claim, own: Claim) {
     out.hold_context = [named(c, own, n) for n in c.hold_context]
     for i in 0..c.params.len() { if c.params[i].name != own.params[i].name { out.open = [o.replace("how long ${c.params[i].name} is kept", "how long ${own.params[i].name} is kept").replace("whether it ends ${c.params[i].name}", "whether it ends ${own.params[i].name}") for o in out.open] } }
 }
+
+/// The number in `LockBuffer 2 BUFFER_LOCK_EXCLUSIVE`; 0 for no demand.
+pub fn how_much(needs: str) -> u64 { let w = needs.split_whitespace(); if w.len() == 3 { std.num.parse_u64(w[1]) ?? 0 } else { 0 } }

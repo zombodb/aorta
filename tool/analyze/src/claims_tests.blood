@@ -5,52 +5,6 @@ priv fn claim(function: str, grade: str, state: str, needs: str) -> rules.Claim 
     rules.Claim { function: function.clone(), header: "h", c_type: "void (Buffer)", result: "void", state: state.clone(), state_grade: grade.clone(), throws: "error", params: [p], callers: [0, 0, 0, 0, 0, 0, 0] }
 }
 
-test "a lock that one version proves is asked for in all, where the argument is the same" {
-    let modes: Map<str, str> = Map.new()
-    modes.insert("7", "SHARE")
-    let plain = claim("f", "shown", "anytime", "")
-    plain.c_type = "void (Buffer)"
-    let shows = claim("f", "shown", "anytime", "Lock 1 SHARE")
-    shows.c_type = "void (Buffer)"
-    shows.params[0].needs_grade = "proved"
-    let mine: Vec<rules.Claim> = [plain.clone()]
-    let _ = agree(mut mine, [[plain.clone()], [plain.clone()], [shows.clone()]], modes)
-    assert mine[0].params[0].needs == "Lock 7 SHARE" && mine[0].params[0].needs_grade == "shown"
-    // Another version has something else there.
-    shows.c_type = "void (Relation)"
-    let mine: Vec<rules.Claim> = [plain.clone()]
-    let _ = agree(mut mine, [[plain.clone()], [plain.clone()], [shows.clone()]], modes)
-    assert mine[0].params[0].needs == ""
-}
-test "a guess that one version alone makes is dropped, and one that it alone lacks is added" {
-    let alone: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 1 SHARE")]
-    let plain: Vec<rules.Claim> = [claim("f", "shown", "anytime", "")]
-    let _ = agree(mut alone, [plain.clone(), plain.clone()], Map.new())
-    assert alone[0].params[0].needs == ""
-    let modes: Map<str, str> = Map.new()
-    modes.insert("7", "SHARE")
-    let lacks = plain.clone()
-    let _ = agree(mut lacks, [[claim("f", "shown", "anytime", "Lock 1 SHARE")], [claim("f", "shown", "anytime", "Lock 1 SHARE")]], modes)
-    assert lacks[0].params[0].needs == "Lock 7 SHARE"
-}
-
-test "how much a lock must be may differ between versions" {
-    let mine: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 3 EXCLUSIVE")]
-    let other: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 1 SHARE")]
-    let _ = agree(mut mine, [other.clone(), other.clone()], Map.new())
-    assert mine[0].params[0].needs == "Lock 3 EXCLUSIVE"
-}
-
-test "evidence beats no evidence, and what is proved stays" {
-    let guess: Vec<rules.Claim> = [claim("f", "strict", "transaction", "")]
-    let shown: Vec<rules.Claim> = [claim("f", "shown", "anytime", "")]
-    let _ = agree(mut guess, [shown.clone()], Map.new())
-    assert guess[0].state == "anytime"
-    let proved: Vec<rules.Claim> = [claim("f", "proved", "transaction", "")]
-    let _ = agree(mut proved, [shown.clone(), shown.clone()], Map.new())
-    assert proved[0].state == "transaction"
-}
-
 test "core withdraws a guess that it contradicts, but not what is proved" {
     let owned = claim("f", "shown", "anytime", "")
     owned.result = "owned"
@@ -62,17 +16,29 @@ test "core withdraws a guess that it contradicts, but not what is proved" {
     assert claims[0].open.len() == 1
 }
 
-test "NULL is refused only where some version proves that it does harm" {
-    for (mine, grade, other, wanted, now) in [("never", "strict", "strict", "maybe", "strict"), ("never", "shown", "shown", "maybe", "strict"), ("never", "strict", "proved", "never", "shown"), ("never", "proved", "strict", "never", "proved"), ("maybe", "proved", "strict", "maybe", "proved")] {
-        let all: Vec<rules.Contracts> = [with_null(mine, grade), with_null("never", other)]
-        allow_unsettled(mut all)
-        let p = all[0].claims[0].params[0]
+test "NULL is refused only where it is proved to do harm" {
+    for (mine, grade, wanted, now) in [("never", "strict", "maybe", "strict"), ("never", "shown", "maybe", "strict"), ("never", "proved", "never", "proved"), ("maybe", "proved", "maybe", "proved")] {
+        let claims: Vec<rules.Claim> = [with_null(mine, grade)]
+        allow_unsettled(mut claims)
+        let p = claims[0].params[0]
         assert "${p.null} ${p.null_grade}" == "$wanted $now"
     }
 }
 
-priv fn with_null(null: str, grade: str) -> rules.Contracts {
+test "what is begun has an end in the same version, or nobody is asked for one" {
+    let (one, other) = (claim("begin", "shown", "anytime", ""), claim("end", "shown", "anytime", ""))
+    one.begins = "scan"
+    other.finishes = "scan"
+    let both: Vec<rules.Claim> = [one.clone(), move other]
+    match_ends(mut both)
+    assert both[0].begins == "scan" && both[0].ended_by == ["end"]
+    let alone: Vec<rules.Claim> = [move one]
+    match_ends(mut alone)
+    assert alone[0].begins == ""
+}
+
+priv fn with_null(null: str, grade: str) -> rules.Claim {
     let c = claim("f", "proved", "anytime", "")
     c.params = [rules.ParamClaim { name: "b", c_type: "Thing *", null: null.clone(), null_grade: grade.clone() }]
-    rules.Contracts { version: "1", claims: [move c], callbacks: [], modes: Map.new() }
+    c
 }

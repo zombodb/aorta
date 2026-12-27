@@ -94,3 +94,21 @@ test "each major says how far it goes behind an argument itself" {
     assert a.params[0].reads.len() == 1 && a.params[0].measured == .Some(true)
     assert b.params[0].reads.is_empty() && b.params[0].measured is .None
 }
+
+priv fn made(needs: str, exclusive: str) -> str { "${PLAIN.replace("\"null\":\"maybe\"", "\"null\":\"maybe\",\"needs\":\"$needs\"")},\"switches\":[\"s\",\"0\",\"1 SHARE\",\"$exclusive EXCLUSIVE\"]" }
+test "a lock that one major demands is demanded in all, with their own numbers, and each keeps what it demands itself" {
+    let (a, b) = agreed(made("", "2"), made("make 3 EXCLUSIVE", "3"), "")?
+    assert a.params[0].needs == "make 2 EXCLUSIVE" && b.params[0].needs == "make 3 EXCLUSIVE"
+    let (c, d) = agreed(made("make 1 SHARE", "2"), made("make 3 EXCLUSIVE", "3"), "")?
+    assert c.params[0].needs == "make 1 SHARE" && d.params[0].needs == "make 3 EXCLUSIVE"
+    let (e, _) = agreed(made("", "2"), made("make 4 OTHER", "3"), "")?
+    assert e.params[0].needs == ""
+}
+priv fn callback(major: str, fields: str) -> str { "{\"majors\":[$major],\"callback\":\"T.f\",\"kind\":\"member\",\"header\":\"h\",\"c_type\":\"void (char *)\",\"result\":\"void\",\"critical\":\"not seen\",\"interrupts_held\":\"not seen\",\"lwlocks_held\":\"not seen\",$fields}" }
+test "a callback has to do what any major asks for" {
+    let easy = callback("17", "\"needed\":\"optional\",\"needed_grade\":\"proved\",\"state\":\"transaction\",\"state_grade\":\"proved\",\"error\":\"may\",\"error_grade\":\"proved\",\"params\":[{\"name\":\"s\",\"null\":\"never\",\"null_grade\":\"proved\"}]")
+    let hard = callback("18", "\"needed\":\"required\",\"needed_grade\":\"proved\",\"state\":\"none\",\"state_grade\":\"proved\",\"error\":\"must not\",\"error_grade\":\"proved\",\"why\":\"w\",\"params\":[{\"name\":\"s\",\"null\":\"maybe\",\"null_grade\":\"proved\"}]")
+    let all = read_contracts("{\"format\":1,\"read\":[\"17.1\",\"18.1\"],\"modes\":[]}\n$easy\n$hard")?
+    make_alike(mut all, [])
+    for v in all { let k = v.callbacks[0]; assert "${k.needed} ${k.state} ${k.error} ${k.params[0].null}" == "required none must not maybe" }
+}

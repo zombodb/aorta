@@ -41,7 +41,7 @@ The answers are a file of their own, so that a new analysis never loses one. Not
 - **An answer with `whole` replaces what was inferred.** Only what was inferred about locks, and about what a call begins or ends, stays until the answer says something about it.
 - **An answer without `whole` fills only what is open**, or allows less. Else what is inferred counts. Write whole answers; the others are older.
 - **An answer counts for its majors and for its `c_type`.** If a new major changes the type, the function is open again.
-- **One source has to compile with every major.** Where the C type is the same, all majors get the strictest of what holds in any. They differ only if two whole answers, for different majors, say so.
+- **One source has to compile with every major.** Where the C type is the same, all majors get the strictest of what holds in any, functions and callbacks alike. That happens when `aorta` reads the file, and the file itself says what holds in each major. They differ only if two whole answers, for different majors, say so.
 
 ## What an inferred contract looks like
 
@@ -67,7 +67,7 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 - **A line with nothing open is still not the whole contract.** What few callers show is missed, and nothing says so.
 - `asserts` is what must be true at the call so that no assertion of Postgres fails, there or below: `that`, `only_if` all of a list hold, and `by`, the function that asserts it. It follows from the code of that major. `asserts_open` says that there can be more, which nobody could follow. `pgapi` prints what the arguments decide, as "This must hold"; nothing checks it. With `index`, an index leaves its array otherwise, in every build.
 - `locking` is what a call does to the server's lightweight locks that C has a name for: `lock`, `does` ("takes", "gives back", "holds after" or "needs"), `mode`, `only_if` and `by`, the function that names it. With "takes" the caller must not hold it already, and with "gives back" it must. "needs" is what the code asserts to be held: the caller must have it, and keeps it. `answer` says after which answer it is held: "0" is also false and NULL. `maybe` and `locking_open` are what nobody could follow to the end. `alone` lists the modes in which nobody else can hold the lock, in any mode. The analyzer finds them by running the function that takes the lock with numbers. If the lock is an argument, `pgapi` makes a guard of this (see below), and otherwise a sentence.
-- `needs` of a parameter with the grade `proved` follows from "needs" in `locking`: the function asserts the very lock that another call takes for the same argument, as `LockBuffer` does. The other versions ask for it too, as `shown`, where the argument has the same type, so that one source builds for all. A version with more modes can need a stronger one than was proved elsewhere: say that in `reviewed.jsonl`.
+- `needs` of a parameter with the grade `proved` follows from "needs" in `locking`: the function asserts the very lock that another call takes for the same argument, as `LockBuffer` does. The file says this only of the versions whose source shows it. Where the C type is the same, `aorta` asks for the lock in all of them, so that one source builds for all. A version with more modes can need a stronger one than was proved elsewhere: say that in `reviewed.jsonl`.
 - `ends_nothing` says that nothing the call can reach frees memory, closes something, takes something from an owner or changes which lightweight locks are held. Counts and spinlocks do not show there. `bindgen` does not use it yet.
 - `critical` is about critical sections, where an error is a PANIC. `forbidden` is "always" if an assertion fails at every call there, and "unless allowed" if the assertion asks an object for leave, as an allocation asks its memory context: `asks` names the object, or is empty if C has no name for it, `kind` is its type, and `by` the function that asserts. `used` says that Postgres itself calls the function in one. `turns` is "on" or "off" for what begins or ends one. `allows` is the argument that a function gives leave, and `allowed` what Postgres gives it itself. Only what every call does is said: a function that allocates on some ways alone has no `forbidden`.
 - `reads` and `writes` of a parameter are how many bytes the call touches from the pointer on, beyond what its type says: `bytes`, `only_if` all of a list hold. With `zero`, a string ends it. That is all of it only if `measured` is true. If `measured` is missing, nobody knows. `aorta show` prints them where `measured` is true.
@@ -113,7 +113,7 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 
 ## 1. Infer
 
-Only if the source trees or `tool/analyze` changed. Name all majors at once, since they settle each other's guesses, and of two minors the older first. In `tool/`:
+Only if the source trees or `tool/analyze` changed. Name all majors at once, since the file holds them all, and of two minors the older first. No major changes what is said of another, except that a number has a type of its own in all of them or in none. In `tool/`:
 
 ```sh
 ./analyze.out /pg/{15.19,15.20,16.15,16.16,17.11,17.12,18.6,18.7,19rc1,19.0} --macros ../rules/macros.txt -o ../rules/contracts.jsonl

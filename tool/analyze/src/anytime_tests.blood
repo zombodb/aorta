@@ -276,6 +276,17 @@ test "a variable that starts with a function and is never empty holds what the s
     }
 }
 
+test "a library needs no transaction, but what sorts may call what only its caller knows" {
+    for (name, is) in [("library_works", true), ("qsort", false)] {
+        let g = Graph.new()
+        g.add(Module.parse("${ENDING_ONE}\ndeclare void @$name()\ndefine void @uses_it() {\n  call void @$name()\n  ret void\n}\n"), false)
+        g.link(Map.new())
+        g.find_demands()
+        g.prove_anytime(Map.new())
+        assert g.is_anytime("uses_it") == is
+    }
+}
+
 test "a guess about a callback does not hold its callers to a transaction, and the contract then says that there may be none" {
     for (state, grade, outside) in [("transaction", "strict", true), ("transaction", "shown", false), ("none", "shown", true)] {
         let g = Graph.new()

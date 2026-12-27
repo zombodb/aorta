@@ -132,24 +132,12 @@ priv fn find_families(r: Read, headers: Vec<str>, callbacks: Vec<rules.CallbackC
     out
 }
 
-/// Settles the guesses about each version with the others, all from what each said alone. The answer is how many functions
-/// and how many callbacks changed in each.
-pub fn settle(mut all: Vec<rules.Contracts>) -> Vec<(u64, u64)> {
-    let alone = [(c.claims.clone(), c.callbacks.clone()) for c in all]
-    let out: Vec<(u64, u64)> = []
-    for i in 0..all.len() {
-        let claims: Vec<Vec<rules.Claim>> = []
-        let callbacks: Vec<Vec<rules.CallbackClaim>> = []
-        for j in 0..alone.len() { if j != i { claims.push(alone[j].0.clone()); callbacks.push(alone[j].1.clone()) } }
-        if claims.is_empty() { out.push((0, 0)); continue }
-        let modes = all[i].modes.clone()
-        let n = agree(mut all[i].claims, claims, modes)
-        out.push((n, agree_callbacks(mut all[i].callbacks, callbacks)))
-    }
-    allow_unsettled(mut all)
+/// Finishes what was found out about each version. No version says anything about another: where one source has to compile with
+/// all of them, the generator asks for the strictest. Only the type of a number is the same in all.
+pub fn settle(mut all: Vec<rules.Contracts>) {
+    for i in 0..all.len() { match_ends(mut all[i].claims); allow_unsettled(mut all[i].claims) }
     families.settle(mut all)
     for i in 0..all.len() { for j in 0..all[i].claims.len() { doubt(mut all[i].claims[j]) } }
-    out
 }
 
 /// Where core breaks what is claimed about it, one line each: kind, grade, function, calls, broken, and the first place.

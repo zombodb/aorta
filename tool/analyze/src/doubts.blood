@@ -51,3 +51,27 @@ fn Graph.ends_nothing(g: Graph, c: Contracts) -> Vec<bool> {
     }
     out
 }
+
+/// Drops what is begun and never ended, or ended and never begun, and lists the endings of the rest.
+fn match_ends(mut claims: Vec<rules.Claim>) {
+    let (begun, ended) = (Set.new<str>(), Map.new<str, Vec<str>>())
+    for c in claims { if c.begins != "" { begun.insert(c.begins.clone()) }; if c.finishes != "" { let known = ended.remove(c.finishes) ?? []; known.push(c.function.clone()); ended.insert(c.finishes.clone(), move known) } }
+    for i in 0..claims.len() {
+        if claims[i].during != "" && !begun.contains(claims[i].during) { let c = claims[i].clone(); c.during = ""; claims[i] = move c }
+        if claims[i].begins == "" && claims[i].finishes == "" && claims[i].ended_by.is_empty() { continue }
+        let c = claims[i].clone()
+        c.ended_by = if c.begins == "" { [] } else { ended.lookup(c.begins) ?? [] }
+        if c.ended_by.is_empty() { c.begins = ""; c.begins_if = ""; c.begins_grade = "" }
+        if !begun.contains(c.finishes) { c.finishes = ""; c.after_error = ""; c.if_it_fails = "" }
+        claims[i] = move c
+    }
+}
+
+/// NULL is refused only where it is proved to do harm. Where nobody can settle it, it is allowed, and the grade says that it is a guess.
+fn allow_unsettled(mut claims: Vec<rules.Claim>) {
+    for i in 0..claims.len() { for p in 0..claims[i].params.len() {
+        if claims[i].params[p].null != "never" || claims[i].params[p].null_grade == "proved" { continue }
+        claims[i].params[p].null = "maybe"
+        claims[i].params[p].null_grade = "strict"
+    } }
+}
