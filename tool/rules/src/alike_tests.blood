@@ -96,13 +96,23 @@ test "each major says how far it goes behind an argument itself" {
 }
 
 priv fn made(needs: str, exclusive: str) -> str { "${PLAIN.replace("\"null\":\"maybe\"", "\"null\":\"maybe\",\"needs\":\"$needs\"")},\"switches\":[\"s\",\"0\",\"1 SHARE\",\"$exclusive EXCLUSIVE\"]" }
-test "a lock that one major demands is demanded in all, with their own numbers, and each keeps what it demands itself" {
+test "a lock that one major demands is demanded in all, with their own numbers" {
     let (a, b) = agreed(made("", "2"), made("make 3 EXCLUSIVE", "3"), "")?
     assert a.params[0].needs == "make 2 EXCLUSIVE" && b.params[0].needs == "make 3 EXCLUSIVE"
     let (c, d) = agreed(made("make 1 SHARE", "2"), made("make 3 EXCLUSIVE", "3"), "")?
-    assert c.params[0].needs == "make 1 SHARE" && d.params[0].needs == "make 3 EXCLUSIVE"
+    assert c.params[0].needs == "make 2 EXCLUSIVE" && d.params[0].needs == "make 3 EXCLUSIVE"
     let (e, _) = agreed(made("", "2"), made("make 4 OTHER", "3"), "")?
     assert e.params[0].needs == ""
+}
+test "where a person has spoken, the lock is the one of the newest major" {
+    let (a, b) = agreed(made("make 2 EXCLUSIVE", "2"), made("", "3"), "${answer("17,18", "static")}")?
+    assert a.params[0].needs == "" && b.params[0].needs == ""
+    let (c, d) = agreed(made("", "2"), made("make 3 EXCLUSIVE", "3"), "${answer("17,18", "static")}")?
+    assert c.params[0].needs == "make 2 EXCLUSIVE" && d.params[0].needs == "make 3 EXCLUSIVE"
+}
+test "what begins something in one major does in all, also if the majors have different answers" {
+    let (a, b) = agreed(PLAIN, "$PLAIN,\"begins\":\"scan\",\"ended_by\":[\"end\"]", "${answer("17", "static")}\n${answer("18", "borrowed")}")?
+    for c in [a, b] { assert c.begins == "scan" && c.ended_by == ["end"] }
 }
 priv fn callback(major: str, fields: str) -> str { "{\"majors\":[$major],\"callback\":\"T.f\",\"kind\":\"member\",\"header\":\"h\",\"c_type\":\"void (char *)\",\"result\":\"void\",\"critical\":\"not seen\",\"interrupts_held\":\"not seen\",\"lwlocks_held\":\"not seen\",$fields}" }
 test "a callback has to do what any major asks for" {
