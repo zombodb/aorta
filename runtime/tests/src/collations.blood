@@ -31,9 +31,10 @@ pub fn LastText.finish(s: LastText, c: aorta.Collation) -> Option<str> { match s
     if aorta.Collation.database().compare("a", "b")? >= 0 { fail aorta.Error.new(pgsys.ERRCODE_INTERNAL_ERROR, "a comes after b") }
 }
 
-/// Two of ICU, the second of which is not deterministic. False if this Postgres was built without ICU, as 15 is by default.
+/// Two of ICU, the second of which is not deterministic. False if this Postgres was built without ICU, as 15 is by default. `unicode` does not
+/// count: from 16 on it is in the catalog of each. Those that come from ICU itself end in `-x-icu`.
 priv fn has_icu() -> bool needs { aorta.testing.Server } fails { aorta.Error } {
-    if aorta.testing.Server.value("select count(*) > 0 from pg_collation where collprovider = 'i'")? != "t" { return false }
+    if aorta.testing.Server.value("select count(*) > 0 from pg_collation where collprovider = 'i' and collname like '%-x-icu'")? != "t" { return false }
     aorta.testing.Server.run("create collation und (provider = icu, locale = 'und'); create collation no_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")?
     true
 }
