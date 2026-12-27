@@ -1,0 +1,92 @@
+# Aorta's tests, for each pull request and for main. All jobs run on GitHub's standard runners, which cost nothing for a public repository.
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# A new commit of a pull request ends the run of the one before. On main each commit gets its run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # Building Blood takes a while, so the image is kept until what it is made of changes, or a week is over: then it gets
+  # the newest minors of Postgres.
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "key=image-$(date -u +%G-%V)-${{ hashFiles('tool/linux/Dockerfile', 'tool/blood/**') }}" >> "$GITHUB_OUTPUT"
+      - id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: image.tar.zst
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          docker build -t aorta-linux --build-arg BLOOD_JOBS="$(nproc)" -f tool/linux/Dockerfile tool
+          docker save aorta-linux | zstd -T0 -q -o image.tar.zst
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: image.tar.zst
+          key: ${{ steps.key.outputs.key }}
+
+  linux:
+    name: Linux, ${{ matrix.part }}
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tool, 15, 16, 17, 18, 19, live]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: image.tar.zst
+          key: ${{ needs.image.outputs.key }}
+          fail-on-cache-miss: true
+      - run: zstd -dc image.tar.zst | docker load && rm image.tar.zst
+      - run: tool/linux/run
+        env:
+          AORTA_IMAGE: aorta-linux
+          AORTA_PART: ${{ matrix.part }}
+
+  # One major is enough here: what differs between macOS and Linux is seldom a matter of the major.
+  macos:
+    name: macOS, installed from source
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.aorta/blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tool/blood/**') }}
+      - name: install.sh
+        run: |
+          git branch -f under-test HEAD
+          AORTA_REPOSITORY="$PWD" AORTA_JOBS="$(sysctl -n hw.ncpu)" sh install.sh under-test
+          . tool/blood/pin
+          echo "$HOME/.aorta/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.aorta/blood/$BLOOD_COMMIT" >> "$GITHUB_PATH"
+      - run: blood pkg fetch && blood test
+        working-directory: tool
+      - run: aorta init 18
+      - run: aorta test 18 -C runtime/tests
+      - run: aorta test 18 -C tool/bindgen/tests
