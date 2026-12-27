@@ -1,0 +1,587 @@
+/// Which locks a function takes, gives back and leaves held.
+///
+/// The server keeps a list of the locks that it holds: a global array and a counter. Whoever stores an address there and
+/// raises the counter, with the mode beside it, takes a lock, and whoever lowers the counter gives one back. Everything else follows from the calls.
+///
+/// Each function is walked backwards, as in `demands.blood`. The first thing that happens to a lock says what the caller has
+/// to see to, and the last says how the function leaves it. What nobody can follow is `weak` or `open`, never left out.
+namespace analyze
+
+/// What happens to a lock. `lock` is its address, or `UNNAMED`. `mode` is how it is taken, or `UNNAMED`.
+@derive(std.Eq, Copy) pub struct Mark { pub lock: u64, pub mode: u64, pub taken: bool, pub sure: bool, pub by: u64 }
+
+/// If all of `guards` hold, a list in `Terms.lists`, this is the first that happens to the lock.
+@derive(std.Eq, Copy) pub struct LockTouch { pub mark: Mark, pub guards: u64, pub weak: bool }
+
+/// Which answers of a function are meant.
+@derive(std.Eq, Copy) pub enum Answers { Zero, Other }
+
+pub struct Holding {
+    pub touches: Vec<Vec<LockTouch>> = []
+    /// How each function leaves the locks: after the answer 0, false or NULL, and after any other. A mark that is not `sure` is
+    /// only so on some ways. A function without a result has the same in both.
+    pub after: Vec<(Vec<Mark>, Vec<Mark>)> = []
+    /// There can be more, which nobody could follow.
+    pub open: Vec<bool> = []
+    /// The functions that put a lock in the list, the parameter that is the lock, and the one that says how. Their types are
+    /// those of a lock and of the names of the modes.
+    pub takers: Vec<(u64, u64, u64)> = []
+}
+
+/// A way to the end of the function, or something that happens to a lock.
+@derive(std.Eq) priv enum Token { End { answers: Answers, marks: Vec<Mark>, guards: u64 }, First(LockTouch) }
+
+/// The mark, said of the arguments of a call in function `id`. Whoever says which lock it is does it.
+priv fn Mark.given(m: Mark, mut t: Terms, id: u64, args: Vec<u64>) -> Mark {
+    let lock = if m.lock == UNNAMED { UNNAMED } else { t.given(m.lock, args) }
+    let mode = if m.mode == UNNAMED { UNNAMED } else { t.given(m.mode, args) }
+    Mark { lock, mode, by: if m.lock != UNNAMED && t.about[m.lock] { id } else { m.by }, ..m }
+}
+/// Without what only one turn of a loop knows, or only the function itself.
+priv fn Mark.without_values(m: Mark, t: Terms) -> Mark { Mark { lock: if t.open[m.lock] { UNNAMED } else { m.lock }, mode: if t.open[m.mode] { UNNAMED } else { m.mode }, ..m } }
+priv fn Mark.for_callers(m: Mark, t: Terms) -> Mark { Mark { lock: if t.is_private(m.lock) { UNNAMED } else { m.lock }, mode: if t.is_private(m.mode) { UNNAMED } else { m.mode }, ..m } }
+/// What C calls the lock.
+priv fn Graph.lock_said(g: Graph, id: u64, lock: u64) -> Option<str> {
+    // An address without an object is what NULL would give.
+    if lock == UNNAMED || g.terms.nodes[g.terms.object(lock)] is .Number(_) { return .None }
+    for (f, l, _) in g.holding.takers {
+        let types = g.types.params.lookup(g.functions[f].name) ?? []
+        if l < types.len() && g.address_in_words(id, lock, g.types.plain(g.types.below(types[l]))) is .Some(name) { return .Some(name) }
+    }
+    g.said(id, lock)
+}
+priv fn Graph.lock_name(g: Graph, id: u64, m: Mark) -> str { g.lock_said(id, m.lock) ?? "(a lock without a name in C)" }
+
+/// The list of held locks: the array and its counter, as formulas.
+@derive(std.Eq, Copy) priv struct HeldList { array: u64, counter: u64 }
+/// What is stored beside `at`: a parameter that says how the lock is taken.
+priv fn beside(t: Terms, s: Steps, at: u64) -> Option<u64> {
+    for b in s.blocks { for m in b.moves { if m is .Store { at: next, is, .. } && t.nodes[next] is .Offset { of, .. } && of == at && t.nodes[is] is .Param(_) { return .Some(is) } } }
+    .None
+}
+
+/// Whether a function does more with `x` than to remember it. Who takes a lock writes to the lock too, or has it done. A list
+/// of functions to call later looks the same otherwise.
+priv fn works_on(t: Terms, s: Steps, x: u64) -> bool {
+    s.blocks.any({ b => b.moves.any({ m => match m { .Store { at, .. } | .Load { at, .. } => at != UNNAMED && t.object(at) == x, .Call { args, .. } => args.any({ a => a != UNNAMED && t.object(a) == x }), _ => false } }) })
+}
+
+const MOST_TOKENS: u64 = 40
+const MOST_TURNS: u64 = 8
+
+/// `x` is what was read from `at`, and `more` added to it.
+priv fn Terms.counts_on(t: Terms, s: Steps, x: u64, at: u64, more: i64) -> bool {
+    let .Sum { math: .Add, a, b, .. } = t.nodes[x] else { return false }
+    let .Value(v) = t.nodes[a] else { return false }
+    t.nodes[b] == .Number(more) && s.blocks.any({ b => b.moves.any({ m => if m is .Load { to, at: from, .. } { to == v && from == at } else { false } }) })
+}
+
+/// Finds the lists: a function stores a parameter in an array at the place that a counter says, and raises the counter.
+priv fn held_lists(t: Terms, all: Vec<Steps>) -> Vec<HeldList> {
+    let out: Vec<HeldList> = []
+    for s in all {
+        let counters: Vec<u64> = []
+        for b in s.blocks { for m in b.moves { if m is .Store { at, is, .. } && t.nodes[at] is .Global(_) && t.counts_on(s, is, at, 1) { counters.push(at) } } }
+        if counters.is_empty() { continue }
+        for b in s.blocks { for m in b.moves {
+            let .Store { at, is, width: 64, .. } = m else { continue }
+            let .Index { of, by } = t.nodes[at] else { continue }
+            if !(t.nodes[of] is .Global(_)) || !(t.nodes[is] is .Param(_)) || beside(t, s, at) is .None || !works_on(t, s, is) { continue }
+            for c in counters { if t.is_at(s, by, c) && !out.contains(HeldList { array: of, counter: c }) { out.push(HeldList { array: of, counter: c }) } }
+        } }
+    }
+    out
+}
+/// Whether the index `x` is worked out from what was read from `at`.
+priv fn Terms.is_at(t: Terms, s: Steps, x: u64, at: u64) -> bool {
+    if t.nodes[x] is .Value(v) { return s.blocks.any({ b => b.moves.any({ m => if m is .Load { to, at: from, .. } { to == v && from == at } else { false } }) }) }
+    t.parts(x).any({ p => t.is_at(s, p, at) })
+}
+
+/// The lock that a function gives back which lowers the counter itself: the parameter that it looks for in the list.
+priv fn looked_for(t: Terms, s: Steps, list: HeldList) -> u64 {
+    let read: Set<u64> = Set.new()
+    for b in s.blocks { for m in b.moves { if m is .Load { to, at, width: 64, .. } && t.object(at) == list.array { read.insert(to) } } }
+    for b in s.blocks {
+        let .Fork { on, .. } = b.exit else { continue }
+        let .Test { is: .Eq, a, b: other, .. } = t.nodes[on] else { continue }
+        for (x, y) in [(a, other), (other, a)] { if t.nodes[x] is .Value(v) && read.contains(v) && t.nodes[y] is .Param(_) { return y } }
+    }
+    UNNAMED
+}
+
+/// What the walk knows about all functions.
+priv struct Keeper { lists: Vec<HeldList>, held: Holding }
+
+/// What a step itself does to a lock.
+priv fn Keeper.does(k: Keeper, t: Terms, id: u64, s: Steps, m: Move) -> Option<Mark> {
+    let .Store { at, is, width, .. } = m else { return .None }
+    for l in k.lists {
+        if width == 64 && t.nodes[at] is .Index { of, .. } && of == l.array && !(t.nodes[is] is .Value(_)) {
+            // The mode is what is stored beside it.
+            return .Some(Mark { lock: is, mode: beside(t, s, at) ?? UNNAMED, taken: true, sure: true, by: id })
+        }
+        if at == l.counter && t.counts_on(s, is, at, -1) { return .Some(Mark { lock: looked_for(t, s, l), mode: UNNAMED, taken: false, sure: true, by: id }) }
+    }
+    .None
+}
+
+/// Whether no index decides which place in its object `x` is.
+priv fn Terms.is_fixed(t: Terms, x: u64) -> bool { let x = x; loop { match t.nodes[x] { .Offset { of, .. } => x = of, .Index { .. } => return false, _ => return true } } }
+
+/// Whether two marks are about one lock: surely, or perhaps.
+priv fn same_lock(t: Terms, a: Mark, b: Mark) -> Option<bool> {
+    if a.lock == UNNAMED || b.lock == UNNAMED { return .Some(false) }
+    if a.lock == b.lock { return .Some(true) }
+    // Two places in one object are two locks, and so are two variables.
+    if t.object(a.lock) == t.object(b.lock) && t.is_fixed(a.lock) && t.is_fixed(b.lock) { return .None }
+    let (x, y) = (t.nodes[t.object(a.lock)], t.nodes[t.object(b.lock)])
+    if x is .Global(_) && y is .Global(_) { return .None }
+    .Some(false)
+}
+
+/// `guards` and `more`, a list in `Terms.lists`, and whether something was left out. None if they cannot all hold.
+priv fn narrowed(mut t: Terms, guards: u64, more: Vec<u64>) -> Option<(u64, bool)> {
+    let kept = t.lists[guards].clone()
+    let weak = false
+    for whole in more { for g in t.each(whole) {
+        if g == TRUE { continue }
+        if g == FALSE { return .None }
+        if g == UNNAMED || t.depth[g] > DEEPEST { weak = true; continue }
+        let not = t.not(g)
+        if kept.any({ h => t.implies(h, not) }) { return .None }
+        if !kept.any({ h => t.implies(h, g) }) { kept.push(g) }
+    } }
+    if kept.len() > 6 { weak = true; kept.truncate(6) }
+    kept.sort()
+    .Some((t.list(kept), weak))
+}
+
+/// `x` with every formula put through `change`.
+priv fn Token.through(x: Token, mut t: Terms, e: Effects, change: Change) -> Option<Token> {
+    match x {
+        .First(f) => {
+            let guards = [before(mut t, e, g, change) for g in t.lists[f.guards].clone()]
+            let none = t.list([])
+            let (guards, weak) = narrowed(mut t, none, guards)?
+            .Some(.First(LockTouch { mark: mark_before(mut t, e, f.mark, change), guards, weak: f.weak || weak }))
+        },
+        .End { answers, marks, guards } => {
+            let all = [before(mut t, e, g, change) for g in t.lists[guards].clone()]
+            let none = t.list([])
+            let (guards, _) = narrowed(mut t, none, all)?
+            let out: Vec<Mark> = []
+            for m in marks { let m = mark_before(mut t, e, m, change); if !out.contains(m) { out.push(m) } }
+            .Some(.End { answers, marks: out, guards })
+        },
+    }
+}
+priv fn mark_before(mut t: Terms, e: Effects, m: Mark, change: Change) -> Mark {
+    let lock = if m.lock == UNNAMED { UNNAMED } else { before(mut t, e, m.lock, change) }
+    let mode = if m.mode == UNNAMED { UNNAMED } else { before(mut t, e, m.mode, change) }
+    Mark { lock, mode, ..m }
+}
+
+/// `x` if all of `more` hold too.
+priv fn Token.under(x: Token, mut t: Terms, more: Vec<u64>) -> Option<Token> {
+    match x {
+        .First(f) => { let (guards, weak) = narrowed(mut t, f.guards, more)?; .Some(.First(LockTouch { guards, weak: f.weak || weak, ..f })) },
+        .End { answers, marks, guards } => { let (guards, _) = narrowed(mut t, guards, more)?; .Some(.End { answers, marks: marks.clone(), guards }) },
+    }
+}
+
+/// What is known before `mark` happens, from what is known after it.
+priv fn Token.after_mark(x: Token, t: Terms, mark: Mark) -> Option<Token> {
+    match x {
+        .First(f) => {
+            // It is not the first any more. If it only may be the same lock, nobody knows, unless both ask the same of the
+            // caller: whoever takes two locks must hold neither, whether they are one or not.
+            let same = same_lock(t, f.mark, mark) ?? return .Some(.First(f))
+            if same && mark.sure { return .None }
+            if mark.taken == f.mark.taken { return .Some(.First(f)) }
+            .Some(.First(LockTouch { weak: true, ..f }))
+        },
+        .End { answers, marks, guards } => {
+            // What comes later counts.
+            if marks.any({ m => m.sure && same_lock(t, m, mark) == .Some(true) }) { return .Some(.End { answers, marks: marks.clone(), guards }) }
+            let out = marks.clone()
+            let perhaps = marks.any({ m => same_lock(t, m, mark) is .Some(_) })
+            let one = Mark { sure: mark.sure && !perhaps, ..mark }
+            if !out.contains(one) { out.push(one) }
+            .Some(.End { answers, marks: out, guards })
+        },
+    }
+}
+
+priv fn put_in(mut out: Vec<Token>, x: Option<Token>) { if x is .Some(y) && !out.contains(y) { out.push(y.clone()) } }
+
+/// What a call does, taken from what is known about the function.
+priv fn Keeper.over_call(k: Keeper, mut t: Terms, id: u64, now: Vec<Token>, to: u64, function: u64, args: Vec<u64>) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let (zero, other) = (k.held.after[function].0.clone(), k.held.after[function].1.clone())
+    let cases: Vec<(u64, Vec<Mark>)> = []
+    if zero == other || to == NO_VALUE { cases.push((TRUE, zero)) } else {
+        let value = t.value(to)
+        let no = t.test(.Eq, value, ZERO, 0)
+        let yes = t.not(no)
+        cases.push((no, zero))
+        cases.push((yes, other))
+    }
+    for (on, marks) in cases {
+        let here = [m.given(mut t, id, args) for m in marks]
+        for x in now {
+            let x = x.under(mut t, [on])
+            for m in here { if x is .Some(y) { x = y.after_mark(t, m) } }
+            put_in(mut out, x)
+        }
+    }
+    for f in k.held.touches[function].clone() {
+        let none = t.list([])
+        let guards = [t.given(g, args) for g in t.lists[f.guards].clone()]
+        let Some((guards, weak)) = narrowed(mut t, none, guards) else { continue }
+        put_in(mut out, .Some(.First(LockTouch { mark: f.mark.given(mut t, id, args), guards, weak: f.weak || weak })))
+    }
+    out
+}
+
+/// Without what only the turn of a loop knows.
+priv fn Token.any_turn(x: Token, mut t: Terms) -> Token {
+    match x {
+        .First(f) => {
+            let guards = [g for g in t.lists[f.guards] if !t.open[g]]
+            let weak = f.weak || guards.len() < t.lists[f.guards].len()
+            .First(LockTouch { mark: f.mark.without_values(t), guards: t.list(guards), weak })
+        },
+        .End { answers, marks, guards } => {
+            let kept = [g for g in t.lists[guards] if !t.open[g]]
+            let out: Vec<Mark> = []
+            for m in marks { let m = m.without_values(t); if !out.contains(m) { out.push(m) } }
+            .End { answers, marks: out, guards: t.list(kept) }
+        },
+    }
+}
+
+/// Fewer tokens, for function `id`. First they lose their conditions. If that is not enough, what only may happen further
+/// down is left out, which `lost` tells, and all ways to one answer become one.
+priv fn fewer(mut t: Terms, id: u64, now: Vec<Token>, mut lost: bool) -> Vec<Token> {
+    if now.len() <= MOST_TOKENS { return now.clone() }
+    let none = t.list([])
+    let out: Vec<Token> = []
+    for x in now {
+        match x {
+            .First(f) => put_in(mut out, .Some(.First(LockTouch { guards: none, weak: f.weak || f.guards != none, ..f }))),
+            .End { answers, marks, .. } => put_in(mut out, .Some(.End { answers, marks: marks.clone(), guards: none })),
+        }
+    }
+    if out.len() <= MOST_TOKENS { return out }
+    let kept: Vec<Token> = []
+    let (zero, other): (Vec<Vec<Mark>>, Vec<Vec<Mark>>) = ([], [])
+    for x in out {
+        match x {
+            .First(f) => if f.weak && f.mark.by != id { lost = true } else { kept.push(.First(f)) },
+            .End { answers, marks, .. } => if answers == .Zero { zero.push(marks.clone()) } else { other.push(marks.clone()) },
+        }
+    }
+    if !zero.is_empty() { kept.push(.End { answers: .Zero, marks: on_all_ways(zero), guards: none }) }
+    if !other.is_empty() { kept.push(.End { answers: .Other, marks: on_all_ways(other), guards: none }) }
+    kept
+}
+
+/// What a function that nobody can walk may do to the locks: all that its own steps do, in any order.
+priv fn Keeper.any_order(k: Keeper, mut t: Terms, id: u64, s: Steps, e: Effects) -> Vec<Token> {
+    let none = t.list([])
+    let marks: Vec<Mark> = []
+    let out: Vec<Token> = []
+    for b in s.blocks { for m in b.moves {
+        let here: Vec<Mark> = []
+        if k.does(t, id, s, m) is .Some(mark) { here.push(mark) }
+        if m is .Call { function, args, .. } && e.kinds[function] == .Inside {
+            for f in k.held.touches[function].clone() { here.push(f.mark.given(mut t, id, args)) }
+            for f in k.held.after[function].0.clone() { marks.push(Mark { sure: false, ..f.given(mut t, id, args) }) }
+            for f in k.held.after[function].1.clone() { marks.push(Mark { sure: false, ..f.given(mut t, id, args) }) }
+        }
+        for x in here {
+            let x = x.without_values(t)
+            if x.by == id { put_in(mut out, .Some(.First(LockTouch { mark: x, guards: none, weak: true }))) }
+        }
+    } }
+    let marks = on_all_ways([[m.without_values(t) for m in marks]])
+    out.push(.End { answers: .Zero, marks: marks.clone(), guards: none })
+    out.push(.End { answers: .Other, marks, guards: none })
+    out
+}
+
+/// The value that a step makes, and the formula for it.
+priv fn given_by(mut t: Terms, e: Effects, m: Move) -> Option<(u64, u64)> {
+    match m {
+        .Load { to, at, width, member, .. } => .Some((to, t.load(at, width, member))),
+        .Call { to, function, args, .. } => if to == NO_VALUE { .None } else { .Some((to, if e.pure[function] && e.kinds[function] == .Inside { t.answer(function, args) } else { UNNAMED })) },
+        _ => .None,
+    }
+}
+
+/// The values that a function reads from places which none of its steps changes, as formulas: read twice, they are the same.
+priv fn steady(mut t: Terms, e: Effects, s: Steps) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    let changes: Vec<Change> = []
+    for b in s.blocks { for m in b.moves { if changed_by(t, e, m) is .Some(c) { changes.push(move c) } } }
+    // What is read through a value that is known needs that one first.
+    for _ in 0..3u64 {
+        for b in s.blocks { for m in b.moves {
+            let .Load { to, at, width, member, .. } = m else { continue }
+            if at == UNNAMED || out.contains(to) { continue }
+            let at = t.put(at, out)
+            if t.open[at] { continue }
+            let x = t.load(at, width, member)
+            if t.depth[x] > DEEPEST { continue }
+            let same = true
+            for c in changes { if same && before(mut t, e, x, c) != x { same = false } }
+            if same { out.insert(to, x) }
+        } }
+    }
+    out
+}
+
+/// The blocks from which control never gets to the end of the function: an error, or an assertion that fails.
+priv fn dead_ends(s: Steps, order: Vec<u64>) -> Vec<bool> {
+    let dead = [true for _ in s.blocks]
+    let changed = true
+    while changed {
+        changed = false
+        for b in order {
+            if !dead[b] { continue }
+            let next = s.blocks[b].exit.next()
+            if s.blocks[b].exit is .Return(_) || next.any({ n => !dead[n] }) { dead[b] = false; changed = true }
+        }
+    }
+    dead
+}
+
+/// Walks one function. None if it does not come to an end.
+priv fn Keeper.walk(k: Keeper, mut t: Terms, e: Effects, id: u64, s: Steps, order: Vec<u64>, mut lost: bool) -> Option<Vec<Token>> {
+    let none = t.list([])
+    let known = steady(mut t, e, s)
+    let dead = dead_ends(s, order)
+    // `.None`: not walked yet. What is said on all other ways is taken to be true on that one too, until it is walked.
+    let starts: Vec<Option<Vec<Token>>> = [.None for _ in s.blocks]
+    let place = [order.len() for _ in s.blocks]
+    for i in 0..order.len() { place[order[i]] = i }
+    for _ in 0..MOST_TURNS {
+        let same = true
+        for b in order {
+            let now: Vec<Token> = []
+            if s.blocks[b].exit is .Return(x) {
+                let no = if x == UNNAMED { UNNAMED } else { t.test(.Eq, x, ZERO, 0) }
+                let yes = if no == UNNAMED { UNNAMED } else { t.not(no) }
+                let zero = Token.End { answers: .Zero, marks: [], guards: none }
+                let other = Token.End { answers: .Other, marks: [], guards: none }
+                put_in(mut now, zero.under(mut t, [no]))
+                put_in(mut now, other.under(mut t, [yes]))
+            }
+            let after: Vec<(u64, Vec<Token>)> = []
+            for n in s.blocks[b].exit.next() {
+                let back = place[b] <= place[n]
+                let on = s.on_the_way(mut t, b, n)
+                // Otherwise it is an error, so whoever sees this function return knows that it held.
+                if s.blocks[b].exit is .Fork { yes, no, .. } && !dead[n] && dead[if n == yes { no } else { yes }] { on = TRUE }
+                if s.blocks[b].exit is .Switch { on: x, width, cases, other } {
+                    on = if n == other { TRUE } else { FALSE }
+                    if n != other { for (value, to) in cases { if to == n { let v = t.number(value, width); let is = t.test(.Eq, x, v, width); on = t.either(on, is) } } }
+                }
+                let values: Map<u64, u64> = Map.new()
+                for j in s.blocks[n].joins { let is = UNNAMED; for f in j.from { if f.0 == b { is = f.1 } }; values.insert(j.to, is) }
+                let ways: Vec<Token> = []
+                let .Some(there) = starts[n].clone() else { continue }
+                if dead[n] && !dead[b] && there.is_empty() { continue }
+                for x in there {
+                    let x = if back { x.any_turn(mut t) } else { x }
+                    let there = if values.is_empty() { Option.Some(x.clone()) } else { x.through(mut t, e, .Put(values.clone())) }
+                    put_in(mut ways, there)
+                }
+                after.push((on, move ways))
+            }
+            for i in 0..after.len() { for x in after[i].1 {
+                // What happens on every way does not depend on which one it is.
+                if after.all({ a => a.1.contains(x) }) { put_in(mut now, .Some(x.clone())) } else { put_in(mut now, x.under(mut t, [after[i].0])) }
+            } }
+            now = fewer(mut t, id, now, mut lost)
+            let i = s.blocks[b].moves.len()
+            while i > 0 {
+                i -= 1
+                let m = s.blocks[b].moves[i].clone()
+                if k.does(t, id, s, m) is .Some(mark) {
+                    let mark = Mark { lock: if mark.lock == UNNAMED { UNNAMED } else { t.put(mark.lock, known) }, ..mark }
+                    let rest: Vec<Token> = []
+                    for x in now { put_in(mut rest, x.after_mark(t, mark)) }
+                    put_in(mut rest, .Some(.First(LockTouch { mark, guards: none, weak: false })))
+                    now = move rest
+                }
+                if m is .Call { to, function, args, .. } && e.kinds[function] == .Inside {
+                    let given: Vec<u64> = []
+                    for a in args { given.push(if a == UNNAMED { UNNAMED } else { t.put(a, known) }) }
+                    now = k.over_call(mut t, id, now, to, function, given)
+                }
+                let gives = given_by(mut t, e, m)
+                if gives is .Some((to, is)) {
+                    let rest: Vec<Token> = []
+                    for x in now { put_in(mut rest, x.through(mut t, e, .Put(one(to, is)))) }
+                    now = move rest
+                }
+                if changed_by(t, e, m) is .Some(c) {
+                    let rest: Vec<Token> = []
+                    for x in now { put_in(mut rest, x.through(mut t, e, c)) }
+                    now = move rest
+                }
+                now = fewer(mut t, id, now, mut lost)
+                            }
+            let known_before = if starts[b] is .Some(old) { now == old } else { false }
+            if !known_before { same = false; starts[b] = .Some(move now) }
+        }
+        if same { return .Some(starts[0].clone() ?? []) }
+    }
+    .None
+}
+
+/// Without what another one says too, in more cases.
+priv fn without_covered(t: Terms, all: Vec<LockTouch>) -> Vec<LockTouch> {
+    let out: Vec<LockTouch> = []
+    for i in 0..all.len() {
+        let x = all[i]
+        let covered = false
+        for j in 0..all.len() {
+            let y = all[j]
+            if i == j || x.mark != y.mark || y.weak && !x.weak || !t.lists[y.guards].all({ g => t.lists[x.guards].contains(g) }) { continue }
+            if x.weak != y.weak || x.guards != y.guards || j < i { covered = true }
+        }
+        if !covered { out.push(x) }
+    }
+    out
+}
+
+/// How the locks are left on all of these ways: a mark that one way does not have, or has otherwise, is not sure.
+priv fn on_all_ways(ways: Vec<Vec<Mark>>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for way in ways { for m in way {
+        let sure = m.sure && ways.all({ w => w.any({ n => n.sure && n.taken == m.taken && n.lock == m.lock && m.lock != UNNAMED }) })
+        let one = Mark { sure, ..m }
+        if !out.any({ x => x.lock == one.lock && x.taken == one.taken && (x.mode == one.mode || !x.taken || x.lock == UNNAMED) && x.sure == one.sure }) { out.push(one) }
+    } }
+    out
+}
+
+/// The marks of one way that are news to a caller who knows `touches`.
+priv fn net(t: Terms, touches: Vec<LockTouch>, way: Vec<Mark>) -> Vec<Mark> { [m for m in way if m.taken || touches.any({ f => !f.mark.taken && same_lock(t, f.mark, m) is .Some(_) })] }
+
+/// Works out what every function does to the locks. `all` are the steps, with the arguments in the order of the C parameters.
+fn Graph.find_locks(g: Graph, mut t: Terms, e: Effects, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> Holding {
+    let count = all.len()
+    let k = Keeper { lists: held_lists(t, all), held: Holding { touches: [[] for _ in 0..count], after: [([], []) for _ in 0..count], open: [false for _ in 0..count] } }
+    // Only what gets to one of the lists matters.
+    let matters = [k.lists.any({ l => all[id].blocks.any({ b => b.moves.any({ m => if m is .Store { at, .. } { at == l.counter } else { false } }) }) }) for id in 0..count]
+    let changed = true
+    while changed { changed = false; for group in groups { for id in group { if !matters[id] && calls[id].any({ to => matters[to] }) { matters[id] = true; changed = true } } } }
+    for group in groups {
+        if !group.any({ id => matters[id] }) { continue }
+        let circular = group.len() > 1 || calls[group[0]].contains(group[0])
+        let rounds: u64 = 0
+        let again = true
+        while again {
+            again = false
+            rounds += 1
+            for id in group {
+                if order[id].is_empty() || e.kinds[id] != .Inside { continue }
+                let lost = false
+                let tokens = k.walk(mut t, e, id, all[id], order[id], mut lost) ?? { lost = true; k.any_order(mut t, id, all[id], e) }
+                if lost { k.held.open[id] = true }
+                let touches: Vec<LockTouch> = []
+                let (zero, other): (Vec<Vec<Mark>>, Vec<Vec<Mark>>) = ([], [])
+                for x in tokens { match x {
+                    .First(f) => {
+                        // That a lock is in the list, or that the list has room, is no condition: otherwise it is an error.
+                        let all = [y for y in t.lists[f.guards] if !k.lists.any({ l => t.speaks_of(y, l.array) || t.speaks_of(y, l.counter) })]
+                        let guards = [y for y in all if !t.is_private(y)]
+                        let weak = f.weak || guards.len() < all.len()
+                        let one = LockTouch { mark: f.mark.for_callers(t), guards: t.list(guards), weak }
+                        if !touches.contains(one) { touches.push(one) }
+                    },
+                    .End { answers, marks, .. } => { let all = [m.for_callers(t) for m in marks]; if answers == .Zero { zero.push(all) } else { other.push(all) } },
+                } }
+                touches = without_covered(t, touches)
+                // A lock that is free afterwards is news only if the caller had it. Nobody gives back what another one took
+                // without saying so, and whoever holds a lock cannot call a function that takes it.
+                zero = [net(t, touches, way) for way in zero]
+                other = [net(t, touches, way) for way in other]
+                let after = (on_all_ways(zero), on_all_ways(other))
+                // What is surely so and what the function itself does come first.
+                touches.sort_by { a, b => (a.weak && a.mark.by != id).cmp(b.weak && b.mark.by != id) }
+                if touches.len() > MOST_TOKENS { touches.truncate(MOST_TOKENS); k.held.open[id] = true }
+                if circular && (touches != k.held.touches[id] || after.0 != k.held.after[id].0 || after.1 != k.held.after[id].1) { again = true }
+                k.held.touches[id] = move touches
+                k.held.after[id] = move after
+            }
+            if again && rounds == MOST_TURNS { for id in group { k.held.open[id] = true }; break }
+        }
+    }
+    // Whoever calls a function that nobody can follow is open too.
+    let changed = true
+    while changed { changed = false; for group in groups { for id in group { if !k.held.open[id] && calls[id].any({ to => k.held.open[to] }) { k.held.open[id] = true; changed = true } } } }
+    for id in 0..count { for b in all[id].blocks { for m in b.moves {
+        if k.does(t, id, all[id], m) is .Some(mark) && mark.taken && t.nodes[mark.lock] is .Param(l) && t.nodes[mark.mode] is .Param(p) { k.held.takers.push((id, l, p)) }
+    } } }
+    k.held
+}
+
+/// How a lock is taken, as C calls it.
+priv fn Graph.mode_name(g: Graph, id: u64, mode: u64) -> str {
+    if mode == UNNAMED { return "" }
+    if g.terms.nodes[mode] is .Number(n) {
+        for (f, _, p) in g.holding.takers { let types = g.types.params.lookup(g.functions[f].name) ?? []; if p < types.len() && g.types.constant(types[p], n) is .Some(name) { return name } }
+    }
+    g.said(id, mode) ?? ""
+}
+
+/// What a function does to locks that its caller can name, for its contract, and whether there can be more.
+pub fn Graph.lock_claims(g: Graph, id: u64) -> (Vec<rules.LockClaim>, bool) {
+    let out: Vec<rules.LockClaim> = []
+    if id >= g.holding.touches.len() { return (out, false) }
+    let more = g.holding.open[id]
+    for f in g.holding.touches[id] {
+        let .Some(lock) = g.lock_said(id, f.mark.lock) else { more = true; continue }
+        let guards = [g.said(id, y) ?? "" for y in g.terms.lists[f.guards]]
+        let maybe = f.weak || guards.contains("")
+        // What only may happen further down is too vague to be of use.
+        if maybe && f.mark.by != id { more = true; continue }
+        let only_if = [y.clone() for y in guards if y != ""]
+        only_if.sort()
+        out.push(rules.LockClaim { lock, does: if f.mark.taken { "takes" } else { "gives back" }, mode: if f.mark.taken { g.mode_name(id, f.mark.mode) } else { "" }, only_if, maybe: if maybe { .Some(true) } else { .None }, by: g.functions[f.mark.by].name.clone() })
+    }
+    let (zero, other) = (g.holding.after[id].0.clone(), g.holding.after[id].1.clone())
+    for (answer, marks, against) in [("0", zero.clone(), other.clone()), ("other", other.clone(), zero.clone())] {
+        for m in marks {
+            if !m.taken { continue }
+            let .Some(lock) = g.lock_said(id, m.lock) else { more = true; continue }
+            if !m.sure && m.by != id { more = true; continue }
+            let both = against.any({ x => x.lock == m.lock && x.taken && x.sure == m.sure })
+            let one = rules.LockClaim { lock, does: "holds after", mode: g.mode_name(id, m.mode), answer: if both { "" } else { answer.clone() }, maybe: if m.sure { .None } else { .Some(true) }, by: g.functions[m.by].name.clone() }
+            if !out.any({ x => x.does == one.does && x.lock == one.lock && x.answer == one.answer && x.maybe == one.maybe && x.mode == one.mode }) { out.push(one) }
+        }
+    }
+    out.sort_by { a, b => "${a.lock} ${a.does} ${a.answer} ${a.mode} ${std.text.join(a.only_if, " ")}".cmp("${b.lock} ${b.does} ${b.answer} ${b.mode} ${std.text.join(b.only_if, " ")}") }
+    (out, more)
+}
+
+/// What a function does to locks, for `--evidence`.
+pub fn Graph.locks_in_words(g: Graph, id: u64) -> str {
+    let out = ""
+    if id >= g.holding.touches.len() { return out }
+    for f in g.holding.touches[id] {
+        let guards = [g.said(id, y) ?? "(something without a name in C)" for y in g.terms.lists[f.guards]]
+        out.push("  ${if f.mark.taken { "takes" } else { "gives back" }} ${g.lock_name(id, f.mark)}${if g.said(id, f.mark.mode) is .Some(m) && f.mark.taken { " in mode $m" } else { "" }}${if guards.is_empty() { "" } else { ", if ${std.text.join(guards, " and ")}" }}${if f.weak { ", perhaps" } else { "" }} [${g.functions[f.mark.by].name}]\n")
+    }
+    let (zero, other) = (g.holding.after[id].0.clone(), g.holding.after[id].1.clone())
+    for (when, marks) in [("", if zero == other { zero.clone() } else { [] }), (" after 0", if zero == other { [] } else { zero.clone() }), (" after another answer", if zero == other { [] } else { other.clone() })] {
+        for m in marks { out.push("  leaves ${g.lock_name(id, m)} ${if m.taken { "held" } else { "free" }}$when${if m.sure { "" } else { ", perhaps" }}\n") }
+    }
+    if g.holding.open[id] { out.push("  may do more with locks\n") }
+    out
+}

@@ -1,0 +1,48 @@
+namespace analyze
+
+const INDEX: str = "rec\tInner\t8/4\nfield\tInner.a\t0\tint\nfield\tInner.b\t4\tint\nrec\tOuter\t32/8\nfield\tOuter.first\t0\tint\nfield\tOuter.in\t4\tInner\nfield\tOuter.next\t16\tOuterPtr\nfield\tOuter.list\t24\tshort[4]\nfield\tFlags.up\t1\tint\tbits\nrec\tEither\t4/4\nfield\tEither.x\t0\tint\nfield\tEither.y\t0\tint\nalias\tOuterPtr\tstruct Outer *\nalias\tInner\tstruct Inner\nalias\tKind\tenum Kind\nenum\tKind\tRED\t1\nenum\tKind\tBLUE\t2\nenum\tKind\tLAST\t2\nglobal\tTop\tOuterPtr\n"
+
+priv fn at(t: Types, c_type: str, off: u64, width: u64) -> str { if t.inside(Thing { text: "x", c_type: c_type.clone() }, off, width) is .Some(found) { "${found.text}: ${found.c_type}" } else { "none" } }
+
+test "what is at an offset has the names of the headers" {
+    let t = read_types(INDEX)
+    assert at(t, "struct Outer", 0, 32) == "x.first: int"
+    assert at(t, "Outer", 8, 32) == "x.in.b: int"
+    assert at(t, "Outer", 28, 16) == "x.list[2]: short"
+    assert at(t, "Outer", 16, 64) == "x.next: OuterPtr"
+    assert t.plain("const OuterPtr") == "Outer *" && t.below("OuterPtr") == "Outer"
+    assert at(t, "Kind", 0, 32) == "x: Kind"
+}
+
+test "what has no name of its own gets none" {
+    let t = read_types(INDEX)
+    // In a union, in the middle of a number, as wide as two members, a bitfield, and in a type that nobody described.
+    assert at(t, "Either", 0, 32) == "none"
+    assert at(t, "Outer", 2, 32) == "none"
+    assert at(t, "Outer", 4, 64) == "none"
+    assert at(t, "Flags", 0, 32) == "none"
+    assert at(t, "Hidden", 0, 32) == "none"
+}
+
+test "a number of an enum has the constant's name, unless two share it" {
+    let t = read_types(INDEX)
+    assert t.constant("enum Kind", 1) == .Some("RED") && t.constant("const Kind", 1) == .Some("RED")
+    assert t.constant("Kind", 2) == .None && t.constant("Kind", 7) == .None && t.constant("int", 1) == .None
+}
+
+test "an address has the name of the member that begins there" {
+    let t = read_types(INDEX)
+    let name = if t.member_at(Thing { text: "x", c_type: "struct Outer" }, 4, "") is .Some(m) { m.text } else { "none" }
+    assert name == "x.in"
+    assert t.member_at(Thing { text: "x", c_type: "Outer" }, 6, "") is .None && t.member_at(Thing { text: "x", c_type: "Hidden" }, 0, "") is .None
+    // Two begin at the same place, and only one is an int.
+    let inner = if t.member_at(Thing { text: "x", c_type: "Outer" }, 4, "int") is .Some(m) { m.text } else { "none" }
+    assert inner == "x.in.a"
+}
+
+test "an element of an array has the name that a header gives it" {
+    let t = read_types("$INDEX\nglobal\tAll\tOuter *")
+    t.read_names("#define SecondOne   (&All[2].in)\n#define Some(i) (&All[i].in)\n#define N 3\n")
+    assert t.element("All", 64) == .Some("SecondOne")
+    assert t.element("All", 32) == .Some("&All[1]") && t.element("All", 65) == .None && t.element("Other", 64) == .None
+}

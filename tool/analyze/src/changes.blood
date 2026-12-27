@@ -269,30 +269,42 @@ priv fn Graph.marks(g: Graph, c: Contracts) -> Marks {
 
 /// By function: the parameters of which it frees, or moves elsewhere, what a member points at. The next one who reads the member
 /// finds something else there, so what was read before is stale, whether a function gave it out or an author read it.
-priv fn Graph.frees_inside(g: Graph, k: Marks, c: Contracts) -> Vec<Set<u64>> {
+priv fn Graph.frees_inside(g: Graph, c: Contracts) -> Vec<Set<u64>> {
     let out: Vec<Set<u64>> = [Set.new() for _ in g.functions]
-    let callers: Vec<Vec<u64>> = [[] for _ in g.functions]
-    for id in 0..g.functions.len() { for s in g.functions[id].sites { if callers[s.to].is_empty() || callers[s.to][callers[s.to].len() - 1] != id { callers[s.to].push(id) } } }
-    let queue: Vec<u64> = []
     for id in 0..g.functions.len() {
-        let f = g.functions[id]
-        if !f.defined || f.is_detour() || g.leads_everywhere(id) { continue }
-        for s in f.sites { for d in c.disposals[s.to] {
+        for s in g.functions[id].sites { for d in c.disposals[s.to] {
             if !d.whole || d.how is .Owner | .Pointer | .System { continue }
             for a in s.args { if a.at == d.param { for x in a.spots { if x.root is .Param(p) && x.chain.len() == 1 && x.place != "" { let _ = out[id].insert(p) } } } }
         } }
-        if !out[id].is_empty() { queue.push(id) }
     }
+    g.hand_up(mut out)
+    out
+}
+
+/// By function: the parameters that it writes into, itself or through what it calls. What it fills because it was still empty
+/// does not count, nor what is written to something that the parameter points at.
+fn Graph.writes_into(g: Graph) -> Vec<Set<u64>> {
+    let out: Vec<Set<u64>> = [Set.new() for _ in g.functions]
+    for id in 0..g.functions.len() { for w in g.functions[id].wrote { for x in w.spots { if x.root is .Param(p) && x.chain.is_empty() { let _ = out[id].insert(p) } } } }
+    g.hand_up(mut out)
+    out
+}
+
+/// What is so for a parameter is so for whoever hands its own parameter on to it.
+priv fn Graph.hand_up(g: Graph, mut out: Vec<Set<u64>>) {
+    let callers: Vec<Vec<u64>> = [[] for _ in g.functions]
+    for id in 0..g.functions.len() { for s in g.functions[id].sites { if callers[s.to].is_empty() || callers[s.to][callers[s.to].len() - 1] != id { callers[s.to].push(id) } } }
+    let skip = [!g.functions[id].defined || g.functions[id].is_detour() || g.leads_everywhere(id) for id in 0..g.functions.len()]
+    for id in 0..skip.len() { if skip[id] { out[id] = Set.new() } }
+    let queue: Vec<u64> = [id for id in 0..out.len() if !out[id].is_empty()]
     while (try queue.pop()).ok() is .Some(changed) {
         for id in callers[changed] {
-            let f = g.functions[id]
-            if f.is_detour() || g.leads_everywhere(id) { continue }
+            if skip[id] { continue }
             let news = false
-            for s in f.sites { if s.to == changed { for a in s.args { if out[changed].contains(a.at) && !a.fills { for x in a.spots { if x.root is .Param(p) && x.chain.is_empty() && out[id].insert(p) { news = true } } } } } }
+            for s in g.functions[id].sites { if s.to == changed { for a in s.args { if out[changed].contains(a.at) && !a.fills { for x in a.spots { if x.root is .Param(p) && x.chain.is_empty() && out[id].insert(p) { news = true } } } } } }
             if news { queue.push(id) }
         }
     }
-    out
 }
 
 /// A call in core that uses what `lender` returned after a call of `changer` on the same thing.
@@ -312,8 +324,9 @@ fn Graph.claim_changes(g: Graph, c: Contracts, mut claims: Vec<rules.Claim>, ids
         let .Some(id) = ids[i] else { continue }
         if claims[i].result == "value" || claims[i].result == "void" || claims[i].params.len() != g.functions[id].params.len() { continue }
         for (p, what) in k.lent[id].items_view() {
-            // An argument that only leads to the context of the result is not where the result is.
-            if what == "@" || p >= claims[i].params.len() || !claims[i].from.contains(claims[i].params[p].name) || !c.made[id].any({ m => m is .Param { at, .. } && at == p }) { continue }
+            // An argument that only leads to the context of the result is not where the result is, and what is read through a pointer
+            // in the argument is not the argument.
+            if what == "@" || p >= claims[i].params.len() || !claims[i].from.contains(claims[i].params[p].name) || !c.made[id].any({ m => m is .Param { at, reach } && at == p && (!what.starts_with("*") || !(reach is .Itself | .Inside) || REUSES_ARGUMENT.split_whitespace().any({ n => what == "* $n" })) }) { continue }
             let key = "${claims[i].params[p].c_type} $what"
             let known = lenders.remove(key) ?? []
             if !known.contains((i, p)) { known.push((i, p)) }
@@ -370,11 +383,13 @@ fn Graph.claim_changes(g: Graph, c: Contracts, mut claims: Vec<rules.Claim>, ids
         }
         if !apart.is_empty() { unmet.push(Stale { changer: claims[i].function.clone(), param: claims[i].params[p].name.clone(), c_type: claims[i].params[p].c_type.clone(), lenders: move apart }) }
     }
-    let frees = g.frees_inside(k, c)
+    let frees = g.frees_inside(c)
+    let writes = g.writes_into()
     for i in 0..claims.len() {
         let .Some(id) = ids[i] else { continue }
         if claims[i].params.len() != g.functions[id].params.len() { continue }
         for p in frees[id].items_view() { if claims[i].params[p].ends == "" && claims[i].params[p].changes is .None { claims[i].params[p].changes = .Some(true) } }
+        for p in writes[id].items_view() { claims[i].params[p].writes_into = .Some(true) }
     }
     Staleness { held, stale, unmet }
 }

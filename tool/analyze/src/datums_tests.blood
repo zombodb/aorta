@@ -1,0 +1,77 @@
+namespace analyze
+
+/// Ways to make a `Datum` of an argument, and ways around it.
+const DATUMS: str = """
+source_filename = "src/backend/d.c"
+declare i64 @look(i32, i64)
+declare void @stop()
+define i64 @to_datum(ptr %x) {
+  %1 = ptrtoint ptr %x to i64
+  ret i64 %1
+}
+define i64 @to_number(ptr %x) {
+  %1 = ptrtoint ptr %x to i64
+  ret i64 %1
+}
+define i64 @text_to_datum(ptr %x) {
+  %1 = call i64 @to_datum(ptr %x)
+  ret i64 %1
+}
+define i64 @by_name(ptr %name) {
+  %1 = call i64 @to_datum(ptr %name)
+  %2 = call i64 @look(i32 1, i64 %1)
+  ret i64 %2
+}
+define i64 @by_macro(ptr %name) {
+  %1 = ptrtoint ptr %name to i64
+  %2 = call i64 @look(i32 1, i64 %1)
+  ret i64 %2
+}
+define i64 @if_any(ptr %name) {
+entry:
+  %is = icmp eq ptr %name, null
+  br i1 %is, label %none, label %some
+none:
+  ret i64 0
+some:
+  %1 = call i64 @to_datum(ptr %name)
+  ret i64 %1
+}
+define i64 @or_stops(ptr %name, i32 %n) {
+entry:
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %none, label %some
+none:
+  call void @stop()
+  unreachable
+some:
+  %1 = call i64 @to_datum(ptr %name)
+  ret i64 %1
+}
+define void @each(ptr %name, i32 %n) {
+entry:
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %done, label %turn
+turn:
+  %i = phi i32 [ 0, %entry ], [ %next, %turn ]
+  %1 = call i64 @by_name(ptr %name)
+  %next = add nsw i32 %i, 1
+  %more = icmp slt i32 %next, %n
+  br i1 %more, label %turn, label %done
+done:
+  ret void
+}
+"""
+
+test "an argument that always becomes a Datum is told from one that only can, and from a number" {
+    let g = Graph.new()
+    let m = Module.parse(DATUMS.clone())
+    g.add(m, false)
+    let _ = g.contracts()
+    let types: Vec<(str, str)> = [("look", "Datum (int, Datum)"), ("to_datum", "Datum (const void *)"), ("text_to_datum", "Datum (const char *)"), ("by_name", "Datum (const char *)"), ("to_number", "uintptr_t (const void *)")]
+    let (found, converts) = g.always_datums([Declaration { name: x.0.clone(), c_type: x.1.clone(), inline: false, sql: false, header: "d.h", exported: true } for x in types])
+    let always: Vec<str> = [name.clone() for name in "to_datum to_number by_name by_macro if_any or_stops each".split_whitespace() if found[g.find(name) ?? 0][0]]
+    assert always == ["to_datum", "by_name", "by_macro", "or_stops"]
+    let only: Vec<str> = [name.clone() for name in "to_datum text_to_datum to_number by_name by_macro if_any or_stops each".split_whitespace() if converts[g.find(name) ?? 0]]
+    assert only == ["to_datum", "text_to_datum"]
+}

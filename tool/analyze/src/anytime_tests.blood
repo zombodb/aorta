@@ -1,0 +1,413 @@
+namespace analyze
+
+/// A server with one transaction, whose end puts an owner, a state, a level and a depth back and empties a context.
+const ENDING_ONE: str = """
+source_filename = "src/backend/a.c"
+@Now = global ptr null, align 8
+@Owner = global ptr null, align 8
+@TopContext = global ptr null, align 8
+@Level = global i32 0, align 4
+@Settings = global i32 0, align 4
+@Unknown = global ptr null, align 8
+declare void @abort()
+declare void @print(ptr)
+define void @MemoryContextReset(ptr %context) {
+  store i32 0, ptr %context, align 4
+  ret void
+}
+define void @put_level(i32 %level) {
+  %less = add nsw i32 %level, -1
+  store i32 %less, ptr @Level, align 4
+  ret void
+}
+define void @CommitTransaction() {
+  %now = load ptr, ptr @Now, align 8
+  store i32 3, ptr %now, align 4
+  store ptr null, ptr @Owner, align 8
+  call void @put_level(i32 1)
+  %context = load ptr, ptr @TopContext, align 8
+  call void @MemoryContextReset(ptr %context)
+  store i32 0, ptr %now, align 4
+  ret void
+}
+define void @CleanupTransaction() {
+  %now = load ptr, ptr @Now, align 8
+  store ptr null, ptr @Owner, align 8
+  call void @put_level(i32 1)
+  store i32 0, ptr %now, align 4
+  ret void
+}
+define i1 @is_open() {
+  %now = load ptr, ptr @Now, align 8
+  %state = load i32, ptr %now, align 4
+  %is = icmp eq i32 %state, 2
+  ret i1 %is
+}
+define i32 @looks() {
+  %level = load i32, ptr @Level, align 4
+  ret i32 %level
+}
+define void @asserts() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %out, label %fail
+fail:
+  call void @ExceptionalCondition(ptr null, ptr null, i32 1)
+  unreachable
+out:
+  ret void
+}
+declare void @ExceptionalCondition(ptr, ptr, i32) noreturn
+define void @asserts_none_open() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %fail, label %out
+fail:
+  call void @ExceptionalCondition(ptr null, ptr null, i32 1)
+  unreachable
+out:
+  ret void
+}
+define void @refuses() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %out, label %fail
+fail:
+  call void @abort()
+  unreachable
+out:
+  ret void
+}
+define void @only_if_open() {
+entry:
+  %is = call i1 @is_open()
+  br i1 %is, label %go, label %out
+go:
+  call void @asserts()
+  br label %out
+out:
+  ret void
+}
+define void @if_asked(i32 %how) {
+entry:
+  %is = icmp eq i32 %how, 0
+  br i1 %is, label %out, label %go
+go:
+  call void @asserts()
+  br label %out
+out:
+  ret void
+}
+define void @never_asks() {
+  call void @if_asked(i32 0)
+  ret void
+}
+define void @asks() {
+  call void @if_asked(i32 1)
+  ret void
+}
+define void @deepens() {
+  %level = load i32, ptr @Level, align 4
+  %more = add nsw i32 %level, 1
+  store i32 %more, ptr @Level, align 4
+  ret void
+}
+define void @hands_on() {
+  %context = load ptr, ptr @TopContext, align 8
+  call void @print(ptr %context)
+  ret void
+}
+define void @follows() {
+  %owner = load ptr, ptr @Owner, align 8
+  store i32 1, ptr %owner, align 4
+  ret void
+}
+define void @follows_if_there() {
+entry:
+  %owner = load ptr, ptr @Owner, align 8
+  %is = icmp eq ptr %owner, null
+  br i1 %is, label %out, label %go
+go:
+  store i32 1, ptr %owner, align 4
+  br label %out
+out:
+  ret void
+}
+define void @calls_what_it_gets(ptr %function) {
+  call void %function()
+  ret void
+}
+@Given = global ptr null, align 8
+define void @swaps(ptr %other) {
+  %old = load ptr, ptr @Owner, align 8
+  store ptr %other, ptr @Owner, align 8
+  %x = call i32 @looks()
+  store ptr %old, ptr @Owner, align 8
+  ret void
+}
+define void @swaps_and_forgets(ptr %other, i1 %back) {
+entry:
+  %old = load ptr, ptr @Owner, align 8
+  store ptr %other, ptr @Owner, align 8
+  br i1 %back, label %put, label %out
+put:
+  store ptr %old, ptr @Owner, align 8
+  br label %out
+out:
+  ret void
+}
+define void @swaps_around(ptr %other) {
+  call void @swaps(ptr %other)
+  ret void
+}
+define void @swaps_too_late(ptr %other) {
+  call void @swaps_and_forgets(ptr %other, i1 false)
+  %old = load ptr, ptr @Owner, align 8
+  store ptr %other, ptr @Owner, align 8
+  store ptr %old, ptr @Owner, align 8
+  ret void
+}
+declare void @exit(i32) noreturn
+define void @leaves() {
+  call void @follows()
+  call void @exit(i32 1)
+  unreachable
+}
+define void @may_leave(i1 %now) {
+entry:
+  br i1 %now, label %go, label %out
+go:
+  call void @leaves()
+  unreachable
+out:
+  ret void
+}
+define void @calls_given() {
+  %f = load ptr, ptr @Given, align 8
+  call void %f()
+  ret void
+}
+"""
+
+priv fn anytime_graph() -> Graph {
+    let g = Graph.new()
+    let m = Module.parse(ENDING_ONE.clone())
+    g.add(m, false)
+    g.find_demands()
+    g.prove_anytime(Map.new())
+    g
+}
+priv fn Graph.is_anytime(g: Graph, name: str) -> bool { let id = g.find(name) ?? 0; id != 0 && g.anytime.why[id] is .None }
+
+test "what only looks, or asks for no transaction, can be called at any time" {
+    let g = anytime_graph()
+    for name in ["is_open", "looks", "asserts_none_open"] { assert g.is_anytime(name) }
+}
+
+test "an assertion, an error and a pointer that is NULL outside a transaction each need one" {
+    let g = anytime_graph()
+    for name in ["asserts", "refuses", "follows"] { assert !g.is_anytime(name) }
+    assert g.anytime.fails[g.find("asserts") ?? 0] && g.anytime.fails[g.find("refuses") ?? 0]
+}
+
+test "who changes what the end of a transaction puts back needs one, also if the end computes it" {
+    assert !anytime_graph().is_anytime("deepens")
+}
+
+test "memory that the end of a transaction empties is not handed on outside of one" {
+    assert !anytime_graph().is_anytime("hands_on")
+}
+
+test "a call that cannot get there outside a transaction does not count" {
+    let g = anytime_graph()
+    for name in ["only_if_open", "never_asks", "follows_if_there"] { assert g.is_anytime(name) }
+    for name in ["if_asked", "asks"] { assert !g.is_anytime(name) }
+}
+
+test "nothing is proved if the code that ends a transaction is not found" {
+    let g = Graph.new()
+    let m = Module.parse(ENDING_ONE.replace("@CleanupTransaction", "@TidyTransaction"))
+    g.add(m, false)
+    g.find_demands()
+    g.prove_anytime(Map.new())
+    for name in ["is_open", "looks", "never_asks"] { assert !g.is_anytime(name) }
+}
+
+test "nobody knows what a function does that was handed in" {
+    assert !anytime_graph().is_anytime("calls_what_it_gets")
+}
+
+test "who puts back what it found there needs none, but who may forget to does" {
+    let g = anytime_graph()
+    for name in ["swaps", "swaps_around"] { assert g.is_anytime(name) }
+    for name in ["swaps_and_forgets", "swaps_too_late"] { assert !g.is_anytime(name) }
+}
+
+test "what happens on the way out of the process does not matter to a caller" {
+    let g = anytime_graph()
+    for name in ["leaves", "may_leave"] { assert g.is_anytime(name) }
+}
+
+test "a callback that nobody knows needs what its contract says" {
+    for (said, may, is) in [(false, false, false), (true, false, false), (true, true, true)] {
+        let g = Graph.new()
+        let m = Module.parse(ENDING_ONE.clone())
+        g.add(m, false)
+        g.find_demands()
+        let place = g.functions[g.functions[g.find("calls_given") ?? 0].sites[0].to].places_called[0].clone()
+        let says: Map<str, bool> = Map.new()
+        if said { says.insert(place, may) }
+        g.prove_anytime(says)
+        assert g.is_anytime("calls_given") == is
+    }
+}
+
+test "a guess about a callback does not hold its callers to a transaction, and the contract then says that there may be none" {
+    for (state, grade, outside) in [("transaction", "strict", true), ("transaction", "shown", false), ("none", "shown", true)] {
+        let g = Graph.new()
+        let m = Module.parse(ENDING_ONE.clone())
+        g.add(m, false)
+        g.find_demands()
+        let place = g.functions[g.functions[g.find("calls_given") ?? 0].sites[0].to].places_called[0].clone()
+        let found: Vec<Callback> = [Callback { name: "at_end", kind: "parameter", header: "a.h", c_type: "void (int)", place: place, of: .None, member: "" }]
+        let claims: Vec<rules.CallbackClaim> = [rules.CallbackClaim { callback: "at_end", kind: "parameter", header: "a.h", c_type: "void (int)", result: "open", state: state.clone(), critical: "open", interrupts_held: "open", lwlocks_held: "open", error: "open" }]
+        claims[0].state_grade = grade.clone()
+        g.prove_anytime(g.may_be_outside(found, claims))
+        assert g.is_anytime("calls_given") == outside
+        g.settle_outside(found, mut claims)
+        assert claims[0].state == (if outside { "none" } else { "transaction" })
+    }
+}
+
+test "a variable that the main loop of a process puts back too belongs to no transaction" {
+    let loop_of = """
+define void @worker_main() {
+entry:
+  br label %again
+again:
+  call void @put_level(i32 1)
+  %level = load i32, ptr @Level, align 4
+  %stop = icmp sgt i32 %level, 9
+  br i1 %stop, label %out, label %again
+out:
+  call void @abort()
+  unreachable
+}
+
+"""
+    let g = Graph.new()
+    let m = Module.parse("$ENDING_ONE\n$loop_of\n")
+    g.add(m, false)
+    g.find_demands()
+    g.prove_anytime(Map.new())
+    assert g.is_anytime("deepens")
+    for name in ["asserts", "hands_on"] { assert !g.is_anytime(name) }
+}
+
+test "whoever supplies a function answers for it, unless all of them need a transaction, or the server chooses" {
+    let suppliers = """
+%struct.Table = type { ptr, i32 }
+define void @fill_table(ptr %table, ptr %f) {
+  store ptr %f, ptr %table, align 8, !tbaa !1
+  ret void
+}
+define void @plain(ptr %table) {
+  call void @fill_table(ptr %table, ptr @looks)
+  ret void
+}
+define void @careful(ptr %table) {
+  call void @fill_table(ptr %table, ptr @asserts)
+  ret void
+}
+define void @through_table(ptr %table) {
+  %f = load ptr, ptr %table, align 8, !tbaa !1
+  call void %f()
+  ret void
+}
+!1 = !{!2, !3, i64 0}
+!2 = !{!"Table", !3, i64 0, !4, i64 8}
+!3 = !{!"any pointer", !4, i64 0}
+!4 = !{!"int", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+"""
+    let chosen = suppliers.replace("call void @fill_table(ptr %table, ptr @looks)", "store ptr @looks, ptr %table, align 8, !tbaa !1").replace("call void @fill_table(ptr %table, ptr @asserts)", "store ptr @asserts, ptr %table, align 8, !tbaa !1").replace("store ptr %f, ptr %table, align 8, !tbaa !1", "store ptr %f, ptr @Given, align 8")
+    for (text, is) in [(suppliers.clone(), true), (suppliers.replace("ptr @looks", "ptr @asserts"), false), (chosen, false)] {
+        let g = Graph.new()
+        let m = Module.parse("$ENDING_ONE\n$text\n")
+        g.add(m, false)
+        g.link(Map.new())
+        g.find_demands()
+        g.prove_anytime(Map.new())
+        assert g.is_anytime("through_table") == is
+    }
+}
+
+test "what was noted down as the transaction's is given back in one, and what was noted down as the session's is not held to that" {
+    let records = """
+%struct.Record = type { ptr, i64 }
+define internal void @note(ptr %record, ptr %who) {
+  store ptr %who, ptr %record, align 8, !tbaa !1
+  ret void
+}
+define void @take(ptr %record, i1 %session) {
+  %now = load ptr, ptr @Owner, align 8
+  %who = select i1 %session, ptr null, ptr %now
+  call void @note(ptr %record, ptr %who)
+  ret void
+}
+define void @give_back(ptr %record, i1 %session) {
+entry:
+  %now = load ptr, ptr @Owner, align 8
+  %who = select i1 %session, ptr null, ptr %now
+  %its = load ptr, ptr %record, align 8, !tbaa !1
+  %same = icmp eq ptr %its, %who
+  br i1 %same, label %found, label %out
+found:
+  %count = getelementptr inbounds i8, ptr %record, i64 8
+  store i64 0, ptr %count, align 8, !tbaa !7
+  br label %out
+out:
+  ret void
+}
+define void @give_back_mine(ptr %record) {
+  call void @give_back(ptr %record, i1 false)
+  ret void
+}
+define void @give_back_of_session(ptr %record) {
+  call void @give_back(ptr %record, i1 true)
+  ret void
+}
+define i32 @is_mine(ptr %record) {
+entry:
+  %now = load ptr, ptr @Owner, align 8
+  %its = load ptr, ptr %record, align 8, !tbaa !1
+  %same = icmp eq ptr %its, %now
+  br i1 %same, label %found, label %out
+found:
+  br label %out
+out:
+  %is = phi i32 [ 1, %found ], [ 0, %entry ]
+  ret i32 %is
+}
+!1 = !{!2, !3, i64 0}
+!2 = !{!"Record", !3, i64 0, !4, i64 8}
+!3 = !{!"any pointer", !5, i64 0}
+!4 = !{!"long", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+!7 = !{!2, !4, i64 8}
+"""
+    // If nobody notes down the transaction's, there is nothing of it to give back.
+    let nobody = records.replace("call void @note(ptr %record, ptr %who)", "call void @note(ptr %record, ptr null)")
+    for (text, mine) in [(records.clone(), false), (nobody, true)] {
+        let g = Graph.new()
+        let m = Module.parse("$ENDING_ONE\n$text\n")
+        g.add(m, false)
+        g.link(Map.new())
+        g.find_demands()
+        g.prove_anytime(Map.new())
+        assert g.is_anytime("give_back_mine") == mine && g.is_anytime("give_back") == mine
+        assert g.is_anytime("give_back_of_session") && g.is_anytime("is_mine")
+    }
+}

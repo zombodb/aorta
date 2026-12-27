@@ -114,3 +114,16 @@ priv fn match_ends(mut claims: Vec<rules.Claim>) {
     }
 }
 
+/// NULL is refused only where it is proved to do harm, in this version or in another. Where nobody can settle it, it is allowed, and
+/// the grade says that it is a guess.
+fn allow_unsettled(mut all: Vec<rules.Contracts>) {
+    let harmful: Set<str> = Set.new()
+    for v in all { for c in v.claims { for p in c.params { if p.null == "never" && p.null_grade == "proved" { harmful.insert("${c.header} ${c.function} ${p.name}") } } } }
+    for v in 0..all.len() { for i in 0..all[v].claims.len() { for p in 0..all[v].claims[i].params.len() {
+        let c = all[v].claims[i]
+        if c.params[p].null != "never" || c.params[p].null_grade == "proved" { continue }
+        if harmful.contains("${c.header} ${c.function} ${c.params[p].name}") { all[v].claims[i].params[p].null_grade = "shown"; continue }
+        all[v].claims[i].params[p].null = "maybe"
+        all[v].claims[i].params[p].null_grade = "strict"
+    } } }
+}

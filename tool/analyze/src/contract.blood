@@ -24,8 +24,9 @@ pub struct Keep { pub param: u64, pub place: KeptIn }
 @derive(std.Eq, Copy)
 pub enum KeptIn { Param(u64), Result, Elsewhere }
 
-/// Whether a result can be NULL or zero. `Maybe` lists flags that rule it out, as in `NullPoint`.
-pub enum Null { Never, Unknown, Maybe { never_if: Vec<(u64, bool)> } }
+/// Whether a result can be NULL or zero. `Given` is only if one of these parameters is. `Maybe` lists flags that rule it out, as in
+/// `NullPoint`.
+pub enum Null { Never, Given { params: Vec<u64> }, Unknown, Maybe { never_if: Vec<(u64, bool)> } }
 
 /// What callers do with results and arguments.
 pub struct Counts {
@@ -58,9 +59,18 @@ pub struct Counts {
 pub enum Need { Nothing, Sometimes, Always }
 
 pub struct Contracts {
+    /// What it hands back is what a function of any extension returned.
+    pub opaque: Vec<bool> = []
+    /// The arguments through which it hands back such a thing.
+    pub opaque_through: Vec<Vec<u64>> = []
+    /// The arguments whose address is in the new memory that it returns, where only `Graph.contents` could tell that it is new.
+    pub held: Vec<Vec<u64>> = []
+    pub lasting: Lasting = Lasting {}
     pub made: Vec<Vec<Made>>
     pub disposals: Vec<Vec<Disposal>>
     pub keeps: Vec<Vec<Keep>>
+    /// What each does with what its arguments point at.
+    pub moves: Vec<Moves> = []
     /// Functions whose result something other than an argument refers to as well, such as a global table.
     pub shared: Vec<bool>
     /// Arguments that refer to the new object in the result.
@@ -90,7 +100,34 @@ pub struct Contracts {
 /// Works everything out. It first replaces what is only the result of a small helper, such as
 /// `PointerGetDatum(x)`, by what the helper was given.
 pub fn Graph.contracts(mut g: Graph) -> Contracts {
-    let made = g.made()
+    g.find_demands()
+    // Where the first look sees no more than memory of its own that a pointer was read from, the contents say what it was.
+    let better: Map<u64, Vec<Made>> = Map.new()
+    let moves = g.contents()
+    let first = g.made(better)
+    for id in 0..first.len() {
+        if g.functions[id].defined && first[id].contains(.Unknown) && !moves[id].result.contains(.Unknown) && !moves[id].result.is_empty() { better.insert(id, instead_of_unknown(first[id], moves[id].result)) }
+    }
+    let made = g.made(better)
+    // A result can only be an argument where the conditions on the way there allow it.
+    let backs: Vec<Option<Vec<Escape>>> = []
+    {
+        let t = std.mem.replace(mut g.terms, Terms.new())
+        let walker = std.mem.replace(mut g.walker, .None)
+        if walker is .Some(w) {
+            let w = move w
+            backs = g.handed_back(mut t, mut w, made)
+            g.walker = .Some(move w)
+        }
+        let less = false
+        for id in 0..backs.len() {
+            let .Some(found) = backs[id] else { continue }
+            let left = [m for m in made[id] if !(m is .Param { at, reach } && (reach is .Itself | .Inside && !t.hands_back(found, at, false) || reach == .Loaded && !t.hands_back(found, at, true)))]
+            if left.len() < made[id].len() && !left.is_empty() { better.insert(id, move left); less = true }
+        }
+        g.terms = move t
+        if less { made = g.made(better) }
+    }
     for id in 0..g.functions.len() {
         for i in 0..g.functions[id].sites.len() {
             for a in 0..g.functions[id].sites[i].args.len() {
@@ -114,11 +151,88 @@ pub fn Graph.contracts(mut g: Graph) -> Contracts {
     let disposals = g.disposals()
     g.cancel(mut disposals)
     let (keeps, shared, linked, inside) = g.keeps()
-    let (homes, left) = g.homes()
-    let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(), made: move made, disposals: move disposals, counts: [], transaction: g.need(["IsTransactionState()"], true), steps: g.steps_to_need("IsTransactionState()", true), snapshot: g.need(["ActiveSnapshotSet()", "HaveRegisteredOrActiveSnapshot()"], false), snapshot_steps: g.steps_to_need("Snapshot", false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
+    let t = std.mem.replace(mut g.terms, Terms.new())
+    let walker = std.mem.replace(mut g.walker, .None)
+    let found: Vec<Vec<Home>> = []
+    if walker is .Some(w) { let w = move w; let (contexts, all) = g.find_contexts(mut t, mut w, moves); g.currents.homes = move contexts; found = move all; g.walker = .Some(move w) }
+    g.terms = move t
+    let (homes, left, differ) = g.homes(found)
+    g.currents.differ = move differ
+    let c = Contracts { left: move left, keeps: move keeps, shared: move shared, linked: move linked, inside: move inside, acquires: g.acquires(disposals), nulls: g.null_results(Set.new()), made: move made, disposals: move disposals, counts: [], transaction: g.need(g.named(IN_TRANSACTION), true), steps: g.steps_to_need(g.named(IN_TRANSACTION), true), snapshot: g.need(g.named(WITH_SNAPSHOT), false), snapshot_steps: g.steps_to_need(g.named(WITH_SNAPSHOT), false), open_ended: g.open_ended(), homes: move homes, uses: Map.new(), needed: g.needed() }
+    {
+        let t = std.mem.replace(mut g.terms, Terms.new())
+        let walker = std.mem.replace(mut g.walker, .None)
+        if walker is .Some(w) {
+            let w = move w
+            let never = g.never_null(mut t, mut w, c.nulls, c.needed)
+            if !never.is_empty() { c.nulls = g.null_results(never) }
+            g.walker = .Some(move w)
+        }
+        g.terms = move t
+    }
+    c.lasting = g.lasting(g.owners)
+    c.opaque = g.opaque()
+    c.opaque_through = [f.opaque_through(c.opaque) for f in g.functions]
+    c.held = [[at for at in 0..g.functions[id].params.len() if better.contains(id) && moves[id].result.contains(.New(0)) && moves[id].inside.contains(.Given { at, deep: false })] for id in 0..moves.len()]
+    c.moves = move moves
     c.uses = g.argument_uses()
     c.counts = g.count(c)
     c
+}
+
+/// Where the server keeps the address of a function that SQL can call. Any extension can have made it.
+const CALLED_BY_SQL: str = "m FmgrInfo 0"
+
+/// Whether `r` is what a call to one of `those` returned.
+priv fn Function.is_answer_of(f: Function, those: Vec<bool>, r: Rooted) -> bool {
+    r.root is .Value(at) && r.reach == .Itself && f.site(at) is .Some(i) && those[f.sites[i].to]
+}
+
+/// The functions that hand back nothing but what such a function returned. Nothing can be said of that.
+/// A pointer that can be one of the functions kept there, in an argument too, is one to such a function.
+priv fn Graph.opaque(g: Graph) -> Vec<bool> {
+    let known: Set<u64> = Set.new()
+    for id in g.links_found.holds.lookup(CALLED_BY_SQL) ?? [] { known.insert(id) }
+    let shape = ""
+    for f in g.functions { if f.places_called.contains(CALLED_BY_SQL) { shape = f.shape.clone() } }
+    let out = [f.shape == shape && shape != "" && f.places_called.any({ p => p == CALLED_BY_SQL || (g.links_found.holds.lookup(p) ?? []).any({ id => known.contains(id) }) }) for f in g.functions]
+    let more = true
+    while more {
+        more = false
+        for id in 0..out.len() {
+            let f = g.functions[id]
+            if out[id] || !f.places_called.is_empty() || f.contents.result.is_empty() { continue }
+            // Not `f.result`, which goes on to what is known of the callees.
+            if f.contents.result.all({ p => g.is_opaque(f, out, p, 4) }) { out[id] = true; more = true }
+        }
+    }
+    out
+}
+
+/// Whether `p` is what one of `those` returned, or what a call made of that can hand back as it is, as `DatumGetCString` does.
+priv fn Graph.is_opaque(g: Graph, f: Function, those: Vec<bool>, p: Pointer, depth: u64) -> bool {
+    if p.loads != 0 || depth == 0 { return false }
+    let .Result(at) = p.from else { return false }
+    let .Some(i) = f.site(at) else { return false }
+    let to = f.sites[i].to
+    if those[to] { return true }
+    for r in g.functions[to].contents.result {
+        if r.loads == 0 && r.from is .Given(q) {
+            let given = f.passed(i, q)
+            if !given.is_empty() && given.all({ x => g.is_opaque(f, those, x, depth - 1) }) { return true }
+        }
+    }
+    false
+}
+
+/// The arguments through which it hands back what such a function returned.
+priv fn Function.opaque_through(f: Function, those: Vec<bool>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in f.puts {
+        if !p.value.any({ r => f.is_answer_of(those, r) }) { continue }
+        for r in p.place { if r.root is .Param(at) && r.reach == .Itself && !out.contains(at) { out.push(at) } }
+    }
+    out
 }
 
 /// How a value relates to a root, if it has relation `outer` to something that has relation `inner` to the root.
@@ -196,8 +310,20 @@ priv fn add_made(mut out: Vec<Made>, m: Made) -> bool {
 const RETURNS_ARGUMENT: str = "memcpy memmove memset strcpy strncpy strcat strncat fgets"
 const RETURNS_INSIDE: str = "strchr strrchr strstr strpbrk memchr memrchr stpcpy strchrnul"
 
-/// What each function's result is made of.
-priv fn Graph.made(g: Graph) -> Vec<Vec<Made>> {
+/// What is known of a result, with what `all` says in place of what is not. An object counts as a whole there, so that what is
+/// known of the same argument already is closer.
+priv fn instead_of_unknown(known: Vec<Made>, all: Vec<Object>) -> Vec<Made> {
+    let out: Vec<Made> = [m for m in known if m != .Unknown]
+    for o in all {
+        if o is .Given { at, deep } {
+            if !out.any({ m => m is .Param { at: p, reach } && p == at && (reach == .Loaded) == deep }) { add_made(mut out, .Param { at, reach: if deep { .Loaded } else { .Inside } }) }
+        } else { add_made(mut out, match o { .New(_) => Made.Fresh, .Global => .Global, .Static => .Static, _ => .Unknown }) }
+    }
+    out
+}
+
+/// What each function's result is made of. `known` has some of the answers.
+priv fn Graph.made(g: Graph, known: Map<u64, Vec<Made>>) -> Vec<Vec<Made>> {
     let out: Vec<Vec<Made>> = [if f.defined || f.name == "" { [] } else { [Made.Unknown] } for f in g.functions]
     out[INDIRECT] = [Made.Unknown]
     let fixed: Set<u64> = Set.new()
@@ -205,6 +331,7 @@ priv fn Graph.made(g: Graph) -> Vec<Vec<Made>> {
     for name in RETURNS_ARGUMENT.split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id] = [Made.Param { at: 0, reach: .Itself }] } }
     for name in REUSES_ARGUMENT.split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id] = [Made.Param { at: 0, reach: .Inside }] } }
     for name in RETURNS_INSIDE.split_whitespace() { if g.ids.lookup(name) is .Some(id) && !g.functions[id].defined { out[id] = [Made.Param { at: 0, reach: .Inside }] } }
+    known.for_each { id, all => out[id] = all.clone(); let _ = fixed.insert(id) }
     let changed = true
     while changed {
         changed = false
@@ -439,30 +566,43 @@ priv fn add_keep(mut out: Vec<Keep>, param: u64, place: KeptIn) -> bool {
     if place == KeptIn.Param(param) || out.contains(k) { false } else { out.push(k); true }
 }
 
-/// Whether each result can be NULL or zero.
-priv fn Graph.null_results(g: Graph) -> Vec<Null> {
+/// Whether each result can be NULL or zero, if those in `never` cannot.
+fn Graph.null_results(g: Graph, never: Set<u64>) -> Vec<Null> {
     let out: Vec<Null> = [if f.defined { .Never } else { .Unknown } for f in g.functions]
     let fixed: Set<u64> = Set.new()
-    for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() {
-        if g.ids.lookup(name) is .Some(id) && !name.contains("extended") && !name.contains("Extended") { out[id] = .Never; fixed.insert(id) }
+    for name in "$IN_CURRENT $IN_GIVEN".split_whitespace() { if g.ids.lookup(name) is .Some(id) { out[id] = .Never; fixed.insert(id) } }
+    // An allocator raises if there is no memory, except those that can be told to return NULL.
+    for _ in 0..fixed.len() {
+        let may = [id for id in fixed.items_view() if g.functions[id].defined && g.functions[id].nulls.any({ n => match n.why { .Constant => true, .Call(at) => g.functions[id].site(at) is .Some(i) && known_maker(g, g.functions[id].sites[i].to) && !fixed.contains(g.functions[id].sites[i].to), _ => false } })]
+        if may.is_empty() { break }
+        for id in may { let _ = fixed.remove(id) }
     }
+    for id in never.items_view() { fixed.insert(id) }
     let changed = true
     while changed {
         changed = false
         for id in 0..out.len() {
             if fixed.contains(id) || !g.functions[id].defined { continue }
             let next = g.null_result(g.functions[id], out)
-            if rank(next) > rank(out[id]) || rank(next) == 2 && conditions(next) < conditions(out[id]) { out[id] = move next; changed = true }
+            if rank(next) > rank(out[id]) || rank(next) == rank(out[id]) && (rank(next) == 3 && conditions(next) < conditions(out[id]) || sources(next) > sources(out[id])) { out[id] = move next; changed = true }
         }
     }
     out
 }
 
-priv fn rank(n: Null) -> u64 { match n { .Never => 0, .Unknown => 1, .Maybe { .. } => 2 } }
+priv fn known_maker(g: Graph, id: u64) -> bool { "$IN_CURRENT $IN_GIVEN".split_whitespace().contains(g.functions[id].name) }
+
+/// Whether a function has a result but never gets to it. Those are what a build without some feature has in place of the real ones: they
+/// only raise, and show nothing about a build that has it.
+fn Function.is_left_out(f: Function) -> bool { f.defined && !f.trace.blocks.is_empty() && !f.goes_from(0, 0, { _ => false }).1 }
+
+priv fn rank(n: Null) -> u64 { match n { .Never => 0, .Given { .. } => 1, .Unknown => 2, .Maybe { .. } => 3 } }
+priv fn sources(n: Null) -> u64 { if n is .Given { params } { params.len() } else { 0 } }
 priv fn conditions(n: Null) -> u64 { if n is .Maybe { never_if } { never_if.len() } else { 0 } }
 
 priv fn Graph.null_result(g: Graph, f: Function, known: Vec<Null>) -> Null {
     let unknown = false
+    let given: Vec<u64> = []
     // What rules out every way seen so far; None before the first.
     let ruled_out: Option<Vec<(u64, bool)>> = .None
     for point in f.nulls {
@@ -470,12 +610,30 @@ priv fn Graph.null_result(g: Graph, f: Function, known: Vec<Null>) -> Null {
         match point.why {
             .Constant => {},
             .Memory => { unknown = true; continue },
-            .Param(_) => { unknown = true; continue },
+            .Param(q) => { if !given.contains(q) { given.push(q) }; continue },
             .Call(at) => {
                 let .Some(i) = f.site(at) else { unknown = true; continue }
                 match known[f.sites[i].to] {
                     .Never => continue,
                     .Unknown => { unknown = true; continue },
+                    .Given { params } => {
+                        let constant = false
+                        for p in params {
+                            let .Some(a) = f.sites[i].args.find_index({ x => x.at == p }) else { unknown = true; continue }
+                            let arg = f.sites[i].args[a]
+                            if arg.constant != "" { if arg.constant == "null" || arg.constant == "0" { constant = true }; continue }
+                            let is_pointer = p < g.functions[f.sites[i].to].pointers.len() && g.functions[f.sites[i].to].pointers[p]
+                            // How a number, such as a Datum, can be zero is not known, and which parameter it is, only `made_of` says.
+                            let sources: Vec<NullFrom> = if is_pointer { arg.nulls.clone() } else { [.Param(p)] }
+                            for n in sources { match n {
+                                .Constant => constant = true,
+                                .Param(_) => { if arg.made_of.is_empty() || arg.computed { unknown = true }; for r in arg.made_of { if r.root is .Param(q) && r.reach == .Itself { if !given.contains(q) { given.push(q) } } else { unknown = true } } },
+                                .Call(k) => if !(f.site(k) is .Some(j) && known[f.sites[j].to] is .Never) { unknown = true },
+                                .Memory => unknown = true,
+                            } }
+                        }
+                        if !constant { continue }
+                    },
                     .Maybe { never_if: flags } => {
                         // The flag may be a constant here, or a parameter of ours.
                         let never = false
@@ -492,7 +650,7 @@ priv fn Graph.null_result(g: Graph, f: Function, known: Vec<Null>) -> Null {
         }
         ruled_out = if ruled_out is .Some(before) { .Some([x for x in before if never_if.contains(x)]) } else { .Some(move never_if) }
     }
-    if ruled_out is .Some(never_if) { .Maybe { never_if: never_if.clone() } } else if unknown { .Unknown } else { .Never }
+    if ruled_out is .Some(never_if) { .Maybe { never_if: never_if.clone() } } else if unknown { .Unknown } else if !given.is_empty() { .Given { params: move given } } else { .Never }
 }
 
 priv fn Graph.needed(g: Graph) -> Vec<Vec<bool>> {
@@ -617,17 +775,24 @@ priv fn Function.goes_from(f: Function, block: u64, step: u64, stops: (u64) -> b
     (calls, returns)
 }
 
-/// Who needs the state that one of `conditions` asserts. With `owner`, using `CurrentResourceOwner` counts too.
-fn Graph.need(g: Graph, conditions: Vec<str>, owner: bool) -> Vec<Need> {
+/// These say yes inside a transaction, and these while there is a snapshot.
+const IN_TRANSACTION: str = "IsTransactionState"
+const WITH_SNAPSHOT: str = "ActiveSnapshotSet HaveRegisteredOrActiveSnapshot"
+
+/// Who needs the state that one of `conditions` asks for, because it asserts a yes. With `owner`, using `CurrentResourceOwner` counts too.
+fn Graph.need(g: Graph, conditions: Vec<u64>, owner: bool) -> Vec<Need> {
     let out: Vec<Need> = [.Nothing for _ in g.functions]
     let own = g.starts()
+    let yes = g.yes_of(conditions)
     for id in 0..out.len() {
         let f = g.functions[id]
-        let asserted = f.asserts.any({ a => conditions.any({ c => a.contains(c) && !a.contains("!$c") }) })
+        let asserted = g.asserts_that(id, conditions, yes)
+        if g.always_demands(id, conditions, yes) { out[id] = .Always; continue }
+        if asserted { out[id] = .Sometimes }
         for i in 0..f.sites.len() {
             if own.own.contains((id, i)) { continue }
             let s = f.sites[i]
-            let asserts = asserted && conditions.any({ c => c.starts_with(g.functions[s.to].name) && c.len() == g.functions[s.to].name.len() + 2 })
+            let asserts = asserted && conditions.contains(s.to)
             let uses_owner = owner && g.functions[s.to].name.starts_with("ResourceOwner") && s.args.any({ a => a.made_of.any({ r => r.root == .Owner }) })
             if asserts || uses_owner { out[id] = if s.always || out[id] == .Always { .Always } else { .Sometimes } }
         }
@@ -649,17 +814,18 @@ fn Graph.need(g: Graph, conditions: Vec<str>, owner: bool) -> Vec<Need> {
     out
 }
 
-/// How many calls away each function is from an assertion with `condition` in it or, with `owner`, from the use of the
+/// How many calls away each function is from an assertion that one of `conditions` says yes or, with `owner`, from the use of the
 /// current resource owner.
-fn Graph.steps_to_need(g: Graph, condition: str, owner: bool) -> Vec<Option<u64>> {
+fn Graph.steps_to_need(g: Graph, conditions: Vec<u64>, owner: bool) -> Vec<Option<u64>> {
     let callers: Vec<Vec<u64>> = [[] for _ in g.functions]
     let out: Vec<Option<u64>> = [.None for _ in g.functions]
     let now: Vec<u64> = []
+    let yes = g.yes_of(conditions)
     for id in 0..out.len() {
         let f = g.functions[id]
         if f.is_detour() { continue }
         for s in f.sites { callers[s.to].push(id) }
-        if f.asserts.any({ a => a.contains(condition) && !a.contains("!$condition") }) || owner && f.sites.any({ s => g.functions[s.to].name.starts_with("ResourceOwner") && s.args.any({ a => a.made_of.any({ r => r.root == Root.Owner }) }) }) { now.push(id) }
+        if g.asserts_that(id, conditions, yes) || owner && f.sites.any({ s => g.functions[s.to].name.starts_with("ResourceOwner") && s.args.any({ a => a.made_of.any({ r => r.root == Root.Owner }) }) }) { now.push(id) }
     }
     let steps: u64 = 0
     while !now.is_empty() {
@@ -796,7 +962,7 @@ fn Graph.chain(g: Graph, id: u64, found: (u64) -> bool) -> str {
 pub fn Graph.evidence(g: Graph, c: Contracts, id: u64) -> str {
     let f = g.functions[id]
     let out = "${f.name}: ${c.counts[id].calls} calls\n"
-    if c.snapshot[id] != .Nothing { out.push("  needs a snapshot: ${g.chain(id, { x => g.functions[x].asserts.any({ a => a.contains("SnapshotSet()") || a.contains("OrActiveSnapshot()") }) })}\n") }
+    if c.snapshot[id] != .Nothing { out.push("  needs a snapshot: ${g.chain(id, { x => g.asserts_that(x, g.named(WITH_SNAPSHOT), g.yes_of(g.named(WITH_SNAPSHOT))) })}\n") }
     if c.transaction[id] != .Nothing { out.push("  needs a transaction: ${g.chain(id, { x => c.steps[x] == .Some(0) })}\n") }
     for d in c.disposals[id] { out.push("  ends ${f.params[d.param]}${if d.whole { "" } else { " (something it holds)" }}: ${match d.how { .Memory => "memory", .Context => "context", .Owner => "owner", .System => "system", .Pointer => "function pointer" }}\n") }
     for p in 0..f.params.len() { if c.uses.lookup((id, p)) is .Some(u) { out.push("  ${f.params[p]}: of ${u.passed} values passed, ${u.used_later} used later\n") } }

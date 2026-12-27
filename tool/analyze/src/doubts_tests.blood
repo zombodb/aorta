@@ -1,0 +1,145 @@
+namespace analyze
+
+const ENDINGS: str = """
+source_filename = "src/backend/a.c"
+@Count = global i32 0, align 4
+@Kept = global ptr null, align 8
+@Hook = global ptr null, align 8
+declare void @pfree(ptr)
+declare i32 @munmap(ptr, i64)
+declare void @abort() noreturn
+define void @counts() {
+  store i32 1, ptr @Count, align 4
+  ret void
+}
+define void @frees() {
+  %p = load ptr, ptr @Kept, align 8
+  call void @pfree(ptr %p)
+  ret void
+}
+define void @unmaps() {
+  %p = load ptr, ptr @Kept, align 8
+  %r = call i32 @munmap(ptr %p, i64 8)
+  ret void
+}
+define void @frees_below() {
+  call void @counts()
+  call void @frees()
+  ret void
+}
+define void @runs_hook() {
+  %f = load ptr, ptr @Hook, align 8
+  call void %f()
+  ret void
+}
+define ptr @MemoryContextAlloc(ptr %context, i64 %size) {
+entry:
+  %p = load ptr, ptr @Kept, align 8
+  %none = icmp eq ptr %p, null
+  br i1 %none, label %raise, label %out
+raise:
+  call void @abort()
+  unreachable
+out:
+  ret ptr %p
+}
+define ptr @MemoryContextAllocAligned(ptr %context, i64 %size, i32 %flags) {
+entry:
+  %no = and i32 %flags, 2
+  %may = icmp ne i32 %no, 0
+  br i1 %may, label %none, label %out
+none:
+  ret ptr null
+out:
+  %p = call ptr @MemoryContextAlloc(ptr %context, i64 %size)
+  ret ptr %p
+}
+define ptr @palloc_aligned(i64 %size, i32 %flags) {
+  %p = call ptr @MemoryContextAllocAligned(ptr null, i64 %size, i32 %flags)
+  ret ptr %p
+}
+define ptr @left_out(ptr %x) {
+  call void @abort()
+  unreachable
+}
+define ptr @is_there(ptr %x) {
+  ret ptr %x
+}
+define ptr @hands_on(i32 %n, ptr %x) {
+  %p = call ptr @is_there(ptr %x)
+  ret ptr %p
+}
+define ptr @from_number(i64 %n) {
+  %x = inttoptr i64 %n to ptr
+  ret ptr %x
+}
+define ptr @hands_on_number(i32 %a, i64 %n) {
+  %p = call ptr @from_number(i64 %n)
+  ret ptr %p
+}
+define ptr @from_sum(i64 %n) {
+  %m = add i64 %n, 8
+  %x = inttoptr i64 %m to ptr
+  ret ptr %x
+}
+define ptr @hands_on_sum(i64 %n) {
+  %m = add i64 %n, 8
+  %p = call ptr @from_number(i64 %m)
+  ret ptr %p
+}
+define ptr @hands_on_null(ptr %x) {
+  %p = call ptr @is_there(ptr null)
+  ret ptr %p
+}
+"""
+
+priv fn endings() -> (Graph, Contracts) {
+    let g = Graph.new()
+    let m = Module.parse(ENDINGS.clone())
+    g.add(m, false)
+    let c = g.contracts()
+    (move g, move c)
+}
+
+test "who frees or unmaps something ends something, also further down and through a pointer to who knows what" {
+    let (g, c) = endings()
+    let quiet = g.ends_nothing(c)
+    assert quiet[g.find("counts") ?? 0]
+    for name in ["frees", "unmaps", "frees_below", "runs_hook"] { assert !quiet[g.find(name) ?? 0] }
+}
+
+test "an allocator returns NULL only if it can be told to" {
+    let (g, c) = endings()
+    assert c.nulls[g.find("MemoryContextAlloc") ?? 0] is .Never
+    for name in ["MemoryContextAllocAligned", "palloc_aligned"] { assert !(c.nulls[g.find(name) ?? 0] is .Never) }
+}
+
+test "a function that never gets to its result was left out of the build" {
+    let (g, _) = endings()
+    assert g.functions[g.find("left_out") ?? 0].is_left_out() && !g.functions[g.find("is_there") ?? 0].is_left_out()
+}
+
+priv fn asked(c_type: str, result: str, grade: str, from: Vec<str>, quiet: Option<bool>) -> Vec<str> {
+    let c = rules.Claim { function: "f", header: "", c_type: c_type.clone(), result: result.clone(), result_grade: grade.clone(), release: [], from: from.clone(), null: "", null_grade: "", null_never_if: [], state: "", state_grade: "", snapshot: "", throws: "", params: [], switches: [], open: [], callers: [], ends_nothing: quiet }
+    if c_type != "void (void)" { c.params = [rules.ParamClaim { name: "d", c_type: "Datum", null: "", null_grade: "", kept: [], ends: "", written: "", needs: "", needs_grade: "", filled: "" }] }
+    doubt(mut c)
+    c.open.clone()
+}
+
+test "nobody has to read what is proved" {
+    assert asked("void (void)", "void", "", [], .None).len() == 1 && asked("void (void)", "void", "", [], .Some(true)).is_empty()
+    assert asked("Array *(Datum)", "borrowed", "proved", ["d"], .None).is_empty()
+    assert asked("Array *(Datum)", "borrowed", "shown", ["d"], .None).len() == 1
+    assert asked("Array *(Datum)", "allocated", "proved", [], .None).len() == 1
+}
+
+priv fn given(g: Graph, c: Contracts, name: str) -> Vec<u64> { if c.nulls[g.find(name) ?? 0] is .Given { params } { params.clone() } else { [] } }
+
+test "a result that is an argument is NULL if that is" {
+    let (g, c) = endings()
+    assert given(g, c, "is_there") == [0u64]
+    assert given(g, c, "hands_on") == [1u64]
+    assert given(g, c, "from_number") == [0u64] && given(g, c, "hands_on_number") == [1u64]
+    for name in ["hands_on_sum", "from_sum"] { assert !(c.nulls[g.find(name) ?? 0] is .Never) && given(g, c, name).is_empty() }
+    assert c.nulls[g.find("hands_on_null") ?? 0] is .Maybe { .. }
+}

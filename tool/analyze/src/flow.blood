@@ -219,6 +219,44 @@ priv fn Flow.trace_roots(f: Flow, value: str, reach: Reach, mut seen: Set<str>, 
     else { add_origin(mut out, .Constant, reach) }
 }
 
+/// Whether arithmetic was done on the way to `value`: `roots` looks through it, but `n + 8` is another number than `n`.
+pub fn Flow.is_computed(f: Flow, value: str) -> bool {
+    let seen: Set<str> = Set.new()
+    let queue: Vec<str> = [value.clone()]
+    while (try queue.pop()).ok() is .Some(v) {
+        if !seen.insert(v.clone()) { continue }
+        let .Some(at) = f.body.definitions.lookup(v) else { continue }
+        let op = op_of(f.body.instructions[at].text).to_owned()
+        let word = op[0..std.text.find_byte_in(op, 0, op.len(), ' ')]
+        if ARITHMETIC.split_whitespace().contains(word) { return true }
+        if word == "phi" { for (_, x) in phi_inputs(op) { queue.push(x.clone()) } }
+        else if word == "select" { let args = rules.split_args(op); queue.push(arg_value(args[1])); queue.push(arg_value(args[2])) }
+        else if CONVERSIONS.split_whitespace().contains(word) { queue.push(converted(op)) }
+    }
+    false
+}
+
+/// Whether an instruction computes a number that is no address: `(ptr + 7) & ~7` is still one inside the object, `n + 8` can be zero.
+priv fn Flow.is_plain_sum(f: Flow, at: u64) -> bool {
+    let first = op_of(f.body.instructions[at].text).to_owned()
+    if !ARITHMETIC.split_whitespace().contains(first[0..std.text.find_byte_in(first, 0, first.len(), ' ')]) { return false }
+    let seen: Set<u64> = Set.new()
+    let queue: Vec<u64> = [at]
+    while (try queue.pop()).ok() is .Some(i) {
+        if !seen.insert(i) { continue }
+        let op = op_of(f.body.instructions[i].text).to_owned()
+        let word = op[0..std.text.find_byte_in(op, 0, op.len(), ' ')]
+        if word == "ptrtoint" { return false }
+        let from: Vec<str> = []
+        if ARITHMETIC.split_whitespace().contains(word) { let args = rules.split_args(op); from.push(arg_value(args[0])); from.push(arg_value(args[1])) }
+        else if word == "phi" { for (_, x) in phi_inputs(op) { from.push(x.clone()) } }
+        else if word == "select" { let args = rules.split_args(op); from.push(arg_value(args[1])); from.push(arg_value(args[2])) }
+        else if CONVERSIONS.split_whitespace().contains(word) { from.push(converted(op)) }
+        for x in from { if f.body.definitions.lookup(x) is .Some(k) { queue.push(k) } }
+    }
+    true
+}
+
 /// Whether an address is that of a table in static memory, or one that a global points at.
 priv fn Flow.roots_shallow(f: Flow, value: str) -> bool {
     if value == "" || value.starts_with("@") { return true }
@@ -673,7 +711,7 @@ priv fn Flow.trace_null(f: Flow, value: str, block: u64, to: Option<u64>, assump
         else if f.body.parts.lookup(value) is .Some(p) { .Some(.Param(p)) }
         else if at is .Some(i) {
             if parse_call(f.body.instructions[i].text) is .Some(_) { .Some(.Call(i)) }
-            else if op_of(f.body.instructions[i].text).starts_with("load ") { .Some(.Memory) }
+            else if op_of(f.body.instructions[i].text).starts_with("load ") || f.is_plain_sum(i) { .Some(.Memory) }
             else { .None }
         } else { .None }
     if why is .Some(reason) {

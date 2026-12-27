@@ -1,0 +1,394 @@
+namespace analyze
+
+/// The switch as Postgres has it.
+const SWITCH: str = """
+source_filename = "src/backend/a.c"
+@CurrentMemoryContext = global ptr null, align 8
+@Mine = global ptr null, align 8
+declare i32 @sigsetjmp(ptr, i32)
+declare void @print(ptr)
+define ptr @to(ptr %context) {
+  %old = load ptr, ptr @CurrentMemoryContext, align 8
+  store ptr %context, ptr @CurrentMemoryContext, align 8
+  ret ptr %old
+}
+define void @works(ptr %context) {
+  %old = call ptr @to(ptr %context)
+  call void @print(ptr %old)
+  %x = call ptr @to(ptr %old)
+  ret void
+}
+define void @mine() {
+  %m = load ptr, ptr @Mine, align 8
+  %x = call ptr @to(ptr %m)
+  ret void
+}
+define void @forgets(ptr %context, i32 %n) {
+entry:
+  %old = call ptr @to(ptr %context)
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %out, label %back
+back:
+  %x = call ptr @to(ptr %old)
+  br label %out
+out:
+  ret void
+}
+define void @if_given(ptr %context) {
+entry:
+  %is = icmp eq ptr %context, null
+  br i1 %is, label %middle, label %change
+change:
+  %old = call ptr @to(ptr %context)
+  br label %middle
+middle:
+  %kept = phi ptr [ null, %entry ], [ %old, %change ]
+  call void @print(ptr null)
+  br i1 %is, label %out, label %back
+back:
+  %x = call ptr @to(ptr %kept)
+  br label %out
+out:
+  ret void
+}
+define void @again(ptr %context, i32 %n) {
+entry:
+  %old = call ptr @to(ptr %context)
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %out, label %more
+more:
+  %m = add nsw i32 %n, -1
+  call void @again(ptr %context, i32 %m)
+  br label %out
+out:
+  %x = call ptr @to(ptr %old)
+  ret void
+}
+define void @again_wrong(ptr %context, i32 %n) {
+entry:
+  %is = icmp eq i32 %n, 0
+  br i1 %is, label %last, label %more
+last:
+  %x = call ptr @to(ptr %context)
+  ret void
+more:
+  %m = add nsw i32 %n, -1
+  call void @again_wrong(ptr %context, i32 %m)
+  ret void
+}
+define void @catches(ptr %buf) {
+entry:
+  %r = call i32 @sigsetjmp(ptr %buf, i32 0)
+  %is = icmp eq i32 %r, 0
+  br i1 %is, label %try, label %catch
+try:
+  ret void
+catch:
+  call void @print(ptr null)
+  ret void
+}
+define void @catches_well(ptr %buf) {
+entry:
+  %old = load ptr, ptr @CurrentMemoryContext, align 8
+  %r = call i32 @sigsetjmp(ptr %buf, i32 0)
+  %is = icmp eq i32 %r, 0
+  br i1 %is, label %try, label %catch
+try:
+  ret void
+catch:
+  store ptr %old, ptr @CurrentMemoryContext, align 8
+  ret void
+}
+"""
+
+/// One function keeps the context in a struct, another takes it from there.
+const PAIR: str = """
+source_filename = "src/backend/b.c"
+%struct.Work = type { i32, ptr }
+@CurrentMemoryContext = global ptr null, align 8
+@Now = global ptr null, align 8
+define void @begin(ptr %context) {
+  %now = load ptr, ptr @Now, align 8
+  %old = load ptr, ptr @CurrentMemoryContext, align 8
+  %saved = getelementptr inbounds nuw %struct.Work, ptr %now, i32 0, i32 1
+  store ptr %old, ptr %saved, align 8, !tbaa !1
+  store ptr %context, ptr @CurrentMemoryContext, align 8
+  ret void
+}
+define void @finish() {
+  %now = load ptr, ptr @Now, align 8
+  %saved = getelementptr inbounds nuw %struct.Work, ptr %now, i32 0, i32 1
+  %old = load ptr, ptr %saved, align 8, !tbaa !1
+  store ptr %old, ptr @CurrentMemoryContext, align 8
+  ret void
+}
+define void @both(ptr %context) {
+  call void @begin(ptr %context)
+  call void @finish()
+  ret void
+}
+define void @nested(ptr %context) {
+  call void @begin(ptr %context)
+  call void @both(ptr %context)
+  call void @finish()
+  ret void
+}
+define void @only_begins(ptr %context) {
+  call void @begin(ptr %context)
+  ret void
+}
+!1 = !{!2, !4, i64 8}
+!2 = !{!"Work", !3, i64 0, !4, i64 8}
+!3 = !{!"int", !5, i64 0}
+!4 = !{!"any pointer", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+"""
+
+priv fn current_after(name: str) -> str { current_after_in(SWITCH, name) }
+priv fn current_after_in(source: str, name: str) -> str {
+    let g = Graph.new()
+    let m = Module.parse(source.clone())
+    g.add(m, false)
+    g.find_demands()
+    g.current_in_words(g.find(name) ?? 0).trim().clone()
+}
+
+priv const ALONE: str = "leaves the current memory context alone"
+
+test "whoever switches back leaves the current memory context alone" {
+    for name in ["works", "if_given", "again", "catches_well"] { assert current_after(name) == ALONE }
+}
+
+test "a switch that stays is seen by the caller" {
+    assert current_after("to") == "the current memory context afterwards: context"
+    assert current_after("mine").starts_with("the current memory context afterwards: ") && !current_after("mine").contains("the one before")
+}
+
+test "one way that does not switch back is enough" {
+    for name in ["forgets", "again_wrong", "catches"] { assert current_after(name) != ALONE }
+}
+
+test "a context that one function keeps in a struct and another takes back is the one before" {
+    for name in ["both", "nested"] { assert current_after_in(PAIR, name) == ALONE }
+    for name in ["begin", "finish", "only_begins"] { assert current_after_in(PAIR, name) != ALONE }
+}
+
+/// One of two variables is written to through a pointer that can be either.
+const ONE_OF_TWO: str = """
+source_filename = "src/backend/c.c"
+@CurrentMemoryContext = global ptr null, align 8
+define void @either(ptr %context, ptr %x, i1 %first) {
+entry:
+  %a = alloca ptr, align 8
+  %b = alloca ptr, align 8
+  store ptr null, ptr %a, align 8
+  store ptr null, ptr %b, align 8
+  br i1 %first, label %one, label %other
+one:
+  br label %set
+other:
+  br label %set
+set:
+  %p = phi ptr [ %a, %one ], [ %b, %other ]
+  store ptr %x, ptr %p, align 8
+  %v = load ptr, ptr %a, align 8
+  %none = icmp eq ptr %v, null
+  br i1 %none, label %done, label %more
+more:
+  store ptr %context, ptr @CurrentMemoryContext, align 8
+  br label %done
+done:
+  ret void
+}
+define void @chosen(ptr %context, ptr %x, i1 %first) {
+entry:
+  %a = alloca ptr, align 8
+  %b = alloca ptr, align 8
+  store ptr null, ptr %a, align 8
+  %p = select i1 %first, ptr %a, ptr %b
+  store ptr %x, ptr %p, align 8
+  %v = load ptr, ptr %a, align 8
+  %none = icmp eq ptr %v, null
+  br i1 %none, label %done, label %more
+more:
+  store ptr %context, ptr @CurrentMemoryContext, align 8
+  br label %done
+done:
+  ret void
+}
+define void @puts(ptr %x, ptr %a, ptr %b, i1 %first) {
+entry:
+  br i1 %first, label %one, label %set
+one:
+  br label %set
+set:
+  %p = phi ptr [ %a, %entry ], [ %b, %one ]
+  store ptr %x, ptr %p, align 8
+  ret void
+}
+define void @asks(ptr %context, ptr %x, i1 %first) {
+entry:
+  %a = alloca ptr, align 8
+  %b = alloca ptr, align 8
+  store ptr null, ptr %a, align 8
+  store ptr null, ptr %b, align 8
+  call void @puts(ptr %x, ptr %a, ptr %b, i1 %first)
+  %v = load ptr, ptr %b, align 8
+  %none = icmp eq ptr %v, null
+  br i1 %none, label %done, label %more
+more:
+  store ptr %context, ptr @CurrentMemoryContext, align 8
+  br label %done
+done:
+  ret void
+}
+"""
+
+test "a write through a pointer that can be one of several variables can change each" {
+    for name in ["either", "chosen", "asks"] { assert current_after_in(ONE_OF_TWO, name) == "the current memory context afterwards: context, or the one before" }
+}
+
+/// Memory in the current context, in one that a struct holds, in one made for it, and more room for what was there.
+const MAKES: str = """
+source_filename = "src/backend/d.c"
+%struct.Owner = type { i64, ptr }
+@CurrentMemoryContext = global ptr null, align 8
+define ptr @palloc(i64 %size) {
+  ret ptr null
+}
+define ptr @repalloc(ptr %pointer, i64 %size) {
+  ret ptr null
+}
+define ptr @AllocSetContextCreateInternal(ptr %parent) {
+  ret ptr null
+}
+define ptr @GetMemoryChunkContext(ptr %pointer) {
+  ret ptr null
+}
+define ptr @plain() {
+  %x = call ptr @palloc(i64 8)
+  ret ptr %x
+}
+define ptr @for_owner(ptr %owner) {
+  %old = load ptr, ptr @CurrentMemoryContext, align 8
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %owner, i32 0, i32 1
+  %its = load ptr, ptr %at, align 8, !tbaa !1
+  store ptr %its, ptr @CurrentMemoryContext, align 8
+  %x = call ptr @palloc(i64 8)
+  store ptr %old, ptr @CurrentMemoryContext, align 8
+  ret ptr %x
+}
+define ptr @below(ptr %parent) {
+  %own = call ptr @AllocSetContextCreateInternal(ptr %parent)
+  store ptr %own, ptr @CurrentMemoryContext, align 8
+  %x = call ptr @palloc(i64 8)
+  ret ptr %x
+}
+define ptr @grows(ptr %owner, i32 %n) {
+entry:
+  %first = call ptr @for_owner(ptr %owner)
+  br label %turn
+turn:
+  %x = phi ptr [ %first, %entry ], [ %more, %turn ]
+  %i = phi i32 [ 0, %entry ], [ %next, %turn ]
+  %more = call ptr @repalloc(ptr %x, i64 16)
+  %next = add nsw i32 %i, 1
+  %is = icmp slt i32 %next, %n
+  br i1 %is, label %turn, label %done
+done:
+  ret ptr %more
+}
+define ptr @same_or_new(ptr %a, i1 %keep) {
+entry:
+  br i1 %keep, label %done, label %new
+new:
+  %x = call ptr @palloc(i64 8)
+  br label %done
+done:
+  %y = phi ptr [ %a, %entry ], [ %x, %new ]
+  ret ptr %y
+}
+define ptr @grows_either(ptr %a, i1 %keep) {
+  %x = call ptr @same_or_new(ptr %a, i1 %keep)
+  %y = call ptr @repalloc(ptr %x, i64 16)
+  ret ptr %y
+}
+define void @fill(ptr %text) {
+  %x = call ptr @palloc(i64 8)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  store ptr %x, ptr %at, align 8, !tbaa !1
+  ret void
+}
+define void @widen(ptr %text) {
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  %x = load ptr, ptr %at, align 8, !tbaa !1
+  %y = call ptr @repalloc(ptr %x, i64 16)
+  store ptr %y, ptr %at, align 8, !tbaa !1
+  ret void
+}
+define void @widen_often(ptr %text, i32 %n) {
+entry:
+  br label %turn
+turn:
+  %i = phi i32 [ 0, %entry ], [ %next, %turn ]
+  call void @widen(ptr %text)
+  %next = add nsw i32 %i, 1
+  %is = icmp slt i32 %next, %n
+  br i1 %is, label %turn, label %done
+done:
+  ret void
+}
+define ptr @from_variable_often(i32 %n) {
+  %text = alloca %struct.Owner, align 8
+  call void @fill(ptr %text)
+  call void @widen_often(ptr %text, i32 %n)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  %x = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %x
+}
+define ptr @from_variable() {
+  %text = alloca %struct.Owner, align 8
+  call void @fill(ptr %text)
+  call void @widen(ptr %text)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  %x = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %x
+}
+define ptr @from_variable_for_owner(ptr %owner) {
+  %text = alloca %struct.Owner, align 8
+  %x = call ptr @for_owner(ptr %owner)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  store ptr %x, ptr %at, align 8, !tbaa !1
+  call void @widen(ptr %text)
+  %y = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %y
+}
+define ptr @from_variable_either(ptr %owner) {
+  %text = alloca %struct.Owner, align 8
+  call void @fill(ptr %text)
+  %x = call ptr @for_owner(ptr %owner)
+  %at = getelementptr inbounds nuw %struct.Owner, ptr %text, i32 0, i32 1
+  store ptr %x, ptr %at, align 8, !tbaa !1
+  %y = load ptr, ptr %at, align 8, !tbaa !1
+  ret ptr %y
+}
+!1 = !{!2, !4, i64 8}
+!2 = !{!"Owner", !3, i64 0, !4, i64 8}
+!3 = !{!"long", !5, i64 0}
+!4 = !{!"any pointer", !5, i64 0}
+!5 = !{!"omnipotent char", !6, i64 0}
+!6 = !{!"Simple C/C++ TBAA"}
+"""
+
+test "the context of new memory is known at the start of the function that gives it back" {
+    let g = Graph.new()
+    let m = Module.parse(MAKES.clone())
+    g.add(m, false)
+    let c = g.contracts()
+    for (name, home) in [("plain", "current"), ("for_owner", "held0"), ("below", "given0"), ("grows", "held0"), ("same_or_new", "current"), ("grows_either", "held0,current"), ("from_variable", "current"), ("from_variable_often", "current"), ("from_variable_for_owner", "held0"), ("from_variable_either", "current,held0")] {
+        let id = g.find(name) ?? 0
+        let all = in_short(c.homes[id])
+        assert "$name $all" == "$name $home"
+    }
+}

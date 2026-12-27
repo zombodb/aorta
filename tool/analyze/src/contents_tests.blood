@@ -1,0 +1,350 @@
+namespace analyze
+
+/// As clang makes it from C such as `Table *search(Table *t) { Item **bucket; begin(t, &bucket); return *bucket; }`.
+const MOVES: str = """
+source_filename = "src/backend/a.c"
+%struct.FmgrInfo = type { ptr, i32 }
+@kept = internal global ptr null, align 8
+@.str = private constant [4 x i8] c"one\00", align 1
+declare ptr @palloc(i64 noundef)
+declare ptr @memcpy(ptr noundef, ptr noundef, i64 noundef)
+declare void @unheard_of(ptr noundef)
+define internal void @begin(ptr %t, ptr %to) {
+entry:
+  %0 = load ptr, ptr %t, align 8
+  store ptr %0, ptr %to, align 8
+  ret void
+}
+define ptr @search(ptr %t) {
+entry:
+  %bucket = alloca ptr, align 8
+  call void @begin(ptr %t, ptr %bucket)
+  %0 = load ptr, ptr %bucket, align 8
+  ret ptr %0
+}
+define ptr @filled() {
+entry:
+  %data = alloca ptr, align 8
+  %call = call ptr @palloc(i64 64)
+  store ptr %call, ptr %data, align 8
+  %0 = load ptr, ptr %data, align 8
+  ret ptr %0
+}
+define ptr @holder(ptr %a, ptr %b) {
+entry:
+  %call = call ptr @palloc(i64 16)
+  store ptr %a, ptr %call, align 8
+  ret ptr %call
+}
+define ptr @kept_in_new(ptr %a, ptr %b) {
+entry:
+  %v = alloca ptr, align 8
+  %call = call ptr @palloc(i64 16)
+  store ptr %a, ptr %call, align 8
+  store ptr %call, ptr %v, align 8
+  %0 = load ptr, ptr %v, align 8
+  ret ptr %0
+}
+define ptr @out_of_holder(ptr %a, ptr %b) {
+entry:
+  %call = call ptr @holder(ptr %a, ptr %b)
+  %0 = load ptr, ptr %call, align 8
+  ret ptr %0
+}
+define ptr @lost() {
+entry:
+  %v = alloca ptr, align 8
+  call void @unheard_of(ptr %v)
+  %0 = load ptr, ptr %v, align 8
+  ret ptr %0
+}
+define ptr @swapped(ptr %a) {
+entry:
+  %v = alloca ptr, align 8
+  store ptr null, ptr %v, align 8
+  %old = atomicrmw xchg ptr %v, ptr %a seq_cst, align 8
+  %0 = load ptr, ptr %v, align 8
+  ret ptr %0
+}
+define ptr @if_free(ptr %a, ptr %b) {
+entry:
+  %v = alloca ptr, align 8
+  %old = cmpxchg ptr %v, ptr %a, ptr %b seq_cst seq_cst, align 8
+  %0 = load ptr, ptr %v, align 8
+  ret ptr %0
+}
+define ptr @from_kept() {
+entry:
+  %0 = load ptr, ptr @kept, align 8
+  ret ptr %0
+}
+define ptr @name_or_new(i1 %c) {
+entry:
+  %call = call ptr @palloc(i64 16)
+  %r = select i1 %c, ptr @.str, ptr %call
+  ret ptr %r
+}
+define ptr @copied(ptr %from) {
+entry:
+  %v = alloca ptr, align 8
+  %0 = call ptr @memcpy(ptr %v, ptr %from, i64 8)
+  %1 = load ptr, ptr %v, align 8
+  ret ptr %1
+}
+define i64 @any_sql(ptr %info) {
+entry:
+  %0 = load i64, ptr %info, align 8
+  ret i64 %0
+}
+define void @look_up(ptr %finfo) {
+entry:
+  store ptr @any_sql, ptr %finfo, align 8, !tbaa !6
+  ret void
+}
+define i64 @invoke(ptr %finfo, ptr %info) {
+entry:
+  %0 = load ptr, ptr %finfo, align 8, !tbaa !6
+  %call = call i64 %0(ptr %info)
+  ret i64 %call
+}
+define i64 @hands_on(ptr %finfo, ptr %info) {
+entry:
+  %call = call i64 @invoke(ptr %finfo, ptr %info)
+  ret i64 %call
+}
+define ptr @only_reaches(ptr %finfo, ptr %info) {
+entry:
+  %call = call i64 @invoke(ptr %finfo, ptr %info)
+  %new = call ptr @palloc(i64 8)
+  ret ptr %new
+}
+define i64 @or_its_own(ptr %finfo, ptr %info, i1 %c) {
+entry:
+  %call = call i64 @invoke(ptr %finfo, ptr %info)
+  %new = call ptr @palloc(i64 8)
+  %1 = ptrtoint ptr %new to i64
+  %r = select i1 %c, i64 %call, i64 %1
+  ret i64 %r
+}
+define void @through(ptr %finfo, ptr %info, ptr %to) {
+entry:
+  %call = call i64 @invoke(ptr %finfo, ptr %info)
+  store i64 %call, ptr %to, align 8
+  ret void
+}
+define internal ptr @as_text(i64 %x) {
+entry:
+  %0 = inttoptr i64 %x to ptr
+  ret ptr %0
+}
+define ptr @text_of(ptr %finfo, ptr %info) {
+entry:
+  %call = call i64 @invoke(ptr %finfo, ptr %info)
+  %call1 = call ptr @as_text(i64 %call)
+  ret ptr %call1
+}
+define i64 @direct(ptr %call_it, ptr %info) {
+entry:
+  %call = call i64 %call_it(ptr %info)
+  ret i64 %call
+}
+define i64 @user(ptr %info) {
+entry:
+  %call = call i64 @direct(ptr @any_sql, ptr %info)
+  ret i64 %call
+}
+!6 = !{!7, !8, i64 0}
+!7 = !{!"FmgrInfo", !8, i64 0, !10, i64 8}
+!8 = !{!"any pointer", !9, i64 0}
+!9 = !{!"omnipotent char", !11, i64 0}
+!10 = !{!"int", !9, i64 0}
+!11 = !{!"Simple C/C++ TBAA"}
+"""
+
+priv fn moving() -> Graph {
+    let g = Graph.new()
+    let members: Map<str, Vec<str>> = Map.new()
+    members.insert("fn_addr 0", ["FmgrInfo"])
+    g.add(Module.parse(MOVES.clone()), false)
+    g.align()
+    g.link(members)
+    g
+}
+
+priv fn Graph.shown(g: Graph, list: Vec<Object>) -> str {
+    std.text.join([match o { .Given { at, deep } => "$at${if deep { " deep" } else { "" }}", .New(_) => "new", .Global => "global", .Static => "static", .Unknown => "?" } for o in list], ", ")
+}
+
+priv fn result_in(name: str) -> str {
+    let g = moving()
+    let all = g.contents()
+    let list = all[g.find(name) ?? 0].result.clone()
+    g.shown(list)
+}
+
+test "what a callee puts in a variable is what is read from there" {
+    assert result_in("search") == "0 deep"
+    assert result_in("filled") == "new"
+    // What is anywhere in new memory counts as being in all of it.
+    assert result_in("out_of_holder") == "0, 0 deep"
+}
+
+test "what comes from nobody knows where is never called known" {
+    assert result_in("lost").contains("?")
+    assert result_in("from_kept") == "global"
+}
+
+test "an exchange stores, a copy moves what is there" {
+    assert result_in("swapped") == "0"
+    assert result_in("if_free") == "1"
+    assert result_in("copied") == "0 deep"
+}
+
+test "static or new memory is both" {
+    assert result_in("name_or_new").contains("static") && result_in("name_or_new").contains("new")
+}
+
+test "new memory shows which arguments it holds" {
+    let g = moving()
+    let c = g.contracts()
+    assert c.held[g.find("kept_in_new") ?? 0] == [0]
+    assert c.held[g.find("filled") ?? 0].is_empty()
+}
+
+test "what a function that SQL can call returned is raw, and what only reaches one is not" {
+    let g = moving()
+    let c = g.contracts()
+    let names = [g.functions[id].name.clone() for id in 0..c.opaque.len() if c.opaque[id] && g.functions[id].places_called.is_empty()]
+    assert std.text.join(names, " ") == "invoke hands_on text_of direct user"
+    assert c.opaque_through[g.find("through") ?? 0] == [2]
+}
+
+/// `typedef struct { int id; Fn func; } Builtin;` has a name in the table, but none where a member is read. `Info` has a tag.
+const TABLE: str = """
+source_filename = "src/backend/a.c"
+%struct.Builtin = type { i32, ptr }
+@table = constant [1 x %struct.Builtin] [%struct.Builtin { i32 1, ptr @one }], align 8
+define i64 @one(ptr %info) {
+entry:
+  ret i64 1
+}
+define void @look_up(ptr %to, i64 %i) {
+entry:
+  %func = getelementptr inbounds %struct.Builtin, ptr @table, i64 %i, i32 1
+  %0 = load ptr, ptr %func, align 8, !tbaa !6
+  store ptr %0, ptr %to, align 8, !tbaa !9
+  ret void
+}
+define void @look_up_near(ptr %to, ptr %found) {
+entry:
+  %func = getelementptr i8, ptr %found, i64 8
+  %0 = load ptr, ptr %func, align 8, !tbaa !6
+  store ptr %0, ptr %to, align 8, !tbaa !9
+  ret void
+}
+define i64 @run(ptr %by, ptr %info) {
+entry:
+  %0 = load ptr, ptr %by, align 8, !tbaa !9
+  %call = call i64 %0(ptr %info)
+  ret i64 %call
+}
+!6 = !{!7, !8, i64 8}
+!7 = !{!"", !10, i64 0, !8, i64 8}
+!8 = !{!"any pointer", !11, i64 0}
+!9 = !{!12, !8, i64 0}
+!10 = !{!"int", !11, i64 0}
+!11 = !{!"omnipotent char", !13, i64 0}
+!12 = !{!"Info", !8, i64 0}
+!13 = !{!"Simple C/C++ TBAA"}
+"""
+
+test "what a table of structs without a tag holds is found where a member of one is read" {
+    let g = Graph.new()
+    let members: Map<str, Vec<str>> = Map.new()
+    members.insert("func 8", ["Builtin"])
+    members.insert("fn 0", ["Info"])
+    g.add(Module.parse(TABLE.clone()), false)
+    g.align()
+    g.link(members)
+    assert !g.tagged.contains("Builtin")
+    assert (g.links_found.holds.lookup("m Info 0") ?? []) == [g.find("one") ?? 0]
+}
+
+const AWAY: str = """
+source_filename = "src/backend/a.c"
+%struct.Hook = type { ptr }
+@last = internal global ptr null, align 8
+@.str = private constant [4 x i8] c"one\00", align 1
+declare ptr @palloc(i64 noundef)
+declare void @unheard_of(ptr noundef)
+define void @looks(ptr %a, ptr %to) {
+entry:
+  %0 = load i32, ptr %a, align 4
+  store i32 %0, ptr %to, align 4
+  ret void
+}
+define void @remembers(ptr %a) {
+entry:
+  store ptr %a, ptr @last, align 8
+  ret void
+}
+define void @passes_on(ptr %a) {
+entry:
+  call void @remembers(ptr %a)
+  ret void
+}
+define void @hands_out(ptr %a) {
+entry:
+  call void @unheard_of(ptr %a)
+  ret void
+}
+define void @in_new(ptr %a) {
+entry:
+  %call = call ptr @palloc(i64 16)
+  store ptr %a, ptr %call, align 8
+  store ptr %call, ptr @last, align 8
+  ret void
+}
+define void @formats(ptr %a, ...) {
+entry:
+  ret void
+}
+define void @unnamed(ptr %a, ptr %b) {
+entry:
+  call void (ptr, ...) @formats(ptr %b, ptr %a)
+  ret void
+}
+define void @says_why(ptr %a, ptr %why) {
+entry:
+  store ptr @.str, ptr %why, align 8
+  ret void
+}
+define void @gives(ptr %a, ptr %why) {
+entry:
+  %0 = load ptr, ptr %why, align 8
+  store ptr %0, ptr %a, align 8
+  store ptr %a, ptr %why, align 8
+  ret void
+}
+"""
+
+priv fn lets_go(name: str, p: u64, leads: bool, known: Vec<u64>) -> bool {
+    let g = Graph.new()
+    g.add(Module.parse(AWAY.clone()), false)
+    g.align()
+    g.link(Map.new())
+    let id = g.find(name) ?? 0
+    g.contents()[id].settles(p, leads, false, known)
+}
+
+test "an argument that nothing holds is settled, and one that goes where nobody can follow is not" {
+    assert lets_go("looks", 0, false, [])
+    for name in ["remembers", "passes_on", "hands_out", "in_new", "unnamed"] { assert !lets_go(name, 0, false, []) }
+    assert lets_go("unnamed", 1, false, [])
+}
+
+test "what a pointer to a pointer leads to is settled if that is constant or known" {
+    assert lets_go("says_why", 1, true, [])
+    // It holds `a`, which holds what it held before.
+    assert !lets_go("gives", 1, true, [0]) && !lets_go("gives", 1, true, [])
+}

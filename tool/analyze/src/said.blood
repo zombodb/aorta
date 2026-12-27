@@ -1,0 +1,187 @@
+/// Conditions as an author reads them: in C, with C's names. Where a member is comes from the types of the headers, and what
+/// has no name there is not said at all.
+namespace analyze
+
+/// `x`, said of function `id`. None if a part of it has no name in C.
+pub fn Graph.said(g: Graph, id: u64, x: u64) -> Option<str> { g.in_words(id, x, false) }
+
+/// `inside`: it is a part of something, so it needs brackets if it has an operator.
+priv fn Graph.in_words(g: Graph, id: u64, x: u64, inside: bool) -> Option<str> {
+    let t = g.terms
+    let out = match t.nodes[x] {
+        .Number(n) => return .Some("$n"),
+        .Param(p) => { let f = g.functions[id]; return if p < f.params.len() { .Some(f.params[p].clone()) } else { .None } },
+        .Global(name) => { let _ = g.types.globals.lookup(t.texts[name])?; return .Some("&${t.texts[name]}") },
+        .Code(name) => { let to = (try std.num.parse_u64(t.texts[name])).ok() ?? 0; return .Some(g.functions[to].name.clone()) },
+        .Load { .. } => return .Some(g.typed(id, x)?.text),
+        // In a sum it stays a number of bytes: C would count elements.
+        .Offset { of, by } => if !inside && g.address_in_words(id, x, "") is .Some(name) { return .Some(name) } else if by < 0 && by > -1000000 { "${g.in_words(id, of, true)?} - ${0 - by}" } else { "${g.in_words(id, of, true)?} + $by" },
+        .Index { of, by } => "${g.in_words(id, of, true)?} + ${g.in_words(id, by, true)?}",
+        .Wide { of, .. } => return g.in_words(id, of, inside),
+        .Low { of, width } => "${g.in_words(id, of, true)?} & ${(1u64 << width) - 1}",
+        .Sum { math, a, b, .. } => {
+            if math == .Add && t.nodes[b] is .Number(n) && n < 0 && n > -1000000 { "${g.in_words(id, a, true)?} - ${0 - n}" } else {
+                if math == .Sub && a == ZERO { return .Some("-${g.in_words(id, b, true)?}") }
+                let sign = match math { .Add => "+", .Sub => "-", .Mul => "*", .And => "&", .Or => "|", .Xor => "^", .Shl => "<<", .Lshr | .Ashr => ">>", .Udiv | .Sdiv => "/", .Urem | .Srem => "%" }
+                "${g.in_words(id, a, true)?} $sign ${g.in_words(id, b, true)?}"
+            }
+        },
+        .Test { is, a, b, width } => {
+            // C asks an answer itself, and compares an address with NULL.
+            if b == ZERO && (is == .Eq || is == .Ne) {
+                if t.nodes[a] is .Answer { .. } { let answer = g.in_words(id, a, true)?; return .Some(if is == .Ne { answer } else { "!$answer" }) }
+                if g.is_pointer(id, a) { return .Some(bracketed("${g.in_words(id, a, true)?} ${if is == .Ne { "!=" } else { "==" }} NULL", inside)) }
+            }
+            if t.nodes[b] is .Number(n) && g.range_in_words(id, is, a, n, width)? is .Some(range) { return .Some(bracketed(range, inside)) }
+            let sign = match is { .Eq => "==", .Ne => "!=", .Slt | .Ult => "<", .Sle | .Ule => "<=", .Sgt | .Ugt => ">", .Sge | .Uge => ">=" }
+            let against = if t.nodes[b] is .Number(n) && t.nodes[a] is .Load { width: 8, .. } && n > 32 && n < 127 && n != 39 && n != 92 { "'${letter(n)}'" } else if t.nodes[b] is .Number(n) { g.number_for(id, a, n) } else { g.in_words(id, b, true)? }
+            "${g.in_words(id, a, true)?} $sign $against"
+        },
+        .Both(a, b) => "${g.in_words(id, a, true)?} && ${g.in_words(id, b, true)?}",
+        .Either(a, b) => "${g.in_words(id, a, true)?} || ${g.in_words(id, b, true)?}",
+        .Choice { on, yes, no } => "${g.in_words(id, on, true)?} ? ${g.in_words(id, yes, true)?} : ${g.in_words(id, no, true)?}",
+        .Answer { function, args } => {
+            let words: Vec<str> = []
+            for a in t.lists[args] { words.push(g.in_words(id, a, false)?) }
+            return .Some("${g.functions[function].name}(${std.text.join(words, ", ")})")
+        },
+        _ => return .None,
+    }
+    .Some(bracketed(out, inside))
+}
+/// clang asks `x >= 1 && x <= 32` with one comparison, `x - 1 < 32` without a sign. This says it as C does.
+@overflow(wrap)
+priv fn Graph.range_in_words(g: Graph, id: u64, is: Is, a: u64, n: i64, width: u64) -> Option<Option<str>> {
+    if is != .Ult && is != .Ule && is != .Ugt && is != .Uge { return .Some(.None) }
+    let (of, more): (u64, i64) = match g.terms.nodes[a] { .Sum { math: .Add, a: of, b, .. } => if g.terms.nodes[b] is .Number(m) { (of, m) } else { (a, 0) }, .Offset { of, by } => (of, by), _ => (a, 0) }
+    if more == 0 && n >= 0 { return .Some(.None) }
+    let x = g.in_words(id, of, true)?
+    let last = if is == .Ult { n - 1 } else { n }
+    let first = if is == .Ugt { n + 1 } else { n }
+    let (from, to) = if is == .Ult || is == .Ule { (fitted(0 - more, width), fitted(last - more, width)) } else { (fitted(first - more, width), fitted(-1 - more, width)) }
+    .Some(.Some(if from <= to { "$x >= ${g.number_for(id, of, from)} && $x <= ${g.number_for(id, of, to)}" } else { "$x >= ${g.number_for(id, of, from)} || $x <= ${g.number_for(id, of, to)}" }))
+}
+
+/// `n` as C says it next to `x`: the constant, if `x` is of an enum.
+priv fn Graph.number_for(g: Graph, id: u64, x: u64, n: i64) -> str {
+    let c_type = match g.terms.nodes[x] { .Param(_) | .Load { .. } => if g.typed(id, x) is .Some(thing) { thing.c_type } else { "" }, _ => "" }
+    if c_type == "" { "$n" } else { g.types.constant(c_type, n) ?? "$n" }
+}
+
+priv fn bracketed(text: str, inside: bool) -> str { if inside { "($text)" } else { text.clone() } }
+priv fn letter(n: i64) -> str { let b: Vec<u8> = [n.to_u8()]; std.bytes.to_str(b) ?? "?" }
+
+priv fn Graph.is_pointer(g: Graph, id: u64, x: u64) -> bool { if g.terms.nodes[x] is .Param(p) { p < g.functions[id].pointers.len() && g.functions[id].pointers[p] } else { false } }
+
+/// What memory holds at `at`: a variable, a member, or an element.
+priv fn Graph.read_in_words(g: Graph, id: u64, at: u64, width: u64, member: u64) -> Option<Thing> {
+    let t = g.terms
+    let (object, off) = if t.nodes[at] is .Offset { of, by } { (of, by) } else { (at, 0i64) }
+    if off < 0 { return .None }
+    let whole = g.pointed_at(id, object)?
+    if whole.c_type != "" {
+        let there = g.types.inside(whole, off.to_u64(), width)
+        // Behind a `char *` can be anything.
+        if there is .Some(_) || g.types.plain(whole.c_type) != "char" { return there }
+    }
+    if off == 0 && t.nodes[object] is .Global(_) { return .Some(whole) }
+    // A struct that no header has. clang says which one it is, and calls the address of each member but the first by its name.
+    let words = t.texts[member].split_whitespace()
+    if words.len() != 3 || words[2] != "$off" || off == 0 { return .None }
+    .Some(Thing { text: "${whole.text}.${g.member_names.lookup(t.texts[member])?}", c_type: "" })
+}
+
+/// The thing that an address is the address of.
+priv fn Graph.pointed_at(g: Graph, id: u64, object: u64) -> Option<Thing> {
+    let t = g.terms
+    match t.nodes[object] {
+        // Nobody but its own file can name a variable that no header has.
+        .Global(variable) => { let name = t.texts[variable].clone(); let c_type = g.types.globals.lookup(name)?; .Some(Thing { text: name, c_type }) },
+        .Index { of, by } => {
+            let base = g.pointed_at(id, of)?
+            let one = if t.nodes[of] is .Global(_) { g.types.below(base.c_type) } else { base.c_type.clone() }
+            let size = g.types.size(one)
+            let index = if t.nodes[by] is .Sum { math: .Mul, a, b, .. } && t.nodes[b] is .Number(n) && size > 0 && n == size.to_i64() { a } else if size == 1 { by } else { return .None }
+            let name = if t.nodes[of] is .Global(_) { base.text.clone() } else { g.in_words(id, of, true)? }
+            .Some(Thing { text: "$name[${g.in_words(id, index, false)?}]", c_type: one })
+        },
+        _ => {
+            let pointer = g.typed(id, object)?
+            let one = g.types.below(pointer.c_type)
+            // A pointer to anything says no more than one without a type.
+            if g.types.plain(one) == "void" { one = "" }
+            .Some(Thing { text: "${pointer.text}->", c_type: one })
+        },
+    }
+}
+
+/// The address of something that has a name, of the type `want` if that is not "".
+fn Graph.address_in_words(g: Graph, id: u64, x: u64, want: str) -> Option<str> {
+    let t = g.terms
+    let (of, by) = if t.nodes[x] is .Offset { of, by } { (of, by) } else { (x, 0i64) }
+    let variable = match t.nodes[of] { .Global(name) => t.texts[name].clone(), .Load { at, .. } => if t.nodes[at] is .Global(name) { t.texts[name].clone() } else { "" }, _ => "" }
+    if variable != "" && by != 0 && g.types.element(variable, by) is .Some(name) { return .Some(name) }
+    if by < 0 || by == 0 && want == "" { return .None }
+    let whole = g.pointed_at(id, of)?
+    if whole.c_type == "" || by == 0 && g.types.plain(whole.c_type) == want { return .None }
+    let member = g.types.member_at(whole, by.to_u64(), want)?
+    .Some("&${arrows(member.text)}")
+}
+
+/// A value with its type.
+priv fn Graph.typed(g: Graph, id: u64, x: u64) -> Option<Thing> {
+    let f = g.functions[id]
+    match g.terms.nodes[x] {
+        .Param(p) => { if p >= f.params.len() { return .None }; let types = g.types.params.lookup(f.name) ?? []; .Some(Thing { text: f.params[p].clone(), c_type: if p < types.len() { types[p].clone() } else { "" } }) },
+        .Load { at, width, member } => { let there = g.read_in_words(id, at, width, member)?; .Some(Thing { text: arrows(there.text), c_type: there.c_type }) },
+        .Answer { function, .. } => .Some(Thing { text: g.in_words(id, x, true)?, c_type: g.types.returns.lookup(g.functions[function].name) ?? "" }),
+        _ => .Some(Thing { text: g.in_words(id, x, true)?, c_type: "" }),
+    }
+}
+
+/// `pointed_at` says `p->` for what `p` points at, and `inside` adds `.x`.
+priv fn arrows(text: str) -> str {
+    let out = text.replace("->.", "->")
+    if out.ends_with("->") { return "*${out[0..out.len() - 2]}" }
+    let at = std.text.find_sub_in(out, 0, out.len(), "->[") ?? return out
+    "(*${out[0..at]})${out[at + 2..out.len()]}"
+}
+
+/// A clause as one line.
+pub fn Graph.clause_in_words(g: Graph, id: u64, c: Clause) -> Option<str> {
+    let demand = g.said(id, c.demand)?
+    let guards: Vec<str> = []
+    for x in g.terms.lists[c.guards] { guards.push(g.said(id, x)?) }
+    .Some("${if c.weak { "maybe " } else { "" }}$demand${if guards.is_empty() { "" } else { ", if ${std.text.join(guards, " and ")}" }}")
+}
+
+/// What a function demands, for `--evidence`.
+pub fn Graph.demands_in_words(g: Graph, id: u64) -> str {
+    let d = g.demands
+    let out = ""
+    for c in d.clauses[id] { out.push("  ${if c.why.only_index() { "an index" } else { "asserts" }}: ${g.clause_in_words(id, c) ?? "(something without a name in C)"} [${g.functions[c.why.by].name}:${c.why.line} ${g.terms.texts[c.why.said]}]\n") }
+    for x in g.terms.lists[d.carried[id]] { if !d.clauses[id].any({ c => c.demand == x }) { out.push("  may assert: ${g.said(id, x) ?? "(something without a name in C)"}\n") } }
+    if d.lost[id] { out.push("  it can assert more that nobody could follow\n") }
+    out
+}
+
+/// What a function asserts, for its contract, and whether there can be more. What only may be asserted is left out.
+pub fn Graph.assert_claims(g: Graph, id: u64) -> (Vec<rules.AssertClaim>, bool) {
+    let d = g.demands
+    let out: Vec<rules.AssertClaim> = []
+    let more = d.lost[id]
+    for c in d.clauses[id] {
+        // Whether an index is in its array is worth asking even if nobody can say when it counts.
+        let maybe = c.weak && c.why.index && g.terms.is_near(c.demand)
+        if c.weak && !c.why.only_index() { more = true }
+        let that = if c.weak && !maybe { "" } else { g.said(id, c.demand) ?? "" }
+        let guards = [g.said(id, x) ?? "" for x in g.terms.lists[c.guards]]
+        if maybe || c.why.only_index() { let named = guards.len(); guards.retain({ x => x != "" }); if guards.len() < named { if !g.terms.is_near(c.demand) { continue }; maybe = true } }
+        if that == "" || guards.contains("") { if !c.why.only_index() { more = true }; continue }
+        guards.sort()
+        if !out.any({ x => x.that == that && x.only_if == guards }) { out.push(rules.AssertClaim { that, only_if: guards, by: g.functions[c.why.by].name.clone(), index: if c.why.index { .Some(true) } else { .None }, maybe: if maybe { .Some(true) } else { .None } }) }
+    }
+    for x in g.terms.lists[d.carried[id]] { if !d.clauses[id].any({ c => c.demand == x }) { more = true } }
+    out.sort_by { a, b => "${a.that} ${std.text.join(a.only_if, " ")}".cmp("${b.that} ${std.text.join(b.only_if, " ")}") }
+    (out, more)
+}

@@ -78,10 +78,23 @@ priv fn level(mut all: Vec<Contracts>, list: Vec<Place>) {
         // Which minors have it is a matter of its own major.
         out.since = own.since.clone()
         out.until = own.until.clone()
+        // They name members of the structs of its own major.
+        out.asserts = own.asserts.clone()
+        out.asserts_open = own.asserts_open
+        // So do locks: they come and go with the code.
+        out.locking = own.locking.clone()
+        // If the major itself never raises, but another does, nothing is known of when.
+        out.raises_if = own.raises_if.clone()
+        out.locking_open = own.locking_open
+        out.ends_nothing = own.ends_nothing
         if own.locks != "" { out.locks = own.locks.clone() }
         for i in 0..out.params.len() {
             out.params[i].name = own.params[i].name.clone()
             out.params[i].c_type = own.params[i].c_type.clone()
+            out.params[i].null_trips_if = if out.params[i].null == "maybe" { own.params[i].null_trips_if.clone() } else { [] }
+            out.params[i].reads = own.params[i].reads.clone()
+            out.params[i].writes = own.params[i].writes.clone()
+            out.params[i].measured = own.params[i].measured
             // The number of a lock is that of its own headers.
             if own.params[i].needs != "" || !out.params[i].needs.starts_with("LOCKMODE") { out.params[i].needs = own.params[i].needs.clone() }
         }
@@ -117,6 +130,7 @@ priv fn Claim.with(mut c: Claim, o: Claim, read: bool) {
         if p.null == "never" { c.params[i].null = "never" }
         for k in p.kept.clone() { let n = named(o, c, k); if !c.params[i].kept.contains(n) { c.params[i].kept.push(n) } }
         if p.changes is .Some(true) { c.params[i].changes = .Some(true) }
+        if p.writes_into is .Some(true) { c.params[i].writes_into = .Some(true) }
         if (p.ends == "") != (c.params[i].ends == "") { let q = "whether it ends ${c.params[i].name}"; if !c.open.contains(q) { c.open.push(q) } }
         else if p.ends == "owner" { c.params[i].ends = "owner" }
     }

@@ -128,7 +128,7 @@ priv fn Graph.left_in(g: Graph, hs: Homes) -> Vec<Set<u64>> {
 }
 
 /// Where the new memory in each function's result is, and the parameters in which it leaves some of the current context. Empty if there is none.
-pub fn Graph.homes(g: Graph) -> (Vec<Vec<Home>>, Vec<Set<u64>>) {
+pub fn Graph.homes(g: Graph, found: Vec<Vec<Home>>) -> (Vec<Vec<Home>>, Vec<Set<u64>>, Vec<str>) {
     let hs = Homes { of: [[] for _ in g.functions], held: [f.held() for f in g.functions], before: [g.switches_before(id) for id in 0..g.functions.len()], emptied: Set.new(), given: Set.new(), under: Set.new(), stays: Set.new() }
     for n in IN_GIVEN.split_whitespace() { let _ = hs.given.insert(n.clone()) }
     for n in UNDER.split_whitespace() { let _ = hs.under.insert(n.clone()) }
@@ -167,6 +167,259 @@ pub fn Graph.homes(g: Graph) -> (Vec<Vec<Home>>, Vec<Set<u64>>) {
         }
         if grown { for c in callers[id] { if !waiting[c] && !fixed.contains(c) { waiting[c] = true; queue.push(c) } } }
     }
+    let differ: Vec<str> = []
+    for id in 0..found.len() {
+        if fixed.contains(id) || found[id].is_empty() { continue }
+        let (sure, was) = (!found[id].contains(.Unknown), !hs.of[id].is_empty() && !hs.of[id].contains(.Unknown))
+        let same = found[id].len() == hs.of[id].len() && found[id].all({ h => hs.of[id].contains(h) })
+        if !same { differ.push("${g.functions[id].name} ${in_short(hs.of[id])} > ${in_short(found[id])}") }
+        if sure { hs.of[id] = found[id].clone() }
+    }
     let left = g.left_in(hs)
-    (hs.of.clone(), move left)
+    (hs.of.clone(), move left, move differ)
+}
+
+fn in_short(list: Vec<Home>) -> str { std.text.join([match h { .Current => "current", .Given(p) => "given$p", .Held(p) => "held$p", .Unknown => "?" } for h in list], ",") }
+
+/// Finds the contexts of new memory. They are followed as values: what is current, or an argument, at the call that makes the
+/// memory is walked back to where the function starts.
+priv struct Finder {
+    /// By function, the contexts that the new memory in its result is in, as formulas over the state at the call.
+    of: Vec<Vec<u64>>
+    /// The same for all that the result can be: it may be what the function was given.
+    whole: Vec<Vec<u64>>
+    variable: u64
+    /// `CurrentMemoryContext` at the call, and the context that the first argument is in.
+    same: u64
+    chunk: u64
+    /// Where each call is that gives a pointer: the block and the move, by function and value.
+    makes: Map<(u64, u64), (u64, u64)>
+    joins: Map<(u64, u64), Vec<(u64, u64)>>
+    /// What was asked before, by function, formula, block and move.
+    asked: Map<(u64, u64, u64, u64), Vec<u64>>
+    nothing: Vec<Vec<Escape>>
+}
+
+/// What the formula `x` just before a move was when the function started.
+priv fn Finder.at_start(mut c: Finder, g: Graph, mut t: Terms, w: Walker, id: u64, x: u64, b: u64, i: u64, mut seen: Set<(u64, u64)>) -> Vec<u64> {
+    if x == UNNAMED { return [UNNAMED] }
+    let out: Vec<u64> = []
+    for x in t.taken_apart(x) {
+        // Where the memory is that this function made, or one of several.
+        if c.inside(t, x) is .Some(y) && t.nodes[t.object(y)] is .Value(v) && (c.makes.contains((id, v)) || c.joins.contains((id, v))) {
+            for z in c.home_of(g, mut t, w, id, v, mut seen) { if !out.contains(z) { out.push(z) } }
+            continue
+        }
+        if !t.open[x] && !t.looks[x] && t.nodes[x] is .Param(_) { if !out.contains(x) { out.push(x) }; continue }
+        let known = c.asked.lookup((id, x, b, i)) ?? []
+        if known.is_empty() {
+            for sure in [false, true] {
+                let found: Vec<u64> = []
+                for e in escapes_of(g, mut t, w.e, w.p, c.nothing, [], [], id, w.all[id], w.order[id], .Then(c.variable, x, b, i, sure)) { for y in t.taken_apart(e.called) { if !found.contains(y) { found.push(y) } } }
+                known = move found
+                if !known.contains(UNNAMED) { break }
+            }
+            c.asked.insert((id, x, b, i), known.clone())
+        }
+        for y in known {
+            if c.inside(t, y) is .Some(z) && t.nodes[t.object(z)] is .Value(v) && c.makes.contains((id, v)) { for u in c.home_of(g, mut t, w, id, v, mut seen) { if !out.contains(u) { out.push(u) } }; continue }
+            let y = if y != UNNAMED && t.is_private(y) { UNNAMED } else { y }
+            if !out.contains(y) { out.push(y) }
+        }
+    }
+    out
+}
+
+/// If `x` is the context that something is in, that.
+priv fn Finder.inside(c: Finder, t: Terms, x: u64) -> Option<u64> {
+    if c.chunk == UNNAMED { return .None }
+    let .Answer { function: asks, .. } = t.nodes[c.chunk] else { return .None }
+    if t.nodes[x] is .Answer { function, args } && function == asks { .Some(t.lists[args][0]) } else { .None }
+}
+
+/// The contexts that a value of a function is in, which a call gave, or which is one of several.
+priv fn Finder.home_of(mut c: Finder, g: Graph, mut t: Terms, w: Walker, id: u64, v: u64, mut seen: Set<(u64, u64)>) -> Vec<u64> {
+    // Around a loop nothing new comes.
+    if !seen.insert((id, v)) { return [] }
+    let out: Vec<u64> = []
+    if c.makes.lookup((id, v)) is .Some((b, i)) {
+        let .Call { function, args, .. } = w.all[id].blocks[b].moves[i] else { return [UNNAMED] }
+        // Empty as long as nothing is known: the callers are asked again when there is.
+        for home in c.whole[function].clone() {
+            let x = if home == UNNAMED { UNNAMED } else { t.given(home, args) }
+            for y in c.at_start(g, mut t, w, id, x, b, i, mut seen) { if !out.contains(y) { out.push(y) } }
+        }
+        return out
+    }
+    for (b, x) in c.joins.lookup((id, v)) ?? [] {
+        // NULL is in none.
+        if x == ZERO { continue }
+        let y = if x == UNNAMED || c.chunk == UNNAMED { UNNAMED } else { t.given(c.chunk, [x]) }
+        for z in c.at_start(g, mut t, w, id, y, b, w.all[id].blocks[b].moves.len(), mut seen) { if !out.contains(z) { out.push(z) } }
+    }
+    out
+}
+
+/// The contexts that the new memory in each result is in, and what that says of how long it lasts.
+fn Graph.find_contexts(g: Graph, mut t: Terms, mut w: Walker, moves: Vec<Moves>) -> (Vec<Vec<u64>>, Vec<Vec<Home>>) {
+    let count = g.functions.len()
+    let variable = t.global(CURRENT)
+    let unnamed = t.text("")
+    let same = t.load(variable, 64, unnamed)
+    let first = t.param(0)
+    let none = t.list([])
+    let chunk = if g.find("GetMemoryChunkContext") is .Some(id) { t.answer(id, [first]) } else { UNNAMED }
+    if g.find("GetMemoryChunkContext") is .Some(id) { w.p.gives.insert(id, [Escape { guards: none, called: chunk, to: id, line: 0 }]) }
+    // What is in a context is gone at the latest with the one above it.
+    for name in UNDER.split_whitespace() { if g.find(name) is .Some(id) { w.p.gives.insert(id, [Escape { guards: none, called: first, to: id, line: 0 }]) } }
+    let c = Finder { of: [[] for _ in 0..count], whole: [if f.defined { [] } else { [UNNAMED] } for f in g.functions], variable, same, chunk, makes: Map.new(), joins: Map.new(), asked: Map.new(), nothing: [[] for _ in 0..count] }
+    let fixed: Set<u64> = Set.new()
+    for name in IN_CURRENT.split_whitespace() { if g.ids.lookup(name) is .Some(id) { c.of[id] = [same]; fixed.insert(id) } }
+    for name in IN_GIVEN.split_whitespace() { if g.ids.lookup(name) is .Some(id) { c.of[id] = [if STAYS.split_whitespace().contains(name) { chunk } else { first }]; fixed.insert(id) } }
+    for id in 0..count { if fixed.contains(id) { c.whole[id] = c.of[id].clone() } }
+    // The calls that each result can come from.
+    let held = [f.held() for f in g.functions]
+    let calls: Vec<Vec<(u64, u64, bool)>> = [[] for _ in 0..count]
+    let callers: Vec<Vec<u64>> = [[] for _ in 0..count]
+    let queue: Vec<u64> = []
+    let emptied: Set<u64> = Set.new()
+    let reset = g.find("MemoryContextReset") ?? NO_VALUE
+    for id in 0..count {
+        for b in w.order[id].clone() {
+            for j in w.all[id].blocks[b].joins { c.joins.insert((id, j.to), j.from.clone()) }
+            for i in 0..w.all[id].blocks[b].moves.len() {
+                let .Call { to, function, args, site, .. } = w.all[id].blocks[b].moves[i] else { continue }
+                if to != NO_VALUE && g.functions[function].returns_pointer { c.makes.insert((id, to), (b, i)); if !callers[function].contains(id) { callers[function].push(id) } }
+                if held[id].contains(site) { calls[id].push((b, i, g.functions[id].result.any({ r => r.root == Root.Value(site) && r.reach is .Itself | .Inside }))); if !callers[function].contains(id) { callers[function].push(id) } }
+                if function == reset && !args.is_empty() {
+                    let seen: Set<(u64, u64)> = Set.new()
+                    for x in c.at_start(g, mut t, w, id, args[0], b, i, mut seen) { if t.nodes[x] is .Load { member, .. } && member != unnamed { emptied.insert(member) } }
+                }
+            }
+        }
+        if g.functions[id].defined && (!held[id].is_empty() || g.functions[id].returns_pointer) && !fixed.contains(id) { queue.push(id) }
+    }
+    let waiting = [false for _ in 0..count]
+    for id in queue { waiting[id] = true }
+    let done: u64 = 0
+    while done < queue.len() {
+        let id = queue[done]
+        done += 1
+        waiting[id] = false
+        if c.of[id].contains(UNNAMED) && c.whole[id].contains(UNNAMED) || fixed.contains(id) { continue }
+        let (now, whole) = (c.of[id].clone(), c.whole[id].clone())
+        if g.functions[id].result.is_empty() { whole = [UNNAMED] }
+        for r in g.functions[id].result {
+            let x = match r.root {
+                .Null | .Value(_) if r.reach is .Itself | .Inside || r.root is .Null => continue,
+                .Param(p) if r.reach is .Itself | .Inside && chunk != UNNAMED => { let given = t.param(p); t.answer(g.find("GetMemoryChunkContext") ?? 0, [given]) },
+                _ => UNNAMED,
+            }
+            if !whole.contains(x) { whole.push(x) }
+        }
+        for (b, i, is_result) in calls[id] {
+            let .Call { function, args, .. } = w.all[id].blocks[b].moves[i] else { continue }
+            for home in c.of[function].clone() {
+                let x = if home == UNNAMED { UNNAMED } else { t.given(home, args) }
+                let seen: Set<(u64, u64)> = Set.new()
+                let list = c.at_start(g, mut t, w, id, x, b, i, mut seen)
+                for y in list { if !now.contains(y) { now.push(y) } }
+            }
+            if is_result { for home in c.whole[function].clone() {
+                let x = if home == UNNAMED { UNNAMED } else { t.given(home, args) }
+                let seen: Set<(u64, u64)> = Set.new()
+                for y in c.at_start(g, mut t, w, id, x, b, i, mut seen) { if !whole.contains(y) { whole.push(y) } }
+            } }
+        }
+        if now.contains(UNNAMED) || now.len() > MOST_CONTEXTS { now = [UNNAMED] }
+        if whole.contains(UNNAMED) || whole.len() > MOST_CONTEXTS { whole = [UNNAMED] }
+        if now != c.of[id] || whole != c.whole[id] { c.of[id] = move now; c.whole[id] = move whole; for x in callers[id] { if !waiting[x] { waiting[x] = true; queue.push(x) } } }
+    }
+    c.through_variables(g, mut t, w, moves, fixed)
+    let homes = [[t.home(x, same, chunk, emptied) for x in list] for list in c.of]
+    (c.of.clone(), move homes)
+}
+priv const MOST_CONTEXTS: u64 = 6
+
+/// Finds the contexts of results that a function reads from a variable of its own, as `buf.data` after `initStringInfo(&buf)`. The
+/// contents say which calls made them. For those calls it needs the contexts of all the new memory that they leave anywhere.
+priv fn Finder.through_variables(mut c: Finder, g: Graph, mut t: Terms, w: Walker, moves: Vec<Moves>, fixed: Set<u64>) {
+    let wanted = [id for id in 0..moves.len() if !fixed.contains(id) && (c.of[id].is_empty() || c.of[id].contains(UNNAMED)) && !moves[id].result.is_empty() && moves[id].result.all({ x => x is .New(_) | .Static })]
+    // By function, where all its new memory is: that in its result, and that it leaves with its arguments.
+    let news: Map<u64, Vec<u64>> = Map.new()
+    let order: Vec<u64> = []
+    let queue = wanted.clone()
+    while (try queue.pop()).ok() is .Some(id) {
+        if news.contains(id) { continue }
+        news.insert(id, if fixed.contains(id) { c.of[id].clone() } else { [] })
+        if fixed.contains(id) { continue }
+        order.push(id)
+        if moves[id].makes is .Some(all) { for (i, _) in all { queue.push(g.functions[id].sites[i].to) } }
+    }
+    // Where the calls are.
+    let there: Map<(u64, u64), (u64, u64)> = Map.new()
+    for id in order { for b in w.order[id] { for i in 0..w.all[id].blocks[b].moves.len() { if w.all[id].blocks[b].moves[i] is .Call { site, .. } { there.insert((id, site), (b, i)) } } } }
+    let changed = true
+    while changed {
+        changed = false
+        for at in 0..order.len() {
+            let id = order[order.len() - 1 - at]
+            let now = news.lookup(id) ?? []
+            if now.contains(UNNAMED) { continue }
+            let more = c.made_by(g, mut t, w, moves, news, there, id, false)
+            for x in now { if !more.contains(x) { more.push(x) } }
+            if more.contains(UNNAMED) || more.len() > MOST_CONTEXTS { more = [UNNAMED] }
+            if more != now { news.insert(id, more); changed = true }
+        }
+    }
+    for id in wanted {
+        let found = c.made_by(g, mut t, w, moves, news, there, id, true)
+        if !found.is_empty() && !found.contains(UNNAMED) && found.len() <= MOST_CONTEXTS { c.of[id] = found.clone() }
+    }
+}
+
+/// The contexts of the new memory of a function, or of that in its result, if that of its callees is in `news`.
+priv fn Finder.made_by(mut c: Finder, g: Graph, mut t: Terms, w: Walker, moves: Vec<Moves>, news: Map<u64, Vec<u64>>, there: Map<(u64, u64), (u64, u64)>, id: u64, returned: bool) -> Vec<u64> {
+    let f = g.functions[id]
+    let .Some(makes) = moves[id].makes.clone() else { return [UNNAMED] }
+    if !f.places_called.is_empty() { return [UNNAMED] }
+    let out: Vec<u64> = []
+    for (i, in_result) in makes {
+        if returned && !in_result { continue }
+        let to = f.sites[i].to
+        let .Some((b, k)) = there.lookup((id, f.sites[i].at)) else { if w.order[id].is_empty() { return [UNNAMED] }; continue }
+        let .Call { args, .. } = w.all[id].blocks[b].moves[k] else { return [UNNAMED] }
+        for home in news.lookup(to) ?? [UNNAMED] {
+            // What takes the place of something in a variable is where that was, and what was there counts already.
+            if c.inside(t, home) is .Some(what) && t.nodes[t.source(what)] is .Param(p) && t.nodes[what] is .Load { at: from, .. } {
+                let given = f.passed(i, p)
+                if !given.is_empty() && given.all({ x => x.loads == 0 && x.from is .Own(_) }) { continue }
+                // The same goes for an argument, but there something was before. What this function put there is new memory too.
+                if given.len() == 1 && given[0].loads == 0 && given[0].from is .Given(q) && q < moves[id].near.len() && moves[id].only_new_in(q, !(t.nodes[t.object(from)] is .Param(_))) {
+                    let is = t.param(q)
+                    let there = [if a == p { is } else { UNNAMED } for a in 0..args.len()]
+                    let x = t.given(home, there)
+                    if x != UNNAMED { if !out.contains(x) { out.push(x) }; continue }
+                }
+            }
+            let x = if home == UNNAMED { UNNAMED } else { t.given(home, args) }
+            let seen: Set<(u64, u64)> = Set.new()
+            for y in c.at_start(g, mut t, w, id, x, b, k, mut seen) { if !out.contains(y) { out.push(y) } }
+        }
+    }
+    out
+}
+
+/// How long what is in the context `x` lasts, for a caller.
+priv fn Terms.home(t: Terms, x: u64, same: u64, chunk: u64, emptied: Set<u64>) -> Home {
+    if x == same { return .Current }
+    if x == UNNAMED { return .Unknown }
+    if t.nodes[x] is .Param(p) { return .Given(p) }
+    if t.nodes[x] is .Answer { function, args } && t.nodes[chunk] is .Answer { function: asks, .. } && function == asks { return if t.nodes[t.source(t.lists[args][0])] is .Param(p) { .Held(p) } else { .Unknown } }
+    // Somebody empties it while its owner lives on, such as the one for each row.
+    let y = x
+    loop {
+        y = t.object(y)
+        match t.nodes[y] { .Load { at, member, .. } => { if emptied.contains(member) { return .Unknown }; y = at }, .Param(p) => return .Held(p), _ => return .Unknown }
+    }
 }

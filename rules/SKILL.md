@@ -59,9 +59,15 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `strict` | nothing is known, so this is the choice that can only refuse good code |
 
 - `open` lists questions. One about NULL, or about what the result is part of, keeps the function out of `pgapi`. `notes` lists questions that do not; they stand above the function as `OPEN`.
-- `throws` is `no` only if no path leads to a jump, a function pointer or an unknown function. A mere `WARNING` counts as an error. No answer can change it, and none has to.
+- `throws` is `no` only if no path that a call can take leads to a jump, an unknown function or a function pointer that can hold one of those. A mere `WARNING` counts as an error. No answer can change it, and none has to.
+- `raises_if` says when it can raise: all conditions of one of its lists hold. If it is missing, no argument shows when.
+- `null_trips_if` of a parameter says when it must not be NULL though `null` is `maybe`: all conditions of one of its lists hold. `bindgen` does not use it yet.
 - `since` and `until` name the minor that added or dropped what the caller links to.
 - **A line with nothing open is still not the whole contract.** What few callers show is missed, and nothing says so.
+- `asserts` is what must be true at the call so that no assertion of Postgres fails, there or below: `that`, `only_if` all of a list hold, and `by`, the function that asserts it. It follows from the code of that major. `asserts_open` says that there can be more, which nobody could follow. `pgapi` prints what the arguments decide, as "This must hold"; nothing checks it. With `index`, an index leaves its array otherwise, in every build.
+- `locking` is what a call does to the server's lightweight locks that C has a name for: `lock`, `does` ("takes", "gives back" or "holds after"), `mode`, `only_if` and `by`, the function that names it. With "takes" the caller must not hold it already, and with "gives back" it must. `answer` says after which answer it is held: "0" is also false and NULL. `maybe` and `locking_open` are what nobody could follow to the end. Nothing checks it.
+- `ends_nothing` says that nothing the call can reach frees memory, closes something, takes something from an owner or changes which lightweight locks are held. Counts and spinlocks do not show there. `bindgen` does not use it yet.
+- `reads` and `writes` of a parameter are how many bytes the call touches from the pointer on, beyond what its type says: `bytes`, `only_if` all of a list hold. With `zero`, a string ends it. That is all of it only if `measured` is true. If `measured` is missing, nobody knows. `bindgen` does not use them yet.
 - Callbacks have lines of their own, by hook, struct member or parameter: whether one is required, what Postgres does without it, whether it may raise an error, and what its arguments are worth. They are inferred only. `reviewed.jsonl` has no form for them, so a mistake there is mended in the analyzer.
 - Every key is explained where it is defined, in `tool/rules/src/contract.blood`.
 
@@ -176,7 +182,7 @@ One line of JSON. This is a real one:
 | `kept` | who still points at an argument afterwards: `{"param": ["result"]}`, `["session"]`, `["(the context)"]` or another parameter |
 | `ends` | `{"param": "yes"}`: the call frees, closes or takes it over |
 | `changes` | the parameters of which an earlier result may dangle or be overwritten after this call |
-| `state` | `anytime`, `transaction` or `snapshot` |
+| `state` | `anytime`, `transaction` or `snapshot`. `anytime` with the grade `proved` needs no answer |
 | `bare` | why no statement about the result is right. The caller gets a bare address |
 | `raw` | why no single statement about the call is right. The caller needs `pgsys.Raw` and answers for it |
 

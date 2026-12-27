@@ -2,6 +2,10 @@
 namespace analyze
 
 pub struct Ties {
+    /// By function and argument, whether a pointer always becomes a `Datum`.
+    pub datums: Vec<Vec<bool>> = []
+    /// By function, whether it does nothing but that.
+    pub converts: Vec<bool> = []
     /// Arguments that the function changes and gives back, or something new in their place: whoever goes on with the old one
     /// may have nothing.
     pub replaced: Vec<Vec<u64>>
@@ -25,9 +29,17 @@ pub struct Ties {
 
 priv fn note(mut list: Vec<u64>, p: u64) -> bool { if list.contains(p) { false } else { list.push(p); true } }
 
-pub fn Graph.ties(g: Graph, c: Contracts, h: Habits) -> Ties {
+/// `declarations` say which numbers are a `Datum`, which can be a pointer.
+pub fn Graph.ties(g: Graph, c: Contracts, h: Habits, declarations: Vec<Declaration>, move always: (Vec<Vec<bool>>, Vec<bool>)) -> Ties {
+    let datums: Set<(u64, u64)> = Set.new()
+    for d in declarations {
+        let .Some(id) = g.declared(d) else { continue }
+        let (_, types) = rules.split_type(d.c_type)
+        for p in 0..types.len() { if types[p] == "Datum" { let _ = datums.insert((id, p)) } }
+    }
     let none: Vec<Vec<u64>> = [[] for _ in g.functions]
-    let t = Ties { later: Later {}, replaced: none.clone(), parts: none.clone(), copied: none.clone(), linked: c.linked.clone(), locked: [false for _ in g.functions], lwlock: [], tested: [[u.tested for u in f.uses] for f in g.functions], unsure: [["" for _ in f.uses] for f in g.functions] }
+    let (datums_made, converts) = move always
+    let t = Ties { datums: move datums_made, converts: move converts, later: Later {}, replaced: none.clone(), parts: none.clone(), copied: none.clone(), linked: c.linked.clone(), locked: [false for _ in g.functions], lwlock: [], tested: [[u.tested for u in f.uses] for f in g.functions], unsure: [["" for _ in f.uses] for f in g.functions] }
     let held: Vec<Vec<u64>> = []
     for id in 0..g.functions.len() { let all = g.functions[id].held(); for at in c.inside[id] { if !all.contains(at) { all.push(at) } }; held.push(move all) }
     // Arguments that something is written to, or part of which is freed.
@@ -59,7 +71,7 @@ pub fn Graph.ties(g: Graph, c: Contracts, h: Habits) -> Ties {
                 let ours = held[id].contains(s.at)
                 for a in s.args {
                     // The size that an allocator gets is no part of the object.
-                    let kept = ours && s.to != INDIRECT && a.at < to.pointers.len() && to.pointers[a.at] && c.keeps[s.to].any({ k => k.param == a.at && k.place == .Result })
+                    let kept = ours && s.to != INDIRECT && a.at < to.pointers.len() && (to.pointers[a.at] || datums.contains((s.to, a.at))) && c.keeps[s.to].any({ k => k.param == a.at && k.place == .Result })
                     let part = ours && t.parts[s.to].contains(a.at)
                     // What refers to the object that a callee made refers to ours.
                     if t.linked[s.to].contains(a.at) && f.result.any({ r => r.root == Root.Value(s.at) && r.reach == .Itself }) {

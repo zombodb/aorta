@@ -1,0 +1,239 @@
+/// When a function hands back what it was given. `detoast_attr` returns its argument only if that is a plain value, so what
+/// `pg_detoast_datum_copy` gets from it, after a look at the same bits, is always new.
+namespace analyze
+
+/// Rounds over the functions that call each other, before what still changes counts as unknown.
+const MOST_BACK_TURNS: u64 = 6
+/// Stands for a member: something that is read through a pointer, no matter how.
+const SOMEWHERE: str = "(somewhere)"
+
+/// Something that is read through the pointer `at`. It is not one value, so no condition may speak of it.
+priv fn Terms.somewhere(mut t: Terms, at: u64) -> u64 {
+    let source = if at == UNNAMED { UNNAMED } else { t.source(at) }
+    let from = if source != UNNAMED && t.nodes[source] is .Param(_) { source } else { at }
+    let member = t.text(SOMEWHERE)
+    t.load(from, 64, member)
+}
+fn Terms.is_somewhere(t: Terms, x: u64) -> bool { x != UNNAMED && t.nodes[t.object(x)] is .Load { member, .. } && t.texts[member] == SOMEWHERE }
+
+/// What was known of something read somewhere, before the change `c`.
+fn Terms.somewhere_before(mut t: Terms, e: Effects, x: u64, c: Option<Change>) -> u64 {
+    let .Load { at, .. } = t.nodes[t.object(x)] else { return UNNAMED }
+    let from = if c is .Some(change) { before(mut t, e, at, change) } else { at }
+    t.somewhere(from)
+}
+
+/// How many times memory is read, one through the other, for `x`.
+priv fn Terms.steps_in(t: Terms, x: u64) -> u64 {
+    let most: u64 = 0
+    for p in t.parts(x) { let n = t.steps_in(p); if n > most { most = n } }
+    most + if t.nodes[x] is .Load { .. } { 1u64 } else { 0u64 }
+}
+
+/// For each function that can hand back an argument, or something read through one: what that is, as a formula, and when. None
+/// if some of it has no name.
+fn Graph.handed_back(g: Graph, mut t: Terms, mut w: Walker, made: Vec<Vec<Made>>) -> Vec<Option<Vec<Escape>>> {
+    let count = g.functions.len()
+    let nothing: Vec<Vec<Escape>> = [[] for _ in 0..count]
+    let asked = [g.functions[id].defined && g.functions[id].places_called.is_empty() && !w.order[id].is_empty() && made[id].any({ m => m is .Param { .. } }) for id in 0..count]
+    // The others return nothing of what they get, unless nobody knows.
+    w.p.backs = Map.new()
+    // What calls itself starts with nothing too: what it hands back at one depth follows from the depth below.
+    for id in 0..count { if asked[id] || !made[id].is_empty() && !made[id].any({ m => m is .Param { .. } | .Unknown }) { w.p.backs.insert(id, []) } }
+    let callers: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for id in 0..count { if asked[id] { for c in w.calls[id] { if asked[c] { callers[c].push(id) } } } }
+    let waiting = asked.clone()
+    let turns = [0u64 for _ in 0..count]
+    let groups = bottom_up(w.calls)
+    let more = true
+    while more {
+        more = false
+        for group in groups { for id in group {
+            if !waiting[id] { continue }
+            waiting[id] = false
+            turns[id] += 1
+            let now: Vec<Escape> = []
+            for x in escapes_of(g, mut t, w.e, w.p, nothing, [], [], id, w.all[id], w.order[id], .Back) {
+                let y = for_callers(mut t, x)
+                // A number, NULL or an address of the server's own is nothing that it was given.
+                if y.called != UNNAMED && t.nodes[t.source(y.called)] is .Global(_) | .Code(_) | .Number(_) { continue }
+                // A function that calls itself with what it read could go on like that forever.
+                if y.called != UNNAMED && (t.is_somewhere(y.called) || t.steps_in(y.called) > 1) && t.nodes[t.source(y.called)] is .Param(_) {
+                    let near = [z for z in t.lists[y.guards].clone() if t.steps_in(z) < 2]
+                    now.push(Escape { guards: t.list(near), called: t.somewhere(y.called), to: id, line: 0 })
+                    continue
+                }
+                now.push(Escape { line: 0, ..y })
+            }
+            now = few_escapes(mut t, now)
+            if turns[id] > MOST_BACK_TURNS { now = [Escape { guards: t.list([]), called: UNNAMED, to: id, line: 0 }] }
+            if same_escapes(w.p.backs.lookup(id) ?? [], now) { continue }
+            w.p.backs.insert(id, move now)
+            for c in callers[id] { if !waiting[c] { waiting[c] = true; more = true } }
+        } }
+    }
+    let out: Vec<Option<Vec<Escape>>> = [.None for _ in 0..count]
+    for id in 0..count {
+        if !asked[id] { continue }
+        let .Some(found) = w.p.backs.lookup(id) else { continue }
+        if found.all({ x => x.called != UNNAMED && t.nodes[t.source(x.called)] is .Param(_) }) { out[id] = .Some(move found) }
+    }
+    out
+}
+
+/// Whether one of these is argument `p` itself, or a place in what it points at; and with `deep`, something read through it.
+fn Terms.hands_back(t: Terms, found: Vec<Escape>, p: u64, deep: bool) -> bool {
+    found.any({ x => t.nodes[t.source(x.called)] is .Param(q) && q == p && (t.nodes[t.object(x.called)] is .Load { .. }) == deep })
+}
+
+/// What the call `to` of `function` can hand back of its arguments, for something that is known to be the result: with `x` for
+/// the formula that is the result, or a place in it, and its conditions.
+fn Pointees.back_from(p: Pointees, mut t: Terms, e: Effects, x: Escape, m: Move, change: Option<Change>) -> Vec<Escape> {
+    let .Call { to, function, args, .. } = m else { return [] }
+    let rest: Vec<u64> = []
+    let after = t.lists[x.guards].clone()
+    let result = t.value(to)
+    let .Some(known) = p.backs.lookup(function) else { return [Escape { guards: after_call(mut t, e, after, to, UNNAMED, change, rest), called: UNNAMED, ..x }] }
+    let out: Vec<Escape> = []
+    for y in known {
+        let is = if y.called == UNNAMED { UNNAMED } else { t.given(y.called, args) }
+        let named = if t.is_somewhere(is) { UNNAMED } else { is }
+        // Something that is read from the result is the callee's to know.
+        let called = if is == UNNAMED || t.object(x.called) != result { UNNAMED } else { t.put(x.called, one(to, is)) }
+        let more = [t.given(z, args) for z in t.lists[y.guards].clone()]
+        out.push(Escape { guards: after_call(mut t, e, after, to, named, change, more), called, ..x })
+    }
+    out
+}
+
+/// The functions that never return NULL, though something in them looks like it, if `nulls` says it of the others. `GetForeignServer`
+/// calls one that returns NULL only if it is told that a missing server is fine, and does not tell it so.
+fn Graph.never_null(g: Graph, mut t: Terms, mut w: Walker, nulls: Vec<Null>, needed: Vec<Vec<bool>>) -> Set<u64> {
+    let count = g.functions.len()
+    let nothing: Vec<Vec<Escape>> = [[] for _ in 0..count]
+    let asked = [g.functions[id].defined && g.functions[id].returns_pointer && !(nulls[id] is .Never) && g.functions[id].places_called.is_empty() && !w.order[id].is_empty() && !g.functions[id].is_left_out() for id in 0..count]
+    w.p.zeroes = Map.new()
+    w.p.solid = needed.clone()
+    // What calls itself starts with never too: at the greatest depth something else has to give the NULL.
+    // Of a number that is a yes or a no, nobody has asked whether it can be zero. One that is only declared is an allocator.
+    for id in 0..count { if asked[id] || nulls[id] is .Never && (g.functions[id].returns_pointer || !g.functions[id].defined) { w.p.zeroes.insert(id, []) } }
+    let callers: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for id in 0..count { if asked[id] { for c in w.calls[id] { if asked[c] { callers[c].push(id) } } } }
+    let waiting = asked.clone()
+    let turns = [0u64 for _ in 0..count]
+    let groups = bottom_up(w.calls)
+    let more = true
+    while more {
+        more = false
+        for group in groups { for id in group {
+            if !waiting[id] { continue }
+            waiting[id] = false
+            turns[id] += 1
+            let now: Vec<Escape> = []
+            for x in escapes_of(g, mut t, w.e, w.p, nothing, [], [], id, w.all[id], w.order[id], .Zero) { now.push(Escape { called: UNNAMED, line: 0, ..for_callers(mut t, x) }) }
+            now = few_escapes(mut t, now)
+            if turns[id] > MOST_BACK_TURNS { now = [Escape { guards: t.list([]), called: UNNAMED, to: id, line: 0 }] }
+            if same_escapes(w.p.zeroes.lookup(id) ?? [], now) { continue }
+            w.p.zeroes.insert(id, move now)
+            for c in callers[id] { if !waiting[c] { waiting[c] = true; more = true } }
+        } }
+    }
+    let out: Set<u64> = Set.new()
+    for id in 0..count { if asked[id] && (w.p.zeroes.lookup(id) ?? []).is_empty() && w.p.zeroes.contains(id) { out.insert(id) } }
+    out
+}
+
+/// Whether one of the conditions says that the value `v` is NULL.
+fn Terms.says_null(mut t: Terms, x: Escape, v: u64) -> bool {
+    let result = t.value(v)
+    let null = t.test(.Eq, result, ZERO, 64)
+    t.lists[x.guards].contains(null)
+}
+
+/// Whether the move reads or writes through something that is NULL if the conditions hold: then nothing comes after it.
+fn Pointees.read_through(p: Pointees, mut t: Terms, x: Escape, m: Move) -> bool {
+    let through: Vec<u64> = match m {
+        .Load { at, .. } | .Store { at, .. } => [at],
+        .Call { function, args, .. } => if function < p.solid.len() { [args[i] for i in 0..args.len() if i < p.solid[function].len() && p.solid[function][i]] } else { [] },
+        _ => [],
+    }
+    for at in through {
+        if at == UNNAMED { continue }
+        let null = t.test(.Eq, t.object(at), ZERO, 64)
+        if t.lists[x.guards].contains(null) { return true }
+    }
+    false
+}
+
+/// The same for the ways on which the call `to` returned NULL: when that is, before the call.
+fn Pointees.zero_from(p: Pointees, mut t: Terms, e: Effects, x: Escape, m: Move, change: Option<Change>) -> Vec<Escape> {
+    let .Call { to, function, args, .. } = m else { return [] }
+    let after = t.lists[x.guards].clone()
+    let anything: Vec<Escape> = [Escape { guards: t.list([]), called: UNNAMED, to: x.to, line: 0 }]
+    let out: Vec<Escape> = []
+    for y in p.zeroes.lookup(function) ?? anything {
+        let more = [t.given(z, args) for z in t.lists[y.guards].clone()]
+        out.push(Escape { guards: after_call(mut t, e, after, to, ZERO, change, more), ..x })
+    }
+    out
+}
+
+/// The conditions `guards` that hold after a call as they are before it, with `is` for its result, and `more`. As a list, or
+/// one that never holds.
+priv fn after_call(mut t: Terms, e: Effects, guards: Vec<u64>, to: u64, is: u64, change: Option<Change>, more: Vec<u64>) -> u64 {
+    let all = [t.put(y, one(to, is)) for y in guards]
+    if change is .Some(c) { all = [if y == UNNAMED { UNNAMED } else { before(mut t, e, y, c) } for y in all] }
+    for y in more { all.push(y) }
+    possible(mut t, all) ?? t.list([FALSE])
+}
+
+/// The single byte that a condition is about, if it looks at nothing else.
+priv fn Terms.byte_in(t: Terms, x: u64) -> Option<u64> {
+    if x == UNNAMED { return .None }
+    match t.nodes[x] {
+        .Load { width, .. } => if width == 8 { .Some(x) } else { .None },
+        .Sum { a, b, .. } | .Test { a, b, .. } => {
+            if t.nodes[b] is .Number(_) { t.byte_in(a) } else { .None }
+        },
+        .Wide { of, .. } | .Low { of, .. } => t.byte_in(of),
+        _ => .None,
+    }
+}
+
+/// Whether some value of each byte meets all the conditions about it: `(b & 1) == 0`, `(b & 3) != 0` and `(b & 3) != 2` have none.
+/// What another one of them says already is left out.
+fn Terms.bytes_agree(mut t: Terms, mut guards: Vec<u64>) -> bool {
+    let about: Map<u64, Vec<u64>> = Map.new()
+    for g in guards { if t.byte_in(g) is .Some(b) { let all = about.remove(b) ?? []; all.push(g); about.insert(b, move all) } }
+    for b in [k.clone() for k in about.keys_view()] {
+        let all = about.lookup(b) ?? []
+        if all.len() < 2 { continue }
+        let left = t.values_of(all[0], b)
+        for i in 1..all.len() { left = left.shared(t.values_of(all[i], b)) }
+        if left.is_empty() { return false }
+        let more: Vec<u64> = []
+        for i in 0..all.len() {
+            let mine = t.values_of(all[i], b)
+            for k in 0..all.len() {
+                let other = t.values_of(all[k], b)
+                // Of two that say the same, the first stays.
+                if k != i && mine.shared(other).words == other.words && (k < i || mine.words != other.words) { more.push(all[i]); break }
+            }
+        }
+        if !more.is_empty() { guards.retain({ g => !more.contains(g) }) }
+    }
+    true
+}
+
+/// The values of the byte `b`, from 0 on, with which `x` holds.
+priv fn Terms.values_of(mut t: Terms, x: u64, b: u64) -> Bits {
+    if t.bytes.lookup((x, b)) is .Some(known) { return known }
+    // All have four words, so that two of them can be compared.
+    let out = Bits { words: [0, 0, 0, 0] }
+    for n in 0..256u64 {
+        let is = t.number(n.to_i64(), 8)
+        if t.change(x, { t, y => if y == b { .New(is) } else { .Same } }) != FALSE { let _ = out.put(n) }
+    }
+    t.bytes.insert((x, b), out.clone())
+    out
+}

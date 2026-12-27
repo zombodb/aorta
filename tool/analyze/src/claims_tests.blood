@@ -44,3 +44,18 @@ test "core withdraws a guess that it contradicts, but not what is proved" {
     assert withdraw(mut claims, [Broken { claim: 0, function: "f", kind: "owned, but never given back", grade: "shown", calls: 10, broken: 5, first: "" }]) == 1
     assert claims[0].open.len() == 1
 }
+
+test "NULL is refused only where some version proves that it does harm" {
+    for (mine, grade, other, wanted, now) in [("never", "strict", "strict", "maybe", "strict"), ("never", "shown", "shown", "maybe", "strict"), ("never", "strict", "proved", "never", "shown"), ("never", "proved", "strict", "never", "proved"), ("maybe", "proved", "strict", "maybe", "proved")] {
+        let all: Vec<rules.Contracts> = [with_null(mine, grade), with_null("never", other)]
+        allow_unsettled(mut all)
+        let p = all[0].claims[0].params[0]
+        assert "${p.null} ${p.null_grade}" == "$wanted $now"
+    }
+}
+
+priv fn with_null(null: str, grade: str) -> rules.Contracts {
+    let c = claim("f", "proved", "anytime", "")
+    c.params = [rules.ParamClaim { name: "b", c_type: "Thing *", null: null.clone(), null_grade: grade.clone() }]
+    rules.Contracts { version: "1", claims: [move c], callbacks: [], modes: Map.new() }
+}

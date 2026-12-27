@@ -1,0 +1,379 @@
+/// Which pointers are good for as long as the process lives.
+///
+/// Two kinds of memory are: constants, and what the server maps when it starts and keeps the address of in a variable. A place
+/// holds such a pointer if everything that is ever stored there is one, so `GetPGProcByNumber` returns one because
+/// `PROC_HDR.allProcs` was carved out of the shared memory. A variable that a function fills again at each call is not enough:
+/// `timestamptz_to_str` returns memory that nobody frees, but it does not keep what it holds.
+namespace analyze
+
+/// Where a pointer comes from, as one function sees it. An address inside an object counts as the object.
+@derive(std.Eq)
+pub enum Source {
+    Nothing
+    Param(u64)
+    /// The result of the call at this instruction.
+    Call(u64)
+    /// The address of a constant, or what was read from it.
+    Constant { name: str, read: bool }
+    /// What a member or a variable holds, as in `linked.blood`.
+    Place(str)
+    Unknown
+}
+
+/// The pointers that a function hands on: its result, what it stores and where, and its arguments by call and position.
+pub struct Handed {
+    pub result: Vec<Source> = []
+    pub stored: Vec<(Vec<str>, Vec<Source>)> = []
+    pub args: Map<(u64, u64), Vec<Source>> = Map.new()
+    /// The parameters through which it stores a pointer without a word about the struct, as `*to = x` does.
+    pub fills: Vec<u64> = []
+    /// The arguments that can be the address of a whole struct, or of its first member, and not of another one.
+    pub starts: Set<(u64, u64)> = Set.new()
+}
+
+/// How long a pointer is good, and whether what it points at can change.
+@derive(std.Eq, Copy)
+pub enum Good { Unsure, Shared, Fixed }
+
+fn lesser(a: Good, b: Good) -> Good { if a == .Unsure || b == .Unsure { .Unsure } else if a == .Shared || b == .Shared { .Shared } else { .Fixed } }
+
+/// What gives out memory that belongs to the process as a whole. The server maps it once and unmaps it when it ends.
+const MAPPERS: str = "mmap shmat"
+
+/// The name of a variable for the whole server: one that only its file knows has the file in it.
+fn variable_key(m: Module, name: str) -> str { let plain = plain_name(name, 0, name.len()); if m.own.contains(name) { "$plain ${m.source}" } else { plain } }
+
+/// The constant that an address lies in, or that it was read from.
+priv fn Flow.constant_below(f: Flow, m: Module, address: str) -> Option<str> {
+    let found = ""
+    let seen: Set<str> = Set.new()
+    let queue: Vec<str> = [address.clone()]
+    while (try queue.pop()).ok() is .Some(at) {
+        if !seen.insert(at.clone()) { continue }
+        let name = variable_in_text(at)
+        if name != "" {
+            if !m.constants.contains(name) || found != "" && found != name { return .None }
+            found = name
+            continue
+        }
+        let .Some(i) = f.body.definitions.lookup(at) else { return .None }
+        let op = op_of(f.body.instructions[i].text).to_owned()
+        if op.starts_with("getelementptr ") || op.starts_with("load ptr, ") { queue.push(arg_value(rules.split_args(op)[1])) }
+        else if op.starts_with("phi ") { for (_, x) in phi_inputs(op) { queue.push(x.clone()) } }
+        else { return .None }
+    }
+    if found == "" { .None } else { .Some(found) }
+}
+
+/// The variable in `@x` or in `getelementptr (i8, ptr @x, i64 8)`, or "".
+priv fn variable_in_text(value: str) -> str {
+    if value.starts_with("@") { return value.clone() }
+    let at = std.text.find_sub_in(value, 0, value.len(), "ptr @") ?? value.len()
+    if !value.starts_with("getelementptr ") || at == value.len() { "" } else { value[at + 4..name_end(value, at + 4)].clone() }
+}
+
+fn Flow.origins(f: Flow, m: Module, mut g: Graph, value: str) -> Vec<Source> {
+    let out: Vec<Source> = []
+    let seen: Set<str> = Set.new()
+    let queue: Vec<str> = [value.clone()]
+    while (try queue.pop()).ok() is .Some(v) {
+        if !seen.insert(v.clone()) { continue }
+        let next: Source = .Unknown
+        let name = variable_in_text(v)
+        // `MAP_FAILED` is no memory at all.
+        if v == "null" || v == "0" || v.starts_with("inttoptr (i64 ") { next = .Nothing }
+        else if name != "" { if m.constants.contains(name) || m.functions.contains(name) { next = .Constant { name: variable_key(m, name), read: false } } }
+        else if f.body.parts.lookup(v) is .Some(p) { next = .Param(p) }
+        else if f.body.definitions.lookup(v) is .Some(at) {
+            let text = f.body.instructions[at].text
+            let op = op_of(text).to_owned()
+            if op.starts_with("phi ") { for (_, x) in phi_inputs(op) { queue.push(x.clone()) }; continue }
+            else if op.starts_with("select ") { let args = rules.split_args(op); queue.push(arg_value(args[1])); queue.push(arg_value(args[2])); continue }
+            else if op.starts_with("getelementptr ") { queue.push(arg_value(rules.split_args(op)[1])); continue }
+            else if op.starts_with("freeze ") || op.starts_with("inttoptr ") || op.starts_with("ptrtoint ") { queue.push(converted(op)); continue }
+            else if op.starts_with("add ") || op.starts_with("and ") {
+                // How `MAXALIGN` moves a pointer.
+                let args = rules.split_args(op)
+                if !arg_value(args[1]).starts_with("%") { queue.push(arg_value(args[0])); continue }
+            } else if op.starts_with("load ptr, ") {
+                let address = arg_value(rules.split_args(op)[1])
+                if f.constant_below(m, address) is .Some(name) { next = .Constant { name: variable_key(m, name), read: true } }
+                else {
+                    let places = f.place_at(m, mut g, text, address)
+                    if !places.is_empty() && !places.contains(NOWHERE) { for p in places { let o: Source = .Place(p.clone()); if !out.contains(o) { out.push(o) } }; continue }
+                }
+            } else if parse_call(text) is .Some(_) { next = .Call(at) }
+        }
+        if !out.contains(next) { out.push(next) }
+    }
+    out
+}
+
+/// Notes in `f` which pointers it hands on, and in the graph the places whose address goes somewhere: anybody can write there.
+fn Flow.note_handed(f: Flow, m: Module, mut g: Graph, mut to: Function) {
+    for at in 0..f.body.instructions.len() {
+        let text = f.body.instructions[at].text
+        let op = op_of(text).to_owned()
+        if op.starts_with("load ") || op.starts_with("store ") { f.note_leads(m, mut g, text, arg_value(rules.split_args(op)[1])) }
+        if op.starts_with("ptrtoint ") { f.note_loose(m, mut g, converted(op)) }
+        if text.starts_with("  ret ptr ") { f.note_loose(m, mut g, rules.split_args(text)[0]) }
+        if text.starts_with("  ret ptr ") { for o in f.origins(m, mut g, arg_value(rules.split_args(text)[0])) { if !to.handed.result.contains(o) { to.handed.result.push(o.clone()) } } }
+        else if text.starts_with("  store ptr ") {
+            let sides = rules.split_args(text)
+            f.note_loose(m, mut g, sides[0])
+            let into = f.place_at(m, mut g, text, arg_value(sides[1]))
+            if into.contains(NOWHERE) && !sides[0].ends_with(" null") {
+                for o in f.origins(m, mut g, arg_value(sides[1])) { if o is .Param(p) && !to.handed.fills.contains(p) { to.handed.fills.push(p) } }
+            }
+            to.handed.stored.push((move into, f.origins(m, mut g, arg_value(sides[0]))))
+        } else if parse_call(text) is .Some(call) {
+            if call.callee is .Named(n) && n.starts_with("llvm.") {
+                if (n.starts_with("llvm.memcpy") || n.starts_with("llvm.memmove")) && !call.args.is_empty() { f.note_loose(m, mut g, call.args[0]) }
+                continue
+            }
+            for i in 0..call.args.len() {
+                if !call.args[i].starts_with("ptr ") { continue }
+                let value = arg_value(call.args[i])
+                f.note_loose(m, mut g, call.args[i])
+                to.handed.args.insert((at, i), f.origins(m, mut g, value))
+                if !f.merged(value).all({ v => f.is_further_in(v) }) { let _ = to.handed.starts.insert((at, i)) }
+            }
+        }
+    }
+}
+
+priv fn Flow.note_loose(f: Flow, m: Module, mut g: Graph, given: str) {
+    if std.text.find_sub_in(given, 0, given.len(), "getelementptr ") is .Some(from) {
+        // An address in a variable: of a member, if it is a struct.
+        let name = variable_in_text(given[from..given.len()].clone())
+        if name != "" { m.note_variable(mut g, name, number_after_last(given)) }
+        return
+    }
+    let value = arg_value(given)
+    for v in f.merged(if value == "" { given.clone() } else { value }) {
+        if v.starts_with("@") { m.note_variable(mut g, v, 0); continue }
+        let .Some(at) = f.body.definitions.lookup(v) else { continue }
+        if !op_of(f.body.instructions[at].text).starts_with("getelementptr ") { continue }
+        for p in f.place_at(m, mut g, "", v) { if p != NOWHERE { let _ = g.loose.insert(p.clone()) } }
+    }
+}
+
+/// Whether an address is some fixed number of bytes into what it was made from.
+priv fn Flow.is_further_in(f: Flow, address: str) -> bool {
+    let .Some(at) = f.body.definitions.lookup(address) else { return false }
+    let op = op_of(f.body.instructions[at].text).to_owned()
+    if !op.starts_with("getelementptr ") { return false }
+    let args = rules.split_args(op)
+    args.len() >= 3 && args[0].ends_with(" i8") && (std.num.parse_u64(arg_value(args[2])) ?? 0) > 0
+}
+
+/// Notes which struct is behind the pointer that `address` was made from, if that was read from a place.
+priv fn Flow.note_leads(f: Flow, m: Module, mut g: Graph, text: str, address: str) {
+    let into = f.place_at(m, mut g, text, address)
+    if !into.any({ p => p.starts_with("m ") }) { return }
+    for o in f.origins(m, mut g, address) {
+        if o is .Place(from) {
+            let known = g.leads.remove(from) ?? Set.new()
+            for p in into { if p.starts_with("m ") { let _ = known.insert(p.split_whitespace()[1].clone()) } }
+            g.leads.insert(from.clone(), move known)
+        }
+    }
+}
+
+/// The address `offset` bytes into a variable goes somewhere.
+priv fn Module.note_variable(m: Module, mut g: Graph, name: str, offset: u64) {
+    if m.constants.contains(name) || m.functions.contains(name) { return }
+    let _ = g.loose.insert("v ${plain_name(name, 0, name.len())}")
+    if m.member_in(m.defined.lookup(name) ?? "", offset) is .Some((of, at)) { let _ = g.loose.insert("m $of $at") }
+}
+
+/// The last number in `getelementptr inbounds (i8, ptr @x, i64 16)`.
+priv fn number_after_last(text: str) -> u64 {
+    let open = std.text.find_byte_in(text, 0, text.len(), '(')
+    if open == text.len() { return 0 }
+    let args = rules.split_args(text[open + 1..rules.bracket_end(text, open) - 1])
+    std.num.parse_u64(arg_value(args[args.len() - 1])) ?? 0
+}
+
+/// The names in an initial value, for what a constant leads to and what a variable starts with.
+fn names_in(m: Module, value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let .Some(next) = std.text.find_sub_in(value, at, value.len(), "ptr @") else { break }
+        let end = name_end(value, next + 4)
+        out.push(variable_key(m, value[next + 4..end].clone()))
+        at = end
+    }
+    out
+}
+
+fn Graph.note_starts(mut g: Graph, m: Module) {
+    for name in m.functions.items_view() { let _ = g.code.insert(variable_key(m, name)) }
+    m.first_structs(mut g.firsts)
+    for (name, value) in m.starts {
+        let all = names_in(m, value)
+        let fixed = m.constants.contains(name)
+        // Whoever finds a variable's address in a table can set it, as the server does for its settings.
+        for n in all { if !m.constants.contains("@${n.split(" ")[0]}") && !g.code.contains(n) { let _ = g.loose.insert("v ${n.split(" ")[0]}") } }
+        if fixed && !all.is_empty() { g.led_to.insert(variable_key(m, name), all.clone()) }
+        // Members of a constant struct hold what they start with, like those of any other.
+        let plain = "v ${plain_name(name, 0, name.len())}"
+        if value.starts_with("ptr ") && !fixed { let known = g.starts.remove(plain) ?? []; for n in all { known.push(n.clone()) }; g.starts.insert(plain.clone(), move known); continue }
+        let found: Vec<Entry> = []
+        table_entries(m, value, mut found)
+        for e in found { if e.symbol != "null" { let place = "m ${e.of} ${e.offset}"; let known = g.starts.remove(place) ?? []; known.push(variable_key(m, e.symbol)); g.starts.insert(place, move known) } }
+    }
+}
+
+/// For each function how good its result is, apart from the arguments that it hands back, and which those are.
+pub struct Lasting { pub results: Vec<Good> = [], pub passes: Vec<Vec<u64>> = [] }
+
+pub fn Graph.lasting(g: Graph, members: Map<str, Vec<str>>) -> Lasting {
+    let count = g.functions.len()
+    let out = Lasting { results: [.Fixed for _ in 0..count], passes: [[] for _ in 0..count] }
+    let mappers: Set<u64> = Set.new()
+    for name in MAPPERS.split_whitespace() { if g.find(name) is .Some(id) && !g.functions[id].defined { mappers.insert(id) } }
+    // A constant that leads to a variable is no better than that.
+    let leaky: Set<str> = Set.new()
+    let more = true
+    while more {
+        more = false
+        g.led_to.for_each { name, all => if !leaky.contains(name) && all.any({ n => leaky.contains(n) || !g.fixed.contains(n) && !g.code.contains(n) }) { leaky.insert(name.clone()); more = true } }
+    }
+    let places: Map<str, Good> = Map.new()
+    for f in g.functions { for (into, _) in f.handed.stored { for p in into { places.insert(settled(p, members), .Fixed) } } }
+    g.starts.for_each { place, names => places.insert(settled(place, members), if names.any({ n => leaky.contains(n) || !g.fixed.contains(n) && !g.code.contains(n) }) { Good.Unsure } else { places.lookup(settled(place, members)) ?? .Fixed }) }
+    let called_so = g.names_of(members)
+    let alike: Vec<Member> = []
+    for p in places.keys_view() {
+        let words = p.split_whitespace()
+        if words[0] == "m" { alike.push(Member { place: p.clone(), offset: std.num.parse_u64(words[2]) ?? 0, names: called_so.lookup(p) ?? [] }) }
+    }
+    for p in g.loose.items_view() { for q in same_member(settled(p, members), alike) { places.insert(q.clone(), .Unsure) } }
+    // What each parameter is at worst, over all calls. Of a function whose address goes somewhere, not all calls are known.
+    let blind: Set<str> = Set.new()
+    g.puts_into.for_each { _, all => for w in all { let _ = blind.insert(w.clone()) } }
+    for f in g.functions { for x in f.sites { for a in x.args { for w in a.gives { let _ = blind.insert(w.clone()) } } } }
+    // A function that stores through a pointer to who knows what, also through one below it, can get the address of the first
+    // member of a struct, and that is the address of the struct.
+    let fills: Vec<Vec<u64>> = [f.handed.fills.clone() for f in g.functions]
+    more = true
+    while more {
+        more = false
+        for id in 0..count { for x in g.functions[id].sites { for a in x.args {
+            if !fills[x.to].contains(a.at) || !g.functions[id].handed.starts.contains((x.at, a.given)) { continue }
+            for o in g.functions[id].handed.args.lookup((x.at, a.given)) ?? [] { if o is .Param(p) && !fills[id].contains(p) { fills[id].push(p); more = true } }
+        } } }
+    }
+    let leads: Map<str, Set<str>> = Map.new()
+    g.leads.for_each { place, structs =>
+        let key = settled(place, members)
+        let known = leads.remove(key) ?? Set.new()
+        for x in structs.items_view() { let _ = known.insert(x.clone()) }
+        leads.insert(key, move known)
+    }
+    let at_risk: Set<str> = Set.new()
+    for id in 0..count { for x in g.functions[id].sites { for a in x.args {
+        if !fills[x.to].contains(a.at) || !g.functions[id].handed.starts.contains((x.at, a.given)) { continue }
+        for o in g.functions[id].handed.args.lookup((x.at, a.given)) ?? [] { if o is .Place(p) {
+            // `*` if nobody says what the place leads to.
+            if leads.get_view(settled(p, members)) is .Some(all) { for x in all.items_view() { let _ = at_risk.insert(x.clone()) } } else { let _ = at_risk.insert("*") }
+        } }
+    } } }
+    more = true
+    while more { more = false; g.firsts.for_each { outer, inner => if at_risk.contains(outer) && at_risk.insert(inner.clone()) { more = true } } }
+    for q in alike { if q.offset == 0 && (at_risk.contains("*") || at_risk.contains(q.place.split_whitespace()[1])) { places.insert(q.place.clone(), .Unsure) } }
+    let params: Vec<Vec<Good>> = [[if blind.contains("f $id") { Good.Unsure } else { .Fixed } for _ in g.functions[id].params] for id in 0..count]
+    let called: Vec<bool> = [false for _ in 0..count]
+    for f in g.functions { for s in f.sites { called[s.to] = true } }
+    for id in 0..count { if !called[id] { params[id] = [.Unsure for _ in g.functions[id].params] } }
+    let sites: Vec<Map<u64, u64>> = [Map.new() for _ in 0..count]
+    for id in 0..count { for i in 0..g.functions[id].sites.len() { sites[id].insert(g.functions[id].sites[i].at, i) } }
+    // What stands for a call through a pointer has no origins either.
+    for id in 0..count { if !g.functions[id].defined || g.functions[id].handed.result.is_empty() { out.results[id] = if mappers.contains(id) { .Shared } else { .Unsure } } }
+    let changed = true
+    while changed {
+        changed = false
+        for id in 0..count {
+            let f = g.functions[id]
+            if !f.defined { continue }
+            if f.returns_pointer {
+                let (now, passes) = g.goodness(id, f.handed.result, .None, out, places, leaky, members, sites[id])
+                let now = lesser(now, out.results[id])
+                if now != out.results[id] { out.results[id] = now; changed = true }
+                for p in passes { if !out.passes[id].contains(p) { out.passes[id].push(p); changed = true } }
+            }
+            for (into, what) in f.handed.stored {
+                let (now, _) = g.goodness(id, what, .Some(params[id].clone()), out, places, leaky, members, sites[id])
+                if now == .Fixed { continue }
+                for p in into { for key in same_member(settled(p, members), alike) { let old = places.lookup(key) ?? .Unsure; if lesser(old, now) != old { places.insert(key.clone(), lesser(old, now)); changed = true } } }
+            }
+            for s in f.sites { for a in 0..s.args.len() {
+                let at = s.args[a].at
+                if at >= params[s.to].len() || params[s.to][at] == .Unsure { continue }
+                let what: Option<Vec<Source>> = f.handed.args.lookup((s.at, s.args[a].given))
+                let now: Good = if what is .Some(list) { g.goodness(id, list, .Some(params[id].clone()), out, places, leaky, members, sites[id]).0 } else if s.args[a].constant == "null" { .Fixed } else { .Unsure }
+                if lesser(params[s.to][at], now) != params[s.to][at] { params[s.to][at] = lesser(params[s.to][at], now); changed = true }
+            } }
+        }
+    }
+    out
+}
+
+/// A member that a pointer is stored in, and what it is called, if anybody says.
+priv struct Member { place: str, offset: u64, names: Vec<str> }
+
+/// The names of each member: from the declarations, and from what clang calls its address.
+priv fn Graph.names_of(g: Graph, members: Map<str, Vec<str>>) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    members.for_each { member, owners => for o in owners {
+        let words = member.split_whitespace()
+        let key = "m $o ${words[1]}"
+        let known = out.remove(key) ?? []
+        add_place(mut known, words[0])
+        out.insert(key.clone(), move known)
+    } }
+    g.member_names.for_each { place, name => let known = out.remove(place) ?? []; add_place(mut known, name); out.insert(place.clone(), move known) }
+    out
+}
+
+/// The places that `place` can be. One with a name and an offset but no struct can be in each that has a member of that name,
+/// or one whose name nobody says. It can be in a struct inside the one that the offset is for, and is at a lower offset there.
+priv fn same_member(place: str, alike: Vec<Member>) -> Vec<str> {
+    let out: Vec<str> = [place.clone()]
+    if !place.starts_with("n ") { return out }
+    let words = place.split_whitespace()
+    let offset = std.num.parse_u64(words[2]) ?? 0
+    for q in alike { if q.offset <= offset && (q.names.is_empty() || q.names.contains(words[1])) { out.push(q.place.clone()) } }
+    out
+}
+
+/// How good a pointer from these origins is. If `params` is None, the parameters that it can be are listed instead.
+priv fn Graph.goodness(g: Graph, id: u64, from: Vec<Source>, params: Option<Vec<Good>>, so_far: Lasting, places: Map<str, Good>, leaky: Set<str>, members: Map<str, Vec<str>>, sites: Map<u64, u64>) -> (Good, Vec<u64>) {
+    let out: Good = .Fixed
+    let passes: Vec<u64> = []
+    let queue = from.clone()
+    let seen: Set<u64> = Set.new()
+    while (try queue.pop()).ok() is .Some(o) {
+        match o {
+            .Nothing => {},
+            .Param(p) => if params is .Some(known) { out = lesser(out, if p < known.len() { known[p] } else { .Unsure }) } else if !passes.contains(p) { passes.push(p) },
+            .Constant { name, read } => if read && leaky.contains(name) { out = .Unsure },
+            .Place(p) => out = lesser(out, places.lookup(settled(p, members)) ?? .Unsure),
+            .Call(at) => {
+                if !seen.insert(at) { continue }
+                let .Some(i) = sites.lookup(at) else { out = .Unsure; continue }
+                let s = g.functions[id].sites[i]
+                out = lesser(out, so_far.results[s.to])
+                for p in so_far.passes[s.to] {
+                    let .Some(a) = s.args.find_index({ x => x.at == p }) else { out = .Unsure; continue }
+                    if g.functions[id].handed.args.lookup((at, s.args[a].given)) is .Some(all) { for x in all { queue.push(x.clone()) } } else if s.args[a].constant != "null" { out = .Unsure }
+                }
+            },
+            .Unknown => out = .Unsure,
+        }
+        if out == .Unsure && params is .Some(_) { break }
+    }
+    (out, move passes)
+}

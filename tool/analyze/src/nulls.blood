@@ -1,0 +1,271 @@
+/// Which arguments can be NULL.
+///
+/// Each function is walked with one argument that is NULL, backwards from where that would matter: something is read or written
+/// through it, an assertion about it fails, or it goes to a function that does one of these. If a way gets there, NULL is trouble.
+/// If none does, and the pointer goes nowhere that nobody can look, NULL is fine. A way that needs another argument to be NULL too
+/// is the trouble of that one.
+namespace analyze
+
+/// What the library reads through whatever else it gets, by function and argument.
+const LIBRARY_READS: str = "strlen:0 strcmp:0 strcmp:1 strncmp:0 strncmp:1 strcpy:0 strcpy:1 strncpy:0 strncpy:1 strlcpy:0 strlcpy:1 strlcat:0 strlcat:1 strcat:0 strcat:1 strchr:0 strrchr:0 strstr:0 strstr:1 strdup:0 strcasecmp:0 strcasecmp:1 strncasecmp:0 strncasecmp:1 strspn:0 strspn:1 strcspn:0 strcspn:1 strpbrk:0 strpbrk:1 atoi:0 atol:0 atof:0 strtol:0 strtoul:0 strtoll:0 strtoull:0 strtod:0 strtof:0 fopen:0 fopen:1 popen:0 popen:1 opendir:0 open:0 mkdir:0 rmdir:0 unlink:0 rename:0 rename:1 stat:0 lstat:0 chdir:0 getenv:0 memcmp:0 memcmp:1 fclose:0 pclose:0 closedir:0 readdir:0 dlsym:1"
+/// It writes to these only if there is something to write to.
+const LIBRARY_MAY: str = "strtol:1 strtoul:1 strtoll:1 strtoull:1 strtod:1 strtof:1 free:0 time:0"
+
+pub struct NullWays {
+    /// For each function and argument the ways to trouble, with their conditions.
+    pub trips: Vec<Vec<Vec<Escape>>> = []
+    /// The same, together with the ways to where nobody knows what becomes of it.
+    pub loose: Vec<Vec<Vec<Escape>>> = []
+    /// The ways to where it is stored: whether NULL is fine there is for those to say who read it later. See `stored.blood`.
+    pub stored: Vec<Vec<Vec<Escape>>> = []
+    /// Whether the result can be the argument itself.
+    hands_back: Vec<Vec<bool>> = []
+    /// Whether the answer of the function says if the argument is NULL.
+    pub answers: Vec<Vec<bool>> = []
+    /// Whether the result can be NULL, for whatever reason.
+    empty: Vec<bool> = []
+}
+
+/// `x` where the arguments are `args`, and none of the results in `solid` is NULL.
+fn Terms.with_null(mut t: Terms, x: u64, args: Vec<u64>, solid: Set<u64>) -> u64 {
+    if x == UNNAMED { return x }
+    let y = t.given(x, args)
+    if y == UNNAMED || solid.is_empty() { return y }
+    t.change(y, { t, z => if t.nodes[z] is .Test { is, a, b, .. } && b == ZERO && solid.contains(a) && (is == .Eq || is == .Ne) { .New(if is == .Eq { FALSE } else { TRUE }) } else { .Same } })
+}
+
+/// Whether `x` can be the parameter `p`, one of the results in `same`, or a place in what one of them points at: `TRUE`, or the
+/// condition for one of several.
+priv fn Terms.can_be(mut t: Terms, x: u64, p: u64, same: Set<u64>) -> Option<u64> {
+    if x == UNNAMED { return .None }
+    let object = t.object(x)
+    if t.nodes[object] is .Param(q) { return if p == q { .Some(TRUE) } else { .None } }
+    let seen: Vec<u64> = []
+    let waiting: Vec<u64> = [object]
+    while (try waiting.pop()).ok() is .Some(y) {
+        if y == UNNAMED { continue }
+        let o = t.object(y)
+        if seen.contains(o) { continue }
+        seen.push(o)
+        match t.nodes[o] {
+            .Param(q) => if p == q { return .Some(t.test(.Eq, object, ZERO, 64)) },
+            .Choice { yes, no, .. } => { waiting.push(yes); waiting.push(no) },
+            .Value(_) => if same.contains(o) { return .Some(t.test(.Eq, object, ZERO, 64)) } else if t.joined.lookup(o) is .Some(all) { for z in all { waiting.push(z) } },
+            _ => {},
+        }
+    }
+    .None
+}
+
+/// Whether NULL is one of the things that a returned `x` can be. A result or a loaded pointer can.
+priv fn Terms.can_be_null(t: Terms, x: u64) -> bool {
+    if x == UNNAMED || x == ZERO { return true }
+    let seen: Vec<u64> = []
+    let waiting: Vec<u64> = [x]
+    while (try waiting.pop()).ok() is .Some(y) {
+        if y == UNNAMED || y == ZERO { return true }
+        if seen.contains(y) { continue }
+        seen.push(y)
+        match t.nodes[y] {
+            .Choice { yes, no, .. } => { waiting.push(yes); waiting.push(no) },
+            .Value(_) => if t.joined.lookup(y) is .Some(all) { for z in all { waiting.push(z) } } else { return true },
+            .Load { .. } | .Answer { .. } => return true,
+            _ => {},
+        }
+    }
+    false
+}
+
+fn Graph.find_null_ways(g: Graph, mut t: Terms, e: Effects, p: Pointees, all: Vec<Steps>, order: Vec<Vec<u64>>, groups: Vec<Vec<u64>>, calls: Vec<Vec<u64>>) -> NullWays {
+    let blank: Vec<Vec<Vec<Escape>>> = [[[] for _ in f.params] for f in g.functions]
+    let out = NullWays { trips: blank.clone(), loose: blank.clone(), stored: blank, hands_back: [[false for _ in f.params] for f in g.functions], answers: [[false for _ in f.params] for f in g.functions], empty: [f.returns_pointer for f in g.functions] }
+    let nothing: Vec<Vec<Escape>> = [[] for _ in all]
+    let none = t.list([])
+    let library: Map<(u64, u64), bool> = Map.new()
+    for (list, reads) in [(LIBRARY_READS, true), (LIBRARY_MAY, false)] { for x in list.split_whitespace() {
+        let parts = x.split(":")
+        if g.find(parts[0]) is .Some(function) && (try std.num.parse_u64(parts[1])).ok() is .Some(at) { library.insert((function, at), reads) }
+    } }
+    for id in 0..all.len() { if e.kinds[id] == .Inside && !order[id].is_empty() { out.empty[id] = g.functions[id].returns_pointer && order[id].any({ b => if all[id].blocks[b].exit is .Return(x) { t.can_be_null(x) } else { false } }) } }
+    let everywhere: Escape = Escape { guards: none, to: 0, line: 0 }
+    for id in 0..all.len() { if e.kinds[id] != .Inside || order[id].is_empty() { out.loose[id] = [[Escape { to: id, ..everywhere }] for _ in g.functions[id].params] } }
+    for id in 0..all.len() { for b in order[id] { if all[id].blocks[b].exit is .Return(x) && x != UNNAMED { for q in 0..g.functions[id].params.len() {
+        let is = t.param(q)
+        let no = t.test(.Eq, is, ZERO, 64)
+        if t.speaks_of(x, no) || t.speaks_of(x, t.not(no)) { out.answers[id][q] = true }
+    } } } }
+    for group in groups {
+        let circular = group.len() > 1 || calls[group[0]].contains(group[0])
+        let waiting = [id for id in group if e.kinds[id] == .Inside && !order[id].is_empty()]
+        let turns: u64 = 0
+        while !waiting.is_empty() {
+            turns += 1
+            let changed: Set<u64> = Set.new()
+            for id in waiting {
+                let count = g.functions[id].params.len()
+                for q in 0..count {
+                    let args = [if i == q { ZERO } else { t.param(i) } for i in 0..count]
+                    let (trouble, open, put, back, solid) = g.null_events(mut t, e, out, library, p, id, q, all[id], order[id])
+                    if back && !out.hands_back[id][q] { out.hands_back[id][q] = true; changed.insert(id) }
+                    let trips = if trouble.is_empty() { [] } else { g.null_ways(mut t, e, p, nothing, id, all[id], order[id], .Null(trouble.clone(), args.clone(), solid.clone())) }
+                    let stored = if put.is_empty() || !trips.is_empty() { [] } else { g.null_ways(mut t, e, p, nothing, id, all[id], order[id], .Null(move put, args.clone(), solid.clone())) }
+                    // Whoever gets into trouble need not be asked for more.
+                    let loose = if open.is_empty() || !trips.is_empty() { trips.clone() } else { g.null_ways(mut t, e, p, nothing, id, all[id], order[id], .Null(move open, move args, move solid)) }
+                    if turns > MOST_TURNS {
+                        if !stored.is_empty() { stored = [Escape { guards: none, ..stored[0] }] }
+                        if !trips.is_empty() { trips = [Escape { guards: none, ..trips[0] }] }
+                        if !loose.is_empty() { loose = [Escape { guards: none, ..loose[0] }] }
+                    }
+                    if !same_escapes(trips, out.trips[id][q]) || !same_escapes(loose, out.loose[id][q]) || !same_escapes(stored, out.stored[id][q]) { changed.insert(id); out.trips[id][q] = move trips; out.loose[id][q] = move loose; out.stored[id][q] = move stored }
+                }
+            }
+            if !circular { break }
+            waiting = [id for id in group if e.kinds[id] == .Inside && !order[id].is_empty() && calls[id].any({ to => changed.contains(to) })]
+        }
+    }
+    out
+}
+
+priv fn Graph.null_ways(g: Graph, mut t: Terms, e: Effects, p: Pointees, nothing: Vec<Vec<Escape>>, id: u64, s: Steps, order: Vec<u64>, goal: Goal) -> Vec<Escape> {
+    let found = [for_callers(mut t, x) for x in escapes_of(g, mut t, e, p, nothing, [], [], id, s, order, goal)]
+    let out: Vec<Escape> = []
+    for x in found {
+        let guards = t.lists[x.guards].clone()
+        if goal is .Null(_, args, solid) { guards = [t.with_null(y, args, solid) for y in guards] }
+        if possible(mut t, guards) is .Some(y) { out.push(Escape { guards: y, called: UNNAMED, ..x }) }
+    }
+    few_escapes(mut t, out)
+}
+
+/// Where NULL in the argument `q` is trouble, where nobody knows, and whether the result can be the argument.
+priv fn Graph.null_events(g: Graph, mut t: Terms, e: Effects, so_far: NullWays, library: Map<(u64, u64), bool>, p: Pointees, id: u64, q: u64, s: Steps, order: Vec<u64>) -> (Vec<(u64, u64, u64, u64, u64)>, Vec<(u64, u64, u64, u64, u64)>, Vec<(u64, u64, u64, u64, u64)>, bool, Set<u64>) {
+    let trouble: Vec<(u64, u64, u64, u64, u64)> = []
+    let open: Vec<(u64, u64, u64, u64, u64)> = []
+    let put: Vec<(u64, u64, u64, u64, u64)> = []
+    let back = false
+    let itself = t.param(q)
+    // The results that can be the argument, and those that may be NULL because it is.
+    let (same, after, solid): (Set<u64>, Set<u64>, Set<u64>) = (Set.new(), Set.new(), Set.new())
+    // Those that are NULL whenever it is.
+    let hollow: Set<u64> = Set.new()
+    loop {
+        let more = false
+        for b in order { for m in s.blocks[b].moves {
+            let .Call { to, function, args, .. } = m else { continue }
+            if to == NO_VALUE || !g.functions[function].returns_pointer { continue }
+            let result = t.value(to)
+            if function < p.never_null.len() && p.never_null[function] { solid.insert(result) }
+            for a in 0..args.len() {
+                let is = t.can_be(args[a], q, same) is .Some(_)
+                if !is && !(t.can_be(args[a], q, after) is .Some(_)) { continue }
+                let itself = a < so_far.hands_back[function].len() && so_far.hands_back[function][a]
+                if is && itself && same.insert(result) { more = true }
+                if (itself || so_far.empty[function]) && after.insert(result) { more = true }
+                let follows = itself || g.functions[function].hollow.len() > a && g.functions[function].hollow[a]
+                if follows && (is || t.can_be(args[a], q, hollow) is .Some(_)) && hollow.insert(result) { more = true }
+            }
+        } }
+        if !more { break }
+    }
+    let sites: Map<u64, u64> = Map.new()
+    for k in 0..g.functions[id].sites.len() { sites.insert(g.functions[id].sites[k].at, k) }
+    for b in order {
+        match s.blocks[b].exit {
+            .Return(x) => {
+                if t.can_be(x, q, same) is .Some(_) { back = true }
+                // A little above NULL there is nothing.
+                if x != UNNAMED && x != itself && t.object(x) == itself { let none = t.list([]); trouble.push((b, s.blocks[b].moves.len(), 0, none, id)) }
+            },
+            // An assertion that says something about the argument.
+            .Fork { on, yes, no, .. } => if on != UNNAMED && t.speaks_of(on, itself) { for (to, is) in [(yes, true), (no, false)] { if s.blocks[to].exit is .Fail { line, .. } {
+                let when = if is { on } else { t.not(on) }
+                let l = t.list([when])
+                trouble.push((b, s.blocks[b].moves.len(), line, l, id))
+            } } },
+            _ => {},
+        }
+        for x in s.blocks[b].pointers { if t.can_be(x.1, q, same) is .Some(when) { let l = t.list([when]); trouble.push((b, x.0, 0, l, id)) } else if t.can_be(x.1, q, after) is .Some(when) { let l = t.list([when]); open.push((b, x.0, 0, l, id)) } }
+        for i in 0..s.blocks[b].moves.len() {
+            let through: Vec<(u64, u64)> = []
+            match s.blocks[b].moves[i] {
+                .Load { at, .. } => through.push((at, TRUE)),
+                .Store { at, is, .. } => { through.push((at, TRUE)); if t.can_be(is, q, hollow) is .Some(when) { let l = t.list([when]); put.push((b, i, 0, l, id)) } else if t.can_be(is, q, after) is .Some(when) { let l = t.list([when]); open.push((b, i, 0, l, id)) } },
+                .Fill { at, from, size, .. } => { let some = if size == UNNAMED { UNNAMED } else { let no = t.test(.Eq, size, ZERO, 64); t.not(no) }; through.push((at, some)); through.push((from, some)) },
+                .Call { function, args, line, site, .. } => {
+                    for a in 0..args.len() {
+                        // Trouble with a result that is NULL for some other reason is not the fault of this argument.
+                        if t.can_be(args[a], q, after) is .Some(when) && !(t.can_be(args[a], q, same) is .Some(_)) {
+                            if e.kinds[function] != .Inside || a >= so_far.loose[function].len() || !so_far.loose[function][a].is_empty() || !so_far.stored[function][a].is_empty() { let l = t.list([when]); open.push((b, i, line, l, function)) }
+                            continue
+                        }
+                        let .Some(when) = t.can_be(args[a], q, same) else { continue }
+                        let l = t.list([when])
+                        if library.lookup((function, a)) is .Some(reads) { if reads { trouble.push((b, i, line, l, function)) }; continue }
+                        if e.kinds[function] != .Inside || a >= so_far.trips[function].len() { open.push((b, i, line, l, function)); continue }
+                        for (kind, known) in [(0u64, so_far.trips[function][a].clone()), (1u64, so_far.loose[function][a].clone()), (2u64, so_far.stored[function][a].clone())] { for x in known {
+                            let guards = [if y == UNNAMED { y } else { t.given(y, args) } for y in t.lists[x.guards].clone()]
+                            guards.push(when)
+                            let l = t.list(guards)
+                            if kind == 0 { trouble.push((b, i, line, l, x.to)) } else if kind == 1 { open.push((b, i, line, l, x.to)) } else { put.push((b, i, line, l, x.to)) }
+                        } }
+                    }
+                    // What a function with "..." gets beyond its parameters is not among the arguments.
+                    if sites.lookup(site) is .Some(k) { for a in g.functions[id].sites[k].args { if a.at >= args.len() && a.made_of.any({ r => r.root == Root.Param(q) }) { let none = t.list([]); open.push((b, i, line, none, function)) } } }
+                },
+                _ => {},
+            }
+            for (at, some) in through {
+                if t.can_be(at, q, same) is .Some(when) { let l = t.list([when, some]); trouble.push((b, i, 0, l, id)) }
+                else if t.can_be(at, q, after) is .Some(when) { let l = t.list([when, some]); open.push((b, i, 0, l, id)) }
+            }
+        }
+    }
+    for v in trouble { open.push(v) }
+    (move trouble, move open, move put, back, move solid)
+}
+
+/// What the walk says about NULL in one argument.
+pub enum NullWay {
+    /// A call gets into trouble with it, and its arguments do not show when it does not.
+    Trips
+    /// Only if all conditions of one of these lists hold.
+    TripsIf(Vec<Vec<str>>)
+    /// It is stored, and that is all.
+    Stored
+    Fine
+    Unknown
+}
+
+pub fn Graph.null_way(g: Graph, id: u64, p: u64) -> NullWay {
+    if id >= g.null_ways.trips.len() || p >= g.null_ways.trips[id].len() { return .Unknown }
+    let trips = g.null_ways.trips[id][p]
+    if !trips.is_empty() {
+        let out: Vec<Vec<str>> = []
+        for x in trips {
+            // What the arguments do not show is left out, so that the rest holds more often.
+            let words: Vec<str> = []
+            for y in g.terms.lists[x.guards] { if g.terms.about[y] { if g.said(id, y) is .Some(said) { words.push(said) } } }
+            if words.is_empty() { return .Trips }
+            words.sort()
+            if !out.contains(words) { out.push(words) }
+        }
+        return .TripsIf(move out)
+    }
+    if !g.null_ways.loose[id][p].is_empty() { return .Unknown }
+    if g.null_ways.stored[id][p].is_empty() { .Fine } else { .Stored }
+}
+
+/// What NULL in each argument leads to, for `--evidence`.
+pub fn Graph.null_ways_in_words(g: Graph, id: u64) -> str {
+    let out = ""
+    if id >= g.null_ways.trips.len() { return out }
+    for q in 0..g.functions[id].params.len() {
+        if !g.functions[id].pointers[q] { continue }
+        let (trips, loose) = (g.null_ways.trips[id][q].clone(), g.null_ways.loose[id][q].clone())
+        let stored = g.null_ways.stored[id][q].clone()
+        let list = if !trips.is_empty() { trips } else if !loose.is_empty() { loose } else { stored }
+        let ways = [{ let when = [g.said(id, y) ?? "(something)" for y in g.terms.lists[x.guards]]; "[${if x.to < g.functions.len() { g.functions[x.to].name } else { "?" }}] line ${x.line}${if when.is_empty() { "" } else { " if ${std.text.join(when, " and ")}" }}" } for x in list]
+        out.push("  NULL in ${g.functions[id].params[q]}: ${if !trips.is_empty() { "trouble, " } else if !loose.is_empty() { "nobody knows, " } else if !stored.is_empty() { "stored, " } else { "fine" }}${std.text.join(ways, "; or ")}\n")
+    }
+    out
+}

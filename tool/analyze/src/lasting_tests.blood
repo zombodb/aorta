@@ -1,0 +1,173 @@
+namespace analyze
+
+/// Made by clang from C such as `segment = mmap(..); head = (Head *) segment; head->all = segment + 64;`, where `other` calls
+/// `fill(&head->spare)` and `fill(&outer.in.next)`, and a table has the address of `listed`.
+const KEEPS: str = """
+source_filename = "src/backend/a.c"
+%struct.Outer = type { i64, %struct.Inner }
+%struct.Inner = type { i32, ptr }
+@segment = internal global ptr null, align 8
+@head = internal global ptr null, align 8
+@outer = internal global %struct.Outer zeroinitializer, align 8
+@reusable = internal global ptr null, align 8
+@names = internal constant [2 x ptr] [ptr @.str, ptr @.str.1], align 8
+@kinds = internal global [1 x ptr] [ptr @listed], align 8
+@listed = global ptr null, align 8
+@setting = common global ptr null, align 8
+@.str = private constant [4 x i8] c"one\00", align 1
+@.str.1 = private constant [4 x i8] c"two\00", align 1
+define void @start() {
+entry:
+  %call = tail call ptr @mmap(ptr null, i64 100, i32 3, i32 1, i32 -1, i64 0)
+  store ptr %call, ptr @segment, align 8, !tbaa !6
+  store ptr %call, ptr @head, align 8, !tbaa !6
+  %add.ptr = getelementptr i8, ptr %call, i64 64
+  store ptr %add.ptr, ptr %call, align 8, !tbaa !10
+  %add.ptr1 = getelementptr i8, ptr %call, i64 80
+  %spare = getelementptr i8, ptr %call, i64 8
+  store ptr %add.ptr1, ptr %spare, align 8, !tbaa !12
+  store ptr %call, ptr getelementptr inbounds (i8, ptr @outer, i64 16), align 8, !tbaa !13
+  ret void
+}
+declare ptr @mmap(ptr noundef, i64 noundef, i32 noundef, i32 noundef, i32 noundef, i64 noundef)
+define void @other() {
+entry:
+  %0 = load ptr, ptr @head, align 8, !tbaa !6
+  %spare = getelementptr i8, ptr %0, i64 8
+  tail call void @fill(ptr %spare)
+  tail call void @fill(ptr getelementptr inbounds (i8, ptr @outer, i64 16))
+  %call = tail call dereferenceable_or_null(3) ptr @malloc(i64 3)
+  store ptr %call, ptr @reusable, align 8, !tbaa !6
+  ret void
+}
+define internal void @fill(ptr %to) {
+entry:
+  %call = tail call dereferenceable_or_null(8) ptr @malloc(i64 8)
+  store ptr %call, ptr %to, align 8, !tbaa !6
+  ret void
+}
+declare noalias ptr @malloc(i64 noundef)
+define ptr @whole() {
+entry:
+  %0 = load ptr, ptr @head, align 8, !tbaa !6
+  %1 = load ptr, ptr %0, align 8, !tbaa !10
+  ret ptr %1
+}
+define ptr @part(i32 %i) {
+entry:
+  %0 = load ptr, ptr @head, align 8, !tbaa !6
+  %1 = load ptr, ptr %0, align 8, !tbaa !10
+  %mul = shl nsw i32 %i, 3
+  %idx.ext = sext i32 %mul to i64
+  %add.ptr = getelementptr i8, ptr %1, i64 %idx.ext
+  ret ptr %add.ptr
+}
+define ptr @spare() {
+entry:
+  %0 = load ptr, ptr @head, align 8, !tbaa !6
+  %spare = getelementptr i8, ptr %0, i64 8
+  %1 = load ptr, ptr %spare, align 8, !tbaa !12
+  ret ptr %1
+}
+define ptr @nested(ptr %in) {
+entry:
+  %next = getelementptr i8, ptr %in, i64 8
+  %0 = load ptr, ptr %next, align 8, !tbaa !18
+  ret ptr %0
+}
+define ptr @name(i32 %i) {
+entry:
+  %idxprom = sext i32 %i to i64
+  %arrayidx = getelementptr [2 x ptr], ptr @names, i64 0, i64 %idxprom
+  %0 = load ptr, ptr %arrayidx, align 8, !tbaa !6
+  ret ptr %0
+}
+define ptr @again() {
+entry:
+  %0 = load ptr, ptr @reusable, align 8, !tbaa !6
+  ret ptr %0
+}
+define ptr @or_mine(i32 %i, ptr %mine) {
+entry:
+  %tobool.not = icmp eq i32 %i, 0
+  br i1 %tobool.not, label %cond.end, label %cond.true
+cond.true:
+  %0 = load ptr, ptr @head, align 8, !tbaa !6
+  %1 = load ptr, ptr %0, align 8, !tbaa !10
+  br label %cond.end
+cond.end:
+  %cond = phi ptr [ %1, %cond.true ], [ %mine, %entry ]
+  ret ptr %cond
+}
+define void @set(i32 %i, ptr %to) {
+entry:
+  store ptr %to, ptr @setting, align 8, !tbaa !6
+  ret void
+}
+define void @set_first() {
+entry:
+  store ptr null, ptr @setting, align 8, !tbaa !6
+  ret void
+}
+define ptr @setting_of() {
+entry:
+  %0 = load ptr, ptr @setting, align 8, !tbaa !6
+  ret ptr %0
+}
+define ptr @listed_one() {
+entry:
+  %0 = load ptr, ptr @listed, align 8, !tbaa !6
+  ret ptr %0
+}
+!0 = !{i32 2, !"SDK Version", [2 x i32] [i32 26, i32 0]}
+!1 = !{i32 1, !"wchar_size", i32 4}
+!2 = !{i32 8, !"PIC Level", i32 2}
+!3 = !{i32 7, !"uwtable", i32 1}
+!4 = !{i32 7, !"frame-pointer", i32 1}
+!5 = !{!"Apple clang version 17.0.0 (clang-1700.6.3.2)"}
+!6 = !{!7, !7, i64 0}
+!7 = !{!"any pointer", !8, i64 0}
+!8 = !{!"omnipotent char", !9, i64 0}
+!9 = !{!"Simple C/C++ TBAA"}
+!10 = !{!11, !7, i64 0}
+!11 = !{!"Head", !7, i64 0, !7, i64 8, !7, i64 16}
+!12 = !{!11, !7, i64 8}
+!13 = !{!14, !7, i64 16}
+!14 = !{!"Outer", !15, i64 0, !16, i64 8}
+!15 = !{!"long", !8, i64 0}
+!16 = !{!"Inner", !17, i64 0, !7, i64 8}
+!17 = !{!"int", !8, i64 0}
+!18 = !{!16, !7, i64 8}
+"""
+
+priv fn lasting_in(text: str) -> str {
+    let g = Graph.new()
+    let members: Map<str, Vec<str>> = Map.new()
+    for (member, owner) in [("all 0", "Head"), ("spare 8", "Head"), ("tidied 16", "Head"), ("n 0", "Inner"), ("next 8", "Inner")] { members.insert(member.clone(), [owner.clone()]) }
+    g.add(Module.parse(text.clone()), false)
+    g.align()
+    g.link(members)
+    let all = g.lasting(members)
+    let out: Vec<str> = []
+    for id in 0..g.functions.len() {
+        let f = g.functions[id]
+        if !f.returns_pointer || !f.defined { continue }
+        let how = match all.results[id] { .Unsure => "unsure", .Shared => "shared", .Fixed => "fixed" }
+        out.push("${f.name} $how${if all.passes[id].is_empty() { "" } else { " or ${std.text.join([f.params[p].clone() for p in all.passes[id]], " ")}" }}")
+    }
+    std.text.join(out, ", ")
+}
+
+test "a pointer into what the server maps at the start is good for ever, unless something else can be stored in its place" {
+    // Something else is stored in `spare` and `next` through their addresses, in `setting` by a caller, in `listed` through a table, and in `reusable`.
+    assert lasting_in(KEEPS) == "whole shared, part shared, spare unsure, nested unsure, name fixed, again unsure, or_mine shared or mine, setting_of unsure, listed_one unsure"
+}
+
+test "memory of a call is not good for ever" {
+    assert lasting_in(KEEPS.replace("@mmap", "@mmop")).starts_with("whole unsure, part unsure,")
+}
+
+test "the address of a struct is that of its first member too" {
+    let first = "define void @first() {\n  %h = load ptr, ptr @head, align 8\n  call void @fill(ptr %h)\n  ret void\n}\n"
+    assert lasting_in(KEEPS.replace("define ptr @whole()", "${first}define ptr @whole()")).starts_with("whole unsure, part unsure,")
+}
