@@ -383,7 +383,8 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
             }
             continue
         }
-        if !f.defined { if outer.throws(f.name) is .Unknown | .Indirect { out.why[id] = .Some((id, 0, "is not in the source")) }; continue }
+        // A library knows no function of the server but those that somebody gave it, and whoever supplies one answers for it.
+        if !f.defined { if outer.throws(f.name) == .Indirect { out.why[id] = .Some((id, 0, "is not in the source")) }; continue }
         for s in f.sites { if s.to != INDIRECT { callers[s.to].push(id) } else { out.why[id] = .Some((id, s.line, "calls through a pointer")) } }
         let known = loads_of(mut t, e, returns, all[id], order[id])
         let asserts = false

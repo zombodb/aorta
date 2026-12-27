@@ -96,3 +96,12 @@ test "each way that NULL can take is followed to its end" {
     assert g.null_ways.answers[g.find("is_there") ?? 0][0]
     assert !g.null_ways.answers[g.find("same") ?? 0][0]
 }
+
+test "who asserts that a result is not NULL relies on that, and does not test it" {
+    for (failed, tested) in [("call void @ExceptionalCondition(ptr null, ptr null, i32 1)\n  unreachable", 0u64), ("ret i32 0", 1u64)] {
+        let g = Graph.new()
+        g.add(Module.parse("source_filename = \"src/backend/a.c\"\ndeclare void @ExceptionalCondition(ptr, ptr, i32)\ndeclare ptr @makes()\ndefine i32 @asks() {\n  %1 = call ptr @makes()\n  %2 = icmp eq ptr %1, null\n  br i1 %2, label %3, label %4\n\n3:\n  $failed\n\n4:\n  %5 = load i32, ptr %1, align 4\n  ret i32 %5\n}\n"), false)
+        let n = g.contracts().counts[g.find("makes") ?? 0]
+        assert n.tested == tested && n.untested == 1 - tested
+    }
+}

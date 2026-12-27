@@ -35,8 +35,10 @@ pub struct Fate {
     pub lasts: Vec<End> = []
     /// Everything after which something else can still happen to it.
     pub earlier: Vec<End> = []
-    /// Someone compares it with NULL or zero.
+    /// Someone compares it with NULL or zero, and has something to do if it is.
     pub tested: bool = false
+    /// Someone asserts that it is not, and so relies on that.
+    pub asserted: bool = false
     /// Someone reads through it.
     pub read: bool = false
     /// It is too complicated to follow, so `lasts` is not complete.
@@ -385,6 +387,12 @@ priv fn Touch.event(t: Touch, live: u64) -> End {
 /// Blocks looked at before a value counts as too complicated to follow.
 const MOST_STEPS: u64 = 5000
 
+/// Whether block `b` is where a failed assertion goes.
+priv fn Flow.is_assertion(f: Flow, b: u64) -> bool {
+    for i in f.first[b]..f.first[b + 1] { if f.body.instructions[i].text.contains("@ExceptionalCondition(") { return true } }
+    false
+}
+
 /// Follows the result of the call at `start` to the end of every path.
 pub fn Flow.fate(f: Flow, start: u64) -> Fate {
     let out = Fate {}
@@ -399,7 +407,10 @@ pub fn Flow.fate(f: Flow, start: u64) -> Fate {
     let touched: Vec<u64> = [start]
     for i in 0..n.names.len() {
         if n.whole[i] {
-            for edge in f.zero.lookup(n.names[i]) ?? [] { n.null_edges.insert(edge, (n.null_edges.lookup(edge) ?? 0) | 1u64 << i); out.tested = true }
+            for edge in f.zero.lookup(n.names[i]) ?? [] {
+                n.null_edges.insert(edge, (n.null_edges.lookup(edge) ?? 0) | 1u64 << i)
+                if f.is_assertion(edge.1) { out.asserted = true } else { out.tested = true }
+            }
         }
         touched.append_move(f.users.lookup(n.names[i]) ?? [])
     }

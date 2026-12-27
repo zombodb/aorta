@@ -8,7 +8,7 @@ cd tool && blood build analyze.main --release -o analyze.out
 ./analyze.out ~/pg/18.6 --why table_open --evidence table_open
 ```
 
-Each `TREE` is a source tree in which `./configure --enable-cassert` and `make` have run, with the server installed in a directory of it (`TREE/*/bin/pg_config`). Give all majors at once, because they settle each other's guesses. `rules/contracts.jsonl` holds on macOS arm64 and Linux x86-64: run it on Linux first, on trees that were built there, and then on the Mac with `--also` and the file from Linux. Several minors of one major become one contract that is safe on all of them; give the older first ([a new minor](../../rules/SKILL.md#a-new-minor-of-postgres)). Each function about which two minors differ gets a line.
+Each `TREE` is a source tree in which `./configure --enable-cassert` and `make` have run, with the server installed in a directory of it (`TREE/*/bin/pg_config`). Give all majors at once: the file holds them all. What is said of one major comes from its own source alone. Only whether a number gets a type of its own is decided for all of them. `rules/contracts.jsonl` holds on macOS arm64 and Linux x86-64: run it on Linux first, on trees that were built there, and then on the Mac with `--also` and the file from Linux. Several minors of one major become one contract that is safe on all of them; give the older first ([a new minor](../../rules/SKILL.md#a-new-minor-of-postgres)). Each function about which two minors differ gets a line.
 
 | Option | Does |
 |---|---|
@@ -152,8 +152,8 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `flow.blood` | Follows one function's values: where a result comes from, what happens to a call's result on each path. |
 | `contract.blood` | Spreads ownership, NULL, lifetime and state through the call graph, and counts what callers do. |
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
-| `doubts.blood` | Which kinds of functions a person should read although nothing is open, and `ends_nothing`, which takes that back for those that can free, close or give back nothing. |
-| `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, fails because of it, or gives back what was noted down as the transaction's, such as a lock. It runs after the contracts of the callbacks, which say what a function that nobody knows may need. What is not proved is `transaction`. |
+| `doubts.blood` | What is left to say of a version once all of it was looked at: which NULLs are allowed because nothing speaks against them, which beginnings have an end, which kinds of functions a person should read although nothing is open, and `ends_nothing`, which takes that back for those that can free, close or give back nothing. |
+| `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, fails because of it, or gives back what was noted down as the transaction's, such as a lock. A library without source needs none: it can only call what somebody gave it, and whoever supplies a function answers for it. It runs after the contracts of the callbacks, which say what a function that nobody knows may need. What is not proved is `transaction`. |
 | `critical.blood` | Says what stops a call in a critical section: it follows the assertions back through all ways of a function to its start, with the count of sections at one. |
 | `current.blood` | Finds which memory context is current after each function: the one before, one with a name, or nobody knows. `CurrentMemoryContext` is a variable like any other here. Code behind a pointer is taken to leave it alone; `--evidence MemoryContextSwitchTo` lists the functions called that way that may not. |
 | `nulls.blood` | Says what NULL in each argument leads to, and on what conditions. |
@@ -168,7 +168,6 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `check.blood` | Holds claims against every call in core, and withdraws guesses that it contradicts. |
 | `linked.blood` | Finds which functions a call through a pointer can reach, through members, globals and arguments. |
 | `callbacks.blood` | Works out the contract of each callback from its calls and its implementations. |
-| `agree.blood`, `agree_callbacks.blood` | Settle guesses between versions. |
 | `minors.blood` | Joins the minors of a major, and finds what an extension can link to in only one of them. |
 | `api.blood` | Joins that with the C declarations and grades it. |
 | `externals.blood` | What the C library and ICU can do. A function that is not listed counts as able to throw. |

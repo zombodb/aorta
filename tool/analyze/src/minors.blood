@@ -77,21 +77,22 @@ priv fn safe_on_both(old: rules.Contracts, new: rules.Contracts, mut said: Vec<s
     for i in 0..out.callbacks.len() { known.insert("${out.callbacks[i].callback} ${out.callbacks[i].c_type}", i) }
     for k in old.callbacks {
         let .Some(i) = known.lookup("${k.callback} ${k.c_type}") else { out.callbacks.push(k.clone()); continue }
-        let one: Vec<rules.CallbackClaim> = [out.callbacks[i].clone()]
-        if agree_callbacks(mut one, [[k.clone()]]) > 0 { said.push("${out.version}: ${k.callback}: a guarantee that one of them lacks") }
-        out.callbacks[i] = one[0].clone()
+        let one = rules.strictest_callback(out.callbacks[i], [out.callbacks[i].clone(), k.clone()])
+        if std.json.encode(one) != std.json.encode(out.callbacks[i]) { said.push("${out.version}: ${k.callback}: a guarantee that one of them lacks") }
+        out.callbacks[i] = move one
     }
     out.families = families.both(old.families, new.families)
     out
 }
+
+/// How much a grade counts.
+priv fn weight(grade: str) -> u64 { if grade == "proved" { 2 } else if grade == "shown" { 1 } else { 0 } }
 
 /// The first of `order` that one of the two says; `b` if neither does.
 priv fn either(a: str, b: str, order: Vec<str>) -> str { for o in order { if a == o || b == o { return o.clone() } }; b.clone() }
 /// What holds only if both say so is no better known than the weaker of the two.
 priv fn weaker(a: str, b: str) -> str { if weight(a) < weight(b) { a.clone() } else { b.clone() } }
 priv fn with_all(mut into: Vec<str>, more: Vec<str>) { for m in more { if !into.contains(m) { into.push(m.clone()) } } }
-/// The number in `LockBuffer 2 BUFFER_LOCK_EXCLUSIVE`; 0 for no demand.
-priv fn how_much(needs: str) -> u64 { let w = needs.split_whitespace(); if w.len() == 3 { std.num.parse_u64(w[1]) ?? 0 } else { 0 } }
 
 /// What is true of a function whether it behaves as in `a` or as in `b`, which have the same signature, and what the two differ in.
 priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
@@ -140,7 +141,7 @@ priv fn safer(a: rules.Claim, b: rules.Claim) -> (rules.Claim, Vec<str>) {
             differ.push("whether it ends ${p.name}")
             k.open.push("whether it ends ${p.name}")
         }
-        if x.needs != p.needs { differ.push("the lock on ${p.name}: ${x.needs}, ${p.needs}"); if how_much(x.needs) > how_much(p.needs) || p.needs == "" { p.needs = x.needs.clone(); p.needs_grade = x.needs_grade.clone() } }
+        if x.needs != p.needs { differ.push("the lock on ${p.name}: ${x.needs}, ${p.needs}"); if rules.how_much(x.needs) > rules.how_much(p.needs) || p.needs == "" { p.needs = x.needs.clone(); p.needs_grade = x.needs_grade.clone() } }
         if p.written == "" { p.written = x.written.clone() }
         if p.filled == "" { p.filled = x.filled.clone() }
         if x.changes is .Some(true) { p.changes = .Some(true) }
