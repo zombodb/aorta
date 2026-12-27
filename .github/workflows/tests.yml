@@ -74,7 +74,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: blood
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.aorta/blood
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tool/blood/**') }}
@@ -85,6 +86,12 @@ jobs:
           . tool/blood/pin
           echo "$HOME/.aorta/bin" >> "$GITHUB_PATH"
           echo "$HOME/.aorta/blood/$BLOOD_COMMIT" >> "$GITHUB_PATH"
+      # Now, so that it is kept also if a test fails.
+      - if: steps.blood.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.aorta/blood
+          key: ${{ steps.blood.outputs.cache-primary-key }}
       - run: blood pkg fetch && blood test
         working-directory: tool
       - run: aorta init 18

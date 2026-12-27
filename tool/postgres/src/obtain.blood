@@ -175,7 +175,8 @@ priv fn build(p: base.Paths, w: Wish, version: str, archive: str, home: str, cc:
     let jobs = if w.jobs == 0 { processors() } else { w.jobs }
     let log = "$home.log"
     tell("pg$version  building with $jobs jobs; this takes a minute or more. Log: $log")
-    let configure: Vec<str> = ["./configure"]
+    // Through `sh`, because macOS 15 looks for a program with a relative path before it changes the directory.
+    let configure: Vec<str> = ["sh", "./configure"]
     for f in configure_flags(home, w.release.major, w, icu) { configure.push(f.clone()) }
     if !cc.is_empty() { configure.push("CC=$cc") }
     std.sys.Fs.write_atomic(log, "")?
@@ -198,7 +199,7 @@ priv fn step(argv: Vec<str>, dir: str, log: str, version: str) needs { std.sys.H
     let r = std.sys.Process.run_status(c)?
     if r.status is .Code { code: 0 } { return }
     let text = std.sys.Fs.read_text(log) catch { _ => "" }
-    fail base.Stop { code: 1, why: "building Postgres $version failed at `${argv[0]}`. The end of $log:\n${last_lines(text, 12)}${hint(text)}" }
+    fail base.Stop { code: 1, why: "building Postgres $version failed at `${if argv[0] == "sh" { argv[1] } else { argv[0] }}`. The end of $log:\n${last_lines(text, 12)}${hint(text)}" }
 }
 /// What to do about the failures that everyone meets.
 pub fn hint(log: str) -> str {
