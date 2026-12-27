@@ -86,6 +86,8 @@ jobs:
           . tool/blood/pin
           echo "$HOME/.aorta/bin" >> "$GITHUB_PATH"
           echo "$HOME/.aorta/blood/$BLOOD_COMMIT" >> "$GITHUB_PATH"
+          # Some tests of the bindings run the aorta of the checkout.
+          mkdir -p .dev/bin && ln -s "$HOME/.aorta/bin/aorta" .dev/bin/aorta
       # Now, so that it is kept also if a test fails.
       - if: steps.blood.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
