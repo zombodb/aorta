@@ -8,7 +8,7 @@ priv fn blocks_checked(j: Job, i: postgres.Install, b: project.Bindings) -> Vec<
     let bindings: Vec<(str, str)> = []
     for f in base.files_in(dir)? { bindings.push(("$dir/$f", base.read("$dir/$f")?)) }
     let library = index.Names {}
-    library.read_map(index.library_map(dir, j.paths)?)
+    library.read_map(index.library_map(j.paths)?)
     let rules_in = base.above(j.paths.rules)
     let contracts = index.Contracts { inferred: base.read("$rules_in/contracts.jsonl")?, reviewed: base.read("$rules_in/reviewed.jsonl")? }
     index.blocks_in(own, bindings, library, contracts, i.major)
