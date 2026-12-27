@@ -65,6 +65,28 @@ An isolated test is not rolled back. `aorta.testing.session()` opens another con
 
 [`announce`](../examples/announce) tests `NOTIFY` this way, and [`expire`](../examples/expire) a background worker.
 
+## When the server crashes
+
+A mistake with a raw pointer ends the session's process. The report then says where, with the last call first, if the system has written that down:
+
+```text
+CRASHED  pg18  shop.totals_add_up   src/shop.blood:31
+  the backend died
+  stack   shop.price_at
+  stack   shop.total
+  stack   shop.totals_add_up
+```
+
+`aorta run` and `aorta connect` print the same when psql ends. These are the first six functions of extensions, also of `aorta`, without Blood's own library. A release has fewer, because functions are compiled into their callers.
+
+| | |
+|---|---|
+| macOS | Writes a report within a second. aorta waits up to 2 seconds for it. After 25 reports on `postgres` macOS writes hardly any for some hours. For a crash like an earlier one aorta then shows the stack of the earlier report, and says so. For another there may be no stack |
+| Linux with `systemd-coredump` | aorta asks `coredumpctl`, and waits up to 5 seconds |
+| Other Linux | There must be a core file, and `gdb` or `lldb` to read it. Run `ulimit -c unlimited` in the shell that starts the server: for `aorta run`, first `aorta stop`. A core file takes 150 MB or more. aorta finds it in the server's data directory, where `kernel.core_pattern` puts it, or where Ubuntu's `apport` does, and deletes none outside `.aorta` |
+
+In a container the core files usually go to a program of the host, and then there is no stack.
+
 ## For every case, not only yours
 
 Blood's package `verify` tries many cases for you. aorta has the one that fits its Blood. A new project names it in `package.blood`; in an older one, add the line:

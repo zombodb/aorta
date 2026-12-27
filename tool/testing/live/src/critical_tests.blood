@@ -41,8 +41,9 @@ test "a failure in a critical section takes the server down, and it recovers wha
                 rounds += 1
                 let _ = in_server(major, "insert into kept values ($rounds)")
                 let had = log_of(major).len()
+                // What the function gives, if it gives anything, comes first. After a crash its name can stand in the stack.
                 let gone = in_server(major, "begin; insert into kept values (100); select $call")
-                std.test.expect("$major $call ${if gone.contains("came back") || gone.contains("caught") { gone } else { "gone" }}", "$major $call gone")
+                std.test.expect("$major $call ${if gone.starts_with("came back") || gone.starts_with("caught") { gone } else { "gone" }}", "$major $call gone")
                 std.test.expect(after_recovery(major, "select count(*), max(n) from kept"), "$rounds|$rounds")
                 let log = log_of(major)
                 let new = log[std.num.min(had, log.len())..log.len()].clone()
