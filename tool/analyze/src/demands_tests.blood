@@ -448,3 +448,35 @@ define i32 @computed(i32 %n) {
     assert indexes(text, "tested").is_empty() && indexes(text, "hands_on").is_empty()
     assert indexes(text, "part").is_empty() && indexes(text, "computed").is_empty()
 }
+
+test "exactly one of two means the same as a bit and as a number" {
+    let start = "define void @one_of(ptr %a, ptr %b) {\nentry:\n  %x = icmp ne ptr %a, null\n  %y = icmp ne ptr %b, null\n"
+    let rest = "  br i1 %ok, label %done, label %fail\nfail:\n  tail call void @ExceptionalCondition(ptr noundef @.str, ptr @.str, i32 3)\n  unreachable\ndone:\n  ret void\n}\n"
+    let bits = demanded("$start  %ok = xor i1 %x, %y\n$rest", "one_of")
+    assert !bits.is_empty() && !bits.contains("lost")
+    assert bits == demanded("$start  %v = zext i1 %x to i32\n  %w = zext i1 %y to i32\n  %ok = icmp ne i32 %v, %w\n$rest", "one_of")
+}
+
+test "what is read from a copy of a struct is what the original held" {
+    let text = """
+$CHECKED
+define void @takes(ptr %pair) {
+  %1 = alloca [16 x i8], align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %1, ptr align 8 %pair, i64 16, i1 false)
+  %2 = load ptr, ptr %1, align 8
+  %3 = getelementptr inbounds i8, ptr %1, i64 8
+  %4 = load i32, ptr %3, align 8
+  tail call void @checked(ptr %2, i32 %4)
+  ret void
+}
+define void @gives(ptr %q) {
+  %1 = alloca [16 x i8], align 8
+  store ptr %q, ptr %1, align 8
+  %2 = getelementptr inbounds i8, ptr %1, i64 8
+  store i32 0, ptr %2, align 8
+  call void @takes(ptr %1)
+  ret void
+}
+"""
+    assert demanded(text, "gives") == ["q == NULL"]
+}

@@ -335,7 +335,7 @@ priv fn given_by(mut t: Terms, e: Effects, m: Move) -> Option<(u64, u64)> {
 priv fn steady(mut t: Terms, e: Effects, s: Steps) -> Map<u64, u64> {
     let out: Map<u64, u64> = Map.new()
     let changes: Vec<Change> = []
-    for b in s.blocks { for m in b.moves { if changed_by(t, e, m) is .Some(c) { changes.push(move c) } } }
+    for b in s.blocks { for m in b.moves { if changed_by(mut t, e, m) is .Some(c) { changes.push(move c) } } }
     // What is read through a value that is known needs that one first.
     for _ in 0..3u64 {
         for b in s.blocks { for m in b.moves {
@@ -438,7 +438,7 @@ priv fn Keeper.walk(k: Keeper, mut t: Terms, e: Effects, id: u64, s: Steps, orde
                     for x in now { put_in(mut rest, x.through(mut t, e, .Put(one(to, is)))) }
                     now = move rest
                 }
-                if changed_by(t, e, m) is .Some(c) {
+                if changed_by(mut t, e, m) is .Some(c) {
                     let rest: Vec<Token> = []
                     for x in now { put_in(mut rest, x.through(mut t, e, c)) }
                     now = move rest

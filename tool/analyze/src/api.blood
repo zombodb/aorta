@@ -122,7 +122,8 @@ pub fn Graph.claims(g: Graph, c: Contracts, h: Habits, t: Ties, v: Verdicts, dec
             let told = !c.moves[id].result.contains(.Given { at: p, deep: false }) || !c.made[id].any({ m => m == .Unknown || m is .Param { at, reach } && at == p && reach is .Itself | .Inside }) || claim.from.contains(claim.params[p].name) || claim.result == "void" || claim.result == "value" && result != "Datum"
             if !f.is_left_out() && told && c.moves[id].settles(p, claim.params[p].c_type.ends_with("**"), claim.hold_context.contains(claim.params[p].name), known) { claim.params[p].settled = .Some(true) }
         }
-        if claim.result == "allocated" { for p in c.held[id] { if p < claim.params.len() && f.pointers[p] && claim.params[p].kept.is_empty() { claim.params[p].kept.push("result") } } }
+        // A struct that comes as the address of a copy is no pointer: what becomes of those in it is asked above.
+        if claim.result == "allocated" { for p in c.held[id] { if p < claim.params.len() && f.pointers[p] && !g.is_struct(structs, claim.params[p].c_type) && claim.params[p].kept.is_empty() { claim.params[p].kept.push("result") } } }
         // A number is no more than that, whoever computed it.
         if c.opaque[id] && (f.returns_pointer || result == "Datum") || c.opaque_through[id].any({ p => p < types.len() && types[p].replace(" ", "") == "Datum*" }) { claim.raw = "it hands back what a function of any extension returned" }
         claim.snapshot = match c.snapshot[id] { .Always => "always", .Sometimes => if c.snapshot_steps[id] is .Some(n) && n <= NEAR { "sometimes" } else { "" }, .Nothing => "" }
@@ -421,7 +422,7 @@ priv fn Graph.tie(g: Graph, t: Ties, id: u64, types: Vec<str>, result: str, stru
     for p in t.copied[id] { if p < types.len() && rules.base_type(types[p]) == rules.base_type(result) && holders.contains(rules.base_type(result)) && !t.parts[id].contains(p) { parts.push(p) } }
     for p in parts {
         // Only an object with pointers in it has parts that are not copied with it.
-        if p >= types.len() || !types[p].ends_with("*") && !g.functions[id].pointers[p] { continue }
+        if p >= types.len() || !types[p].ends_with("*") && (!g.functions[id].pointers[p] || g.is_struct(structs, types[p])) { continue }
         let of = rules.base_type(types[p])
         if !structs.contains(of) || g.pointer_free.contains(of) || claim.from.contains(claim.params[p].name) || claim.params[p].kept.contains("result") { continue }
         claim.params[p].kept.push("result")

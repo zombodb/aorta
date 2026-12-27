@@ -89,7 +89,7 @@ pub struct Effects {
 }
 
 /// One step on the way back, and what it means for what is said about the time after it.
-priv enum Change { Put(Map<u64, u64>), Store { at: u64, is: u64, width: u64 }, Fill(u64), Outside(Vec<u64>), Call { to: u64, hits: Vec<(u64, i64)> } }
+priv enum Change { Put(Map<u64, u64>), Store { at: u64, is: u64, width: u64 }, Fill(u64), Copy { at: u64, from: u64, size: i64 }, Outside(Vec<u64>), Call { to: u64, hits: Vec<(u64, i64)> } }
 
 /// What a function does not say in its clauses.
 priv struct Rest { sink: Vec<u64>, lost: bool }
@@ -340,6 +340,15 @@ priv fn Terms.only_looks(t: Terms, s: Steps) -> Set<u64> {
     out
 }
 
+/// What a copy of `size` bytes changes, or an unknown write if `from` has no name. A struct that is passed by value is copied to a
+/// variable for that on some processors.
+fn Terms.filled(mut t: Terms, at: u64, from: u64, size: u64) -> Change {
+    if at == UNNAMED || from == UNNAMED || size == UNNAMED { return .Fill(at) }
+    let object = t.object(at)
+    let plain = t.offset(object, t.off(at)) == at
+    if plain && t.nodes[object] is .Local(_) && t.nodes[size] is .Number(n) && n > 0 { .Copy { at, from, size: n } } else { .Fill(at) }
+}
+
 /// What `x`, said of the time after `change`, was before it.
 priv fn before(mut t: Terms, e: Effects, x: u64, change: Change) -> u64 {
     match change {
@@ -358,6 +367,19 @@ priv fn before(mut t: Terms, e: Effects, x: u64, change: Change) -> u64 {
             let object = t.object(at)
             t.change(x, { t, y => match t.nodes[y] {
                 .Load { at: from, .. } => if t.may_be(t.object(from), object) { .Lost } else { .Same },
+                .Answer { function, args } => if e.reads_from(t, function, at) || e.peeks_at(t, function, args, object, ANYWHERE) { .Lost } else { .Same },
+                _ => .Same,
+            } })
+        },
+        .Copy { at, from, size } => {
+            if !t.looks[x] { return x }
+            let (object, start) = (t.object(at), t.off(at))
+            t.change(x, { t, y => match t.nodes[y] {
+                .Load { at: read, width, .. } => if !t.may_be(t.object(read), object) { .Same } else {
+                    // What is read from the copy is what was in the original then.
+                    let off = t.off(read) - start
+                    if off >= 0 && off + (width / 8).to_i64() <= size && (object == read || t.nodes[read] is .Offset { of, .. } && of == object) { .From { of: from, by: off } } else { .Lost }
+                },
                 .Answer { function, args } => if e.reads_from(t, function, at) || e.peeks_at(t, function, args, object, ANYWHERE) { .Lost } else { .Same },
                 _ => .Same,
             } })
@@ -840,7 +862,7 @@ priv fn walk_back(mut t: Terms, e: Effects, mut k: Known, id: u64, s: Steps, ord
             match s.blocks[b].moves[i] {
                 .Load { to, at, width, member, .. } => { let is = t.load(at, width, member); change = .Put(one(to, is)) },
                 .Store { at, is, width, .. } => { carried = k.over_write(mut t, e, carried, at); change = if width == 0 { .Fill(at) } else { .Store { at, is, width } } },
-                .Fill { at, .. } => { carried = k.over_write(mut t, e, carried, at); change = .Fill(at) },
+                .Fill { at, from, size, .. } => { carried = k.over_write(mut t, e, carried, at); change = t.filled(at, from, size) },
                 .Within { .. } => {},
                 .Call { to, function, args, .. } => {
                     let looks = to != NO_VALUE && e.looks[id].contains(to)

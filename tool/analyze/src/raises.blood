@@ -374,7 +374,7 @@ priv fn escapes_of(g: Graph, mut t: Terms, e: Effects, p: Pointees, known: Vec<V
                 if now.is_empty() && !(m is .Call { .. }) { continue }
                 let changed: Vec<Escape> = []
                 let given = given_by(mut t, e, m)
-                let change = changed_by(t, e, m)
+                let change = changed_by(mut t, e, m)
                 for x in now {
                     if goal is .Back && m is .Call { to, .. } && to != NO_VALUE && x.called != UNNAMED && t.has(x.called, to) {
                         for y in p.back_from(mut t, e, x, m, change) { if t.lists[y.guards] != [FALSE] { changed.push(y) } }

@@ -17,6 +17,13 @@ test "finds the callee in every form clang prints" {
     assert callee_of("  tail call void asm sideeffect \"dmb ish; @f(\", \"~{memory}\"()") == "assembly"
 }
 
+test "a call of a function without a prototype looks the same for every processor" {
+    for before in ["ptr", "ptr (ptr, i64, ...)", "ptr (ptr (i32), i64, ...)"] {
+        let .Some(call) = parse_call("  %4 = tail call $before %1(ptr noundef %0, i64 noundef %2) #2") else { assert false; continue }
+        assert call.shape == "ptr (ptr, i64)" && call.through == "%1"
+    }
+}
+
 test "ignores lines that only mention a call" {
     assert callee_of("  %call = load ptr, ptr @call, align 8") == "none"
     assert callee_of("  store ptr @f, ptr %call, align 8") == "none"

@@ -378,7 +378,9 @@ fn Graph.find_anytime(g: Graph, mut t: Terms, e: Effects, mut p: Pointees, escap
                 let unused = holds.is_empty() && (g.links_found.into.lookup(place) ?? []).contains(NOTHING)
                 // One that nobody knows does what the contract of the callback says: it needs none if that says that there may be none.
                 let unknown = holds.is_empty() && !unused || g.unsure.contains(place) || holds.contains(INDIRECT)
-                if match outside.lookup(place) { .Some(may) => !may, .None => unknown } { out.why[id] = .Some((id, 0, "goes through a pointer")) }
+                // Where the server chose for itself, nobody else's function has to be thought of.
+                let is_chosen = !unknown && !unused && g.filled.contains(place) && !(g.links_found.into.lookup(place) ?? []).contains(NOTHING)
+                if !is_chosen && match outside.lookup(place) { .Some(may) => !may, .None => unknown } { out.why[id] = .Some((id, 0, "goes through a pointer")) }
                 for to in holds { if to != INDIRECT { callers[to].push(id) } }
             }
             continue
