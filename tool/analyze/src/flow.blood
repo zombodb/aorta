@@ -711,7 +711,7 @@ priv fn Flow.trace_null(f: Flow, value: str, block: u64, to: Option<u64>, assump
         else if f.body.parts.lookup(value) is .Some(p) { .Some(.Param(p)) }
         else if at is .Some(i) {
             if parse_call(f.body.instructions[i].text) is .Some(_) { .Some(.Call(i)) }
-            else if op_of(f.body.instructions[i].text).starts_with("load ") || f.is_plain_sum(i) { .Some(.Memory) }
+            else if op_of(f.body.instructions[i].text).starts_with("load ") || exchanges(op_of(f.body.instructions[i].text)) || f.is_plain_sum(i) { .Some(.Memory) }
             else { .None }
         } else { .None }
     if why is .Some(reason) {
@@ -734,8 +734,11 @@ priv fn Flow.trace_null(f: Flow, value: str, block: u64, to: Option<u64>, assump
         let args = rules.split_args(op)
         f.trace_null(arg_value(args[1]), block, to, assumptions, mut seen, mut out)
         f.trace_null(arg_value(args[2]), block, to, assumptions, mut seen, mut out)
-    } else if op.starts_with("zext ") || op.starts_with("trunc ") || op.starts_with("inttoptr ") || op.starts_with("ptrtoint ") {
+    } else if op.starts_with("zext ") || op.starts_with("trunc ") || op.starts_with("sext ") || op.starts_with("freeze ") || op.starts_with("inttoptr ") || op.starts_with("ptrtoint ") {
         f.trace_null(converted(op), block, to, assumptions, mut seen, mut out)
+    } else if !op.starts_with("getelementptr ") && !op.starts_with("alloca ") {
+        // Nobody knows about any other number.
+        out.push(NullPoint { why: .Memory, never_if: [] })
     }
 }
 

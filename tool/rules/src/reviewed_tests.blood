@@ -90,3 +90,12 @@ test "each answer says which C code it was read from, in rules/read.txt" {
         assert missing == []
     }
 }
+test "who says what gives a result back has said what gives back its lock" {
+    let known = KNOWN.replace("\"which context its new memory is in\",\"how long s is kept\"", "\"how the LWLock is released that it returns with\"")
+    let line = "{\"function\":\"make\",\"majors\":[17],\"c_type\":\"Thing *(char *, Ctx)\",\"whole\":true,\"evidence\":[{\"file\":\"a.c\",\"symbol\":\"make\"}],\"set\":{\"result\":\"owned\",\"release\":[\"drop\"],\"from\":[\"c\"]}}"
+    let (all, j) = read_joined(known, line)?
+    assert j.wrong.is_empty() && all[0].claims[0].open.is_empty()
+    // Of a borrowed result nobody knows it.
+    let (all, _) = read_joined(known, line.replace("\"owned\",\"release\":[\"drop\"]", "\"borrowed\""))?
+    assert all[0].claims[0].open == ["how the LWLock is released that it returns with"]
+}

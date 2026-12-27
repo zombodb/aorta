@@ -5,6 +5,23 @@ priv fn claim(function: str, grade: str, state: str, needs: str) -> rules.Claim 
     rules.Claim { function: function.clone(), header: "h", c_type: "void (Buffer)", result: "void", state: state.clone(), state_grade: grade.clone(), throws: "error", params: [p], callers: [0, 0, 0, 0, 0, 0, 0] }
 }
 
+test "a lock that one version proves is asked for in all, where the argument is the same" {
+    let modes: Map<str, str> = Map.new()
+    modes.insert("7", "SHARE")
+    let plain = claim("f", "shown", "anytime", "")
+    plain.c_type = "void (Buffer)"
+    let shows = claim("f", "shown", "anytime", "Lock 1 SHARE")
+    shows.c_type = "void (Buffer)"
+    shows.params[0].needs_grade = "proved"
+    let mine: Vec<rules.Claim> = [plain.clone()]
+    let _ = agree(mut mine, [[plain.clone()], [plain.clone()], [shows.clone()]], modes)
+    assert mine[0].params[0].needs == "Lock 7 SHARE" && mine[0].params[0].needs_grade == "shown"
+    // Another version has something else there.
+    shows.c_type = "void (Relation)"
+    let mine: Vec<rules.Claim> = [plain.clone()]
+    let _ = agree(mut mine, [[plain.clone()], [plain.clone()], [shows.clone()]], modes)
+    assert mine[0].params[0].needs == ""
+}
 test "a guess that one version alone makes is dropped, and one that it alone lacks is added" {
     let alone: Vec<rules.Claim> = [claim("f", "shown", "anytime", "Lock 1 SHARE")]
     let plain: Vec<rules.Claim> = [claim("f", "shown", "anytime", "")]

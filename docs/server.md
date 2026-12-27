@@ -83,6 +83,59 @@ For each function of `pgapi`, `aorta show NAME` and your editor say where its ru
 
 So code that compiles can still use such a function wrongly. Before you rely on one, read the comment above it in Postgres's sources, as you would in C.
 
+## What a `List` holds
+
+In C a `List *` does not say what is in it, and reading one as the wrong thing ends the server process. In `pgapi` it says so: `rtable` of a `Query` is a `pgapi.List<pgapi.RangeTblEntry>`, and `find_all_inheritors` gives a list of `pgsys.Oid`. To put anything else into one, or to read it as something else, does not compile.
+
+```blood
+/// The tables that a query reads, also those in its subqueries.
+fn tables(q: view pgapi.Query) -> Vec<pgsys.Oid> needs { pgapi.Fields } {
+    let found: Vec<pgsys.Oid> = []
+    let .Some(all) = q.rtable() else { return found }
+    for i in 0..all.len() {
+        let t = all.at(i)
+        if t.get().rtekind == pgsys.RTE_RELATION { found.push(t.get().relid) }
+        if t.subquery() is .Some(sub) { for o in tables(sub) { found.push(o) } }
+    }
+    found
+}
+```
+
+- **Each field that points to a node or a list has a function**: `q.rtable()`, `q.jointree()`, `t.subquery()`. It follows the pointer, and the result is `.None` for NULL. All it needs is `pgapi.Fields`. Do not keep what it gives while you call something that changes the field.
+- **The empty list of Postgres is NULL**, so here it is `.None`, both where you get a list and where you pass one.
+- **A list can have NULLs in it.** Where Postgres's source shows that, the type is `pgapi.List<pgapi.Nullable<pgapi.Plan>>`, and `l.at_or_null(i)` asks you to test.
+
+| | a list of nodes | a list of numbers | copies |
+|---|---|---|---|
+| read one | `l.at(i)` | `l.number(i)` | nothing |
+| to a `Vec` | `l.to_vec()` | `l.numbers()` | 8 bytes for each node, its pointer, or 4 for each number |
+| from a `Vec` or an array | `pgapi.List.from<pgapi.Var>(cx, xs)?` | `pgapi.List.from_numbers<pgsys.Oid>(cx, xs)?` | 8 bytes for each. The nodes stay where they are |
+
+The functions of C are there as well: `pgapi.Backend.lappend(move l, x, cx)?` takes only what the list holds.
+
+**A node of any kind** is a `pgapi.Node`. Ask what it is. Extensions can add nodes of their own, so there is always something else:
+
+```blood
+fn columns(l: view pgapi.List<pgapi.Node>) -> i32 needs { pgapi.Fields } {
+    let n: i32 = 0
+    for i in 0..l.len() { if l.at(i).to<pgapi.Var>() is .Some(v) { n += 1 } else if l.at(i).to<pgapi.Const>() is .Some(c) {} else { return -1 } }
+    n
+}
+```
+
+The other way needs no question: `v.as_node()` is a `Var` as a node, `l.nodes()` a list of them as a list of nodes, and `l.nullable()` a list for a function that also takes one with NULLs.
+
+**A plain `pgapi.List`** is one of which nobody knows what it holds. It can be passed on, and nothing can be read from it. If you know better, say so with `pgapi.List.of<pgapi.Var>(l)`, which needs `pgsys.Raw`: if you are wrong, the server process ends.
+
+What a list holds comes from a program that reads how Postgres uses it. Where different kinds go in, or where it depends on the phase of a query, the type is the wider one. In `pgsys` a list is still an address, and `aorta show` says what it holds:
+
+```text
+$ aorta show pgsys.Query.rtable
+  - It is a List of `RangeTblEntry *`. That is how Postgres's own source uses it.
+```
+
+`char *` and `String *` are not the same there: a `String` is a node with a `char *` in it, `sval`.
+
 ## The address of a C function
 
 Some functions of Postgres want a pointer to a function. For a callback of your own, `pgapi` has a layer ([Hooks and callbacks](callbacks.md)). For a function that exists in C already, declare a service with its name:
@@ -149,6 +202,34 @@ fn load() -> Model fails { aorta.Error } { Model { words: ["a"] } }
 - It is a normal value of Blood, with its own memory, and is dropped at the end.
 - A rollback does not undo it. After a trap it is gone, and the next `get` makes it again.
 - It is for one process. For memory that all sessions share, see the example for it in [the list](../examples/README.md).
+
+## When there is no way back
+
+A change to a page and its record in the write-ahead log belong together. If an error came between them, the page would be wrong, and nothing would put it right. Postgres has critical sections for that: an error there takes the server down, and recovery makes good pages from the log.
+
+For the pages of a table or an index that Postgres has no log record for, take `GenericXLogStart`, `GenericXLogRegisterBuffer` and `GenericXLogFinish`. You change a copy of the page, and Postgres does the rest, so an error before the last call does no harm. For what those cannot say, such as a record of your own, or shared memory that has to agree with a page, there is `pgapi.critical`:
+
+<!-- in:
+fn point_to(c: std.ffi.MutPtr<u64>, n: u64) needs { pgsys.Raw } { c.write(n) }
+pub fn moved(page: view pgapi.BufferExclusive, data: view pgapi.Pointer, len: u32, rmid: u8, shared: std.ffi.MutPtr<u64>) needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+HERE
+}
+-->
+```blood
+let at = pgapi.critical() { =>
+    point_to(shared, 7)
+    pgapi.Backend.MarkBufferDirty(page)?
+    let record = pgapi.Backend.XLogBeginInsert()?
+    { errdefer pgapi.Backend.XLogResetInsertion(move record)      // the compiler wants an end for this way too
+      pgapi.Backend.XLogRegisterBuffer(0, page, pgapi.REGBUF_STANDARD, mut record)? }
+    pgapi.Backend.XLogInsert(rmid, 0, move record)?
+}?
+```
+
+- **Nothing that fails comes out.** An error of Postgres is a `PANIC` in the block, and so are a failure of your own code and a trap. The `?` behind it is only for the type. If the log should say why your own code failed, say it with `aorta.warning` before you fail.
+- **`return` leaves the block**, not the function, and the section ends.
+- **Do before it whatever can fail:** take locks, read pages, allocate. An ordinary memory context gives no memory there. A Postgres with assertions stops at once, and one without them works until memory is short, and then goes down.
+- **`aorta check` reads the block**, also through the functions that you call from it. What an assertion of Postgres forbids there is a mistake. A `catch` for an error of Postgres gets a warning, because it never runs. And it lists the calls that can raise an error, so that you can see what could take the server down.
 
 ## Going on after an error
 

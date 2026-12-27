@@ -20,8 +20,8 @@ pub fn six_subscript(cx: aorta.Context, _unused: std.ffi.MutPtr<()>) -> std.ffi.
 }
 pub layer SixSubscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExecSteps_table, pgsys.Raw } {
     /// The subscript becomes an int4, and so does the result.
-    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List, pstate: pgapi.ParseState, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
-        let (s, p, int4) = (sbsref.raw(), pstate.raw(), pgsys.Oid { v: pgsys.INT4OID.to_u32() })
+    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List<pgapi.A_Indices>, mut pstate: pgapi.Handle<pgapi.ParseState>, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
+        let (s, p, int4) = (sbsref.raw(), pstate.it().raw(), pgsys.Oid { v: pgsys.INT4OID.to_u32() })
         if isSlice { fail aorta.Error.new(pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "a six has no slices") }
         if indirection.raw().read().length != 1 { fail aorta.Error.new(pgsys.ERRCODE_ARRAY_SUBSCRIPT_ERROR, "a six has one subscript") }
         let i = std.ffi.MutPtr.from_raw<pgsys.A_Indices>(pgsys.list_nth(indirection.raw(), 0).raw()).read()
@@ -38,7 +38,7 @@ pub layer SixSubscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExe
 }
 priv fn state_of(op: pgsys.ExprEvalStep) -> pgsys.SubscriptingRefState needs { pgsys.Raw } { op.d.sbsref.state.read() }
 pub layer SixCheck: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { pgsys.Raw } {
-    fn sbs_check_subscripts(state: pgapi.ExprState, op: pgapi.ExprEvalStep, econtext: pgapi.ExprContext) -> bool fails { aorta.Error } {
+    fn sbs_check_subscripts(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) -> bool fails { aorta.Error } {
         let step = op.raw().read()
         let s = state_of(step)
         let i = s.upperindex.read().v.to_u32().to_i32()
@@ -48,7 +48,7 @@ pub layer SixCheck: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { 
     }
 }
 pub layer SixFetch: pgapi.SubscriptExecSteps_calls needs { pgsys.Raw } {
-    fn sbs_fetch(state: pgapi.ExprState, op: pgapi.ExprEvalStep, econtext: pgapi.ExprContext) {
+    fn sbs_fetch(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) {
         let step = op.raw().read()
         let i = state_of(step).upperindex.read().v
         let x = std.ffi.MutPtr.from_raw<i32>(step.resvalue.read().v).read_at(i - 1)

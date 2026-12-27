@@ -8,6 +8,8 @@ const NAME: u64 = 64                                    // bytes, with the zero 
 @derive(Copy) @repr(C) pub struct Counter { pub name: [u8; 64], pub count: u64 }
 /// Where this process has the table, and the lock that guards it.
 @derive(Copy) pub struct Place { table: std.ffi.MutPtr<pgsys.HTAB>, lock: std.ffi.MutPtr<pgsys.LWLock> }
+/// The table behind its lock. From here on the compiler lets nobody use the table, or a counter in it, without the lock.
+fn Place.guarded<L: ?Discard>(p: Place, at: L) -> pgapi.LWLockOf<pgapi.HTAB> from { at } needs { pgsys.Raw } { pgapi.LWLockOf.lent<L, pgapi.HTAB>(at, p.lock, p.table.raw()) }
 
 // ---- when the server starts
 
@@ -18,16 +20,16 @@ const NAME: u64 = 64                                    // bytes, with the zero 
 fn text(s: std.ffi.CStr) -> std.ffi.MutPtr<u8> needs { std.Unsafe } { std.ffi.MutPtr.from_raw(s.as_ptr()) }
 
 pub layer Ask: pgapi.shmem_request_hook needs { Settings, pgapi.Chain, pgapi.Backend, pgsys.Raw } {
-    fn call(move h: pgapi.shmem_request) -> pgapi.Chained fails { aorta.Error } {
+    fn call(mut h: pgapi.shmem_request, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         let here = aorta.here()
         pgapi.Backend.RequestAddinShmemSpace(pgapi.Backend.hash_estimate_size(Settings.max().to_i64(), std.mem.size_of<Counter>())?)?
         pgapi.Backend.RequestNamedLWLockTranche(pgapi.CString.lent(here, text(c"hits")), 1)?
-        h.prev()?
+        h.prev(move before)?
     }
 }
 pub layer Make: pgapi.shmem_startup_hook needs { Settings, pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.shmem_startup) -> pgapi.Chained fails { aorta.Error } {
-        let done = h.prev()?
+    fn call(mut h: pgapi.shmem_startup, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let done = h.prev(move before)?
         let _ = found()?
         done
     }
@@ -53,51 +55,46 @@ fn found() -> Place needs { Settings, pgsys.Raw } fails { aorta.Error } {
 pub fn hit(mut place: aorta.Session<Place>, name: view str) -> i64 needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
     if name.is_empty() || name.len() >= NAME { fail aorta.Error.new(pgsys.ERRCODE_INVALID_NAME, "the name of a counter has 1 to ${NAME - 1} bytes") }
     let p = place.get() { found()? }?
-    let key = std.ffi.MutPtr.from_raw<()>(aorta.c_string(name)?.raw())
-    if known(p, key)? is .Some(n) { n } else { made(p, key)? }
+    let here = aorta.here()
+    let table = p.guarded(here)
+    let key = pgapi.Pointer.lent(here, std.ffi.MutPtr.from_raw(aorta.c_string(name)?.raw()))
+    if known(mut table, key)? is .Some(n) { n } else { made(mut table, key)? }
 }
 /// Others can count at the same time, so it is C's atomic addition that adds.
-fn known(p: Place, key: std.ffi.MutPtr<()>) -> Option<i64> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
-    let lock = pgapi.LWLock.lent(p, p.lock)
-    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_SHARED)?
-    defer pgapi.Backend.LWLockRelease(move held)?
-    let c = pgsys.hash_search(p.table, key, pgsys.HASH_FIND, std.ffi.MutPtr.null())?
-    if c.is_null() { .None } else { .Some(pgsys.pg_atomic_add_fetch_u64(count_of(c), 1).to_i64()) }
+fn known(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> Option<i64> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+    let held = pgapi.LWLockAcquireSharedOf(mut table)?
+    defer pgapi.LWLockReleaseSharedOf(move held)?
+    if pgapi.Backend.hash_search(held.it(), key, pgapi.HASH_FIND, .None)? is .Some(c) { .Some(one_more(c)) } else { .None }
 }
 /// A new counter needs the table for itself. Another session may have made it in between.
-fn made(p: Place, key: std.ffi.MutPtr<()>) -> i64 needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
-    let lock = pgapi.LWLock.lent(p, p.lock)
-    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_EXCLUSIVE)?
-    defer pgapi.Backend.LWLockRelease(move held)?
-    let c = pgsys.hash_search(p.table, key, pgsys.HASH_FIND, std.ffi.MutPtr.null())?
-    if c.is_null() {
-        if pgsys.hash_get_num_entries(p.table) >= Settings.max().to_i64() { fail aorta.Error { state: pgsys.ERRCODE_CONFIGURATION_LIMIT_EXCEEDED, message: "there are as many counters as fit", hint: "Raise hits.max and start the server again." } }
-        c = pgsys.hash_search(p.table, key, pgsys.HASH_ENTER, std.ffi.MutPtr.null())?
-        pgsys.pg_atomic_init_u64(count_of(c), 0)
-    }
-    pgsys.pg_atomic_add_fetch_u64(count_of(c), 1).to_i64()
+fn made(mut table: pgapi.LWLockOf<pgapi.HTAB>, key: view pgapi.Pointer) -> i64 needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+    let held = pgapi.LWLockAcquireExclusiveOf(mut table)?
+    defer pgapi.LWLockReleaseExclusiveOf(move held)?
+    if pgapi.Backend.hash_search(held.it(), key, pgapi.HASH_FIND, .None)? is .Some(c) { return one_more(c) }
+    if pgapi.Backend.hash_get_num_entries(held.it()) >= Settings.max().to_i64() { fail aorta.Error { state: pgsys.ERRCODE_CONFIGURATION_LIMIT_EXCEEDED, message: "there are as many counters as fit", hint: "Raise hits.max and start the server again." } }
+    let .Some(c) = pgapi.Backend.hash_search(held.it(), key, pgapi.HASH_ENTER, .None)? else { fail aorta.Error.new(pgsys.ERRCODE_OUT_OF_MEMORY, "no room for a counter") }
+    pgsys.pg_atomic_init_u64(count_of(c), 0)
+    one_more(c)
 }
-fn count_of(c: std.ffi.MutPtr<()>) -> std.ffi.MutPtr<pgsys.pg_atomic_uint64> needs { std.Unsafe } { std.ffi.MutPtr.from_raw(Counter.count(std.ffi.MutPtr.from_raw<Counter>(c.raw())).raw()) }
+fn count_of(c: pgapi.Pointer) -> std.ffi.MutPtr<pgsys.pg_atomic_uint64> needs { pgsys.Raw } { std.ffi.MutPtr.from_raw(Counter.count(std.ffi.MutPtr.from_raw<Counter>(c.raw().raw())).raw()) }
+fn one_more(c: pgapi.Pointer) -> i64 needs { pgsys.Raw } { pgsys.pg_atomic_add_fetch_u64(count_of(c), 1).to_i64() }
 
 /// Every counter.
 @pg.fn(returns_table: "name, hits")
 pub fn hits(mut place: aorta.Session<Place>, row: (str, i64) -> () fails E) needs { Settings, pgapi.Backend, pgsys.Raw } fails { aorta.Error, E } {
-    // Under the lock is only the reading. What takes the rows could be slow.
-    for (name, n) in all(place.get() { found()? }?)? { row(name.clone(), n)? }
-}
-fn all(p: Place) -> Vec<(str, i64)> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
-    let lock = pgapi.LWLock.lent(p, p.lock)
-    let (_, held) = pgapi.Backend.LWLockAcquire(lock, pgsys.LW_SHARED)?
-    defer pgapi.Backend.LWLockRelease(move held)?
-    let out: Vec<(str, i64)> = []
     let here = aorta.here()
-    let walk: std.ffi.MutPtr<pgsys.HASH_SEQ_STATUS> = here.cx().zeroed()?
-    pgsys.hash_seq_init(walk, p.table)?
-    loop {
-        let c = pgsys.hash_seq_search(walk)?
-        if c.is_null() { break }
-        out.push((aorta.c_text(c.raw()), pgsys.pg_atomic_read_u64(count_of(c)).to_i64()))
-    }
+    let table = place.get() { found()? }?.guarded(here)
+    // Under the lock is only the reading. What takes the rows could be slow.
+    for (name, n) in all(mut table)? { row(name.clone(), n)? }
+}
+fn all(mut table: pgapi.LWLockOf<pgapi.HTAB>) -> Vec<(str, i64)> needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+    let held = pgapi.LWLockAcquireSharedOf(mut table)?
+    defer pgapi.LWLockReleaseSharedOf(move held)?
+    let out: Vec<(str, i64)> = []
+    // The walk lends counters, so it lasts as long as the lock does too.
+    let walk = pgapi.HASH_SEQ_STATUS.lent(held.it(), aorta.here().cx().zeroed()?)
+    pgapi.Backend.hash_seq_init(mut walk, held.it())?
+    while pgapi.Backend.hash_seq_search(walk)? is .Some(c) { out.push((aorta.c_text(c.raw().raw()), pgsys.pg_atomic_read_u64(count_of(c)).to_i64())) }
     out
 }
 

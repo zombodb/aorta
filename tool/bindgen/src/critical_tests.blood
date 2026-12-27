@@ -1,0 +1,54 @@
+/// The block for critical sections, from contracts that say which functions begin and end one.
+namespace bindgen
+
+priv const SECTION_HEADER: str = """
+#include "postgres.h"
+#define PG_VERSION_NUM 180007
+typedef struct MemoryContextData { int id; } MemoryContextData;
+typedef MemoryContextData *MemoryContext;
+extern MemoryContext CurrentMemoryContext;
+extern void *MemoryContextAlloc(MemoryContext c, unsigned long n);
+extern void go_in(void);
+extern void go_out(void);
+extern void go_in_with(int n);
+extern int take(int n);
+"""
+priv const SECTION_SERVER: str = """
+#include "access/things.h"
+MemoryContext CurrentMemoryContext;
+void *MemoryContextAlloc(MemoryContext c, unsigned long n) { return 0; }
+void go_in(void) { }
+void go_out(void) { }
+void go_in_with(int n) { }
+int take(int n) { return n; }
+"""
+priv fn a_claim(name: str, c_type: str, result: str, params: str, critical: str) -> str {
+    "{\"majors\":[18],\"function\":\"$name\",\"header\":\"access/things.h\",\"c_type\":\"$c_type\",\"result\":\"$result\",\"state\":\"anytime\",\"state_grade\":\"proved\",\"throws\":\"no\",\"params\":[$params],\"critical\":{$critical}}"
+}
+/// `pgapi` from these contracts. Blood has to accept it.
+priv fn section_from(lines: Vec<str>) -> str needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {
+    let t = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move t)
+    let _ = bind_small(t.path(), Small { headers: [("access/things.h", SECTION_HEADER.clone())], server: SECTION_SERVER.clone(), contracts: "{\"format\":1,\"read\":[\"18.1\"],\"modes\":[]}\n${std.text.join(lines, "\n")}" })?
+    let said = blood("check", t.path())?
+    if said != "" { std.sys.Stdio.eprintln(said) }
+    if said == "" { std.sys.Fs.read_text("${t.path()}/out/src/pgapi.blood")? } else { "" }
+}
+
+test "what begins and ends a critical section becomes a block, and is not there by itself" {
+    provide { std.sys.Host } {
+        let (begin, end) = (a_claim("go_in", "void (void)", "void", "", "\"turns\":\"on\""), a_claim("go_out", "void (void)", "void", "", "\"turns\":\"off\""))
+        // One that wants an argument is no way into a block.
+        let with = a_claim("go_in_with", "void (int)", "void", "{\"name\":\"n\"}", "\"turns\":\"on\"")
+        let take = a_claim("take", "int (int)", "value", "{\"name\":\"n\"}", "\"forbidden\":\"unless allowed\",\"asks\":[\"CurrentMemoryContext\"],\"by\":\"palloc\"")
+        let api = section_from([begin.clone(), end.clone(), with, take])?
+        let block = api[(api.find("pub fn critical<T>") ?? 0)..api.len()].clone()
+        assert missing(block[0..block.find("\n}\n") ?? 0], "Backend_1.go_in()\nerrdefer { Backend_1.critical_failed() }\nlet r = body()?\nBackend_1.go_out()\nr") == []
+        assert !api.contains("pub fn Backend.go_in(") && !api.contains("pub fn Backend.go_out(") && api.contains("pub fn Backend.go_in_with(")
+        assert api.contains("//   go_in: `critical` does it")
+        assert api.contains("/// Not in a critical section, unless CurrentMemoryContext has leave there: an assertion of palloc asks for it.\npub fn Backend.take(")
+        // With half of it there is no block, and what there is stays.
+        let half = section_from([begin])?
+        assert !half.contains("pub fn critical<T>") && half.contains("pub fn Backend.go_in(")
+    }
+}

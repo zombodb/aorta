@@ -7,7 +7,7 @@
 namespace analyze
 
 /// What the library reads through whatever else it gets, by function and argument.
-const LIBRARY_READS: str = "strlen:0 strcmp:0 strcmp:1 strncmp:0 strncmp:1 strcpy:0 strcpy:1 strncpy:0 strncpy:1 strlcpy:0 strlcpy:1 strlcat:0 strlcat:1 strcat:0 strcat:1 strchr:0 strrchr:0 strstr:0 strstr:1 strdup:0 strcasecmp:0 strcasecmp:1 strncasecmp:0 strncasecmp:1 strspn:0 strspn:1 strcspn:0 strcspn:1 strpbrk:0 strpbrk:1 atoi:0 atol:0 atof:0 strtol:0 strtoul:0 strtoll:0 strtoull:0 strtod:0 strtof:0 fopen:0 fopen:1 popen:0 popen:1 opendir:0 open:0 mkdir:0 rmdir:0 unlink:0 rename:0 rename:1 stat:0 lstat:0 chdir:0 getenv:0 memcmp:0 memcmp:1 fclose:0 pclose:0 closedir:0 readdir:0 dlsym:1"
+const LIBRARY_READS: str = "strlen:0 strcmp:0 strcmp:1 strncmp:0 strncmp:1 strcpy:0 strcpy:1 strncpy:0 strncpy:1 strlcpy:0 strlcpy:1 strlcat:0 strlcat:1 strcat:0 strcat:1 strchr:0 strrchr:0 strstr:0 strstr:1 strdup:0 strcasecmp:0 strcasecmp:1 strncasecmp:0 strncasecmp:1 strspn:0 strspn:1 strcspn:0 strcspn:1 strpbrk:0 strpbrk:1 atoi:0 atol:0 atof:0 strtol:0 strtoul:0 strtoll:0 strtoull:0 strtod:0 strtof:0 fopen:0 fopen:1 popen:0 popen:1 opendir:0 open:0 mkdir:0 rmdir:0 unlink:0 rename:0 rename:1 stat:0 lstat:0 chdir:0 getenv:0 memcmp:0 memcmp:1 bcmp:0 bcmp:1 sem_wait:0 sem_trywait:0 sem_timedwait:0 sem_post:0 sem_init:0 sem_destroy:0 fclose:0 pclose:0 closedir:0 readdir:0 dlsym:1"
 /// It writes to these only if there is something to write to.
 const LIBRARY_MAY: str = "strtol:1 strtoul:1 strtoll:1 strtoull:1 strtod:1 strtof:1 free:0 time:0"
 

@@ -24,13 +24,15 @@ priv fn name_end(line: str, at: u64) -> u64 {
     i
 }
 
-/// The symbol in `line[from..to]` as C spells it: `@"\01_open$NOCANCEL"` is `open`. A local name keeps its `%`.
+/// The symbol in `line[from..to]` as C spells it: `@"\01_open$NOCANCEL"` on macOS is `open`, and `@__isoc23_strtol` of glibc
+/// is `strtol`. A local name keeps its `%`.
 pub fn plain_name(line: str, from: u64, to: u64) -> str {
     let raw: view str = line[from..to]
     if !raw.starts_with("@") { return raw.to_owned() }
     let quoted = raw.starts_with("@\"")
     let end = if quoted { raw.len() - 1 } else { raw.len() }
     let start: u64 = if raw.starts_with("@\"\\01_") { 6 } else if raw.starts_with("@\"\\01") { 5 } else if quoted { 2 } else { 1 }
+    for standard in ["__isoc23_", "__isoc99_"] { if raw[start..end].starts_with(standard) { start += standard.len() } }
     let name: view str = raw[start..std.text.find_byte_in(raw, start, end, '$')]
     name.to_owned()
 }

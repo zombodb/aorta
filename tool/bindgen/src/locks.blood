@@ -1,0 +1,192 @@
+/// Guards for the server's own locks, and a type for what an author keeps in shared memory behind one. Which functions take such a
+/// lock, in which modes, and which give it back comes from `locking` in the contracts. No name of a Postgres function, lock or
+/// mode is in this file.
+///
+/// | facts | in `pgapi`, with `Lock` for the C type of the lock |
+/// |---|---|
+/// | a call returns with the lock held that is one argument, in the mode that is another | a function for each mode, without that argument: its result is the guard `LockShared`, which borrows the lock |
+/// | a call gives back the lock that is an argument | a function for each mode, which takes the guard in place of the lock |
+/// | nobody else can hold the lock in any mode while somebody holds it in this one (`alone`) | what is behind the lock can be written through this guard, and only read through the others |
+namespace bindgen
+
+/// A way to hold a lock: its C constant, the word for it here, and whether whoever holds it so is alone.
+struct Hold { constant: str, suffix: str, alone: bool }
+/// How a function takes a lock: which parameter that is, which one says how, and the kind of the lock.
+struct Taking { lock: u64, mode: u64, kind: str }
+
+/// The parameters that say which lock a call holds afterwards, and how.
+priv fn taking(names: Names, c: rules.Claim) -> Option<Taking> {
+    if c.begins == "" { return .None }
+    for l in c.locking {
+        if l.does != "holds after" || l.maybe == .Some(true) || !l.only_if.is_empty() { continue }
+        let .Some(lock) = c.params.find_index({ p => p.name == l.lock }) else { continue }
+        let .Some(mode) = c.params.find_index({ p => p.name == l.mode }) else { continue }
+        return .Some(Taking { lock, mode, kind: names.kind(c.params[lock].c_type) })
+    }
+    .None
+}
+
+/// For each kind of lock, the ways to hold it that some function of Postgres uses. A constant that nobody uses so has another
+/// meaning, as one for waiting until a lock is free. Every major gets the same, and who is alone comes last.
+fn holds(names: Names, m: headers.Model, all: Vec<rules.Contracts>) -> Map<str, Vec<Hold>> {
+    let used: Set<str> = Set.new()
+    let alone: Set<str> = Set.new()
+    for v in all { for c in v.claims { for l in c.locking { used.insert(l.mode.clone()); for a in l.alone { alone.insert(a.clone()) } } } }
+    let out: Map<str, Vec<Hold>> = Map.new()
+    for v in all { for c in v.claims {
+        let .Some(t) = taking(names, c) else { continue }
+        if out.contains(t.kind) { continue }
+        let .Enum(of) = m.ctype(c.params[t.mode].c_type, "") else { continue }
+        let .Some(e) = m.enums.get_view(of) else { continue }
+        let ways = [i.clone() for i in e.items if used.contains(i)]
+        ways.sort()
+        let list: Vec<Hold> = []
+        for last in [false, true] { for w in ways { if alone.contains(w) == last { list.push(Hold { constant: w.clone(), suffix: constant_suffix(w, c.function), alone: last }) } } }
+        if !list.is_empty() { out.insert(t.kind.clone(), list) }
+    } }
+    out
+}
+
+/// What gives back a lock that is its argument ends what an earlier call began, as others do that callers use for that. The answer
+/// is which functions no caller was seen to use for it.
+fn end_locks(names: Names, mut own: Vec<rules.Claim>) -> Set<str> {
+    let seldom: Set<str> = Set.new()
+    let begun: Map<str, str> = Map.new()
+    for c in own { if taking(names, c) is .Some(t) { begun.insert(t.kind, c.begins.clone()) } }
+    let after: Map<str, str> = Map.new()
+    for c in own { if c.finishes != "" && c.after_error != "" { after.insert(c.finishes.clone(), c.after_error.clone()) } }
+    for i in 0..own.len() {
+        if own[i].finishes != "" { continue }
+        for l in own[i].locking.clone() {
+            if l.does != "gives back" || l.maybe == .Some(true) || !l.only_if.is_empty() { continue }
+            let .Some(p) = own[i].params.find({ p => p.name == l.lock }) else { continue }
+            let .Some(b) = begun.lookup(names.kind(p.c_type)) else { continue }
+            own[i].after_error = after.lookup(b) ?? ""
+            own[i].finishes = b
+            seldom.insert(own[i].function.clone())
+        }
+    }
+    seldom
+}
+
+/// The lock that `begun` is about, if its guards are made here.
+fn Plan.lock_of(p: Plan, begun: str) -> str { let kind = p.about.lookup(begun) ?? ""; if p.holds.contains(kind) { kind } else { "" } }
+/// The begun thing as a comment calls it.
+fn Plan.begun_word(p: Plan, begun: str) -> str { let kind = p.lock_of(begun); if kind == "" { begun.clone() } else { "held $kind" } }
+
+/// How `c` takes the lock that its guard is for.
+fn Install.taking(s: Install, c: rules.Claim) -> Option<Taking> { let t = taking(s.names, c)?; if s.plan.lock_of(c.begins) == t.kind { .Some(t) } else { .None } }
+
+/// The contract without what the guards say.
+fn Install.without_locks(s: Install, known: rules.Claim) -> rules.Claim {
+    let c = known.clone()
+    let begun = if c.begins != "" { c.begins.clone() } else { c.finishes.clone() }
+    let kind = s.plan.lock_of(begun)
+    if kind == "" { return c }
+    let locks = [p.name.clone() for p in c.params if s.names.kind(p.c_type) == kind]
+    c.locking = [l.clone() for l in c.locking if !locks.contains(l.lock)]
+    c.notes = [n.replace(begun, "held $kind") for n in c.notes]
+    if s.taking(known) is .Some(t) {
+        // Each function has one of the modes, all of which are right.
+        let mode = c.params[t.mode].name.clone()
+        c.asserts = [a.clone() for a in c.asserts if !(rules.has_word(a.that, mode) && a.only_if.is_empty())]
+    }
+    c
+}
+/// `o` without its argument `at`, for which C gets `instead`.
+priv fn Operation.without(o: Operation, at: u64, instead: Give) -> Operation {
+    let out = o.clone()
+    out.gives = [match g { .Given(i) => if i == at { instead.clone() } else if i > at { Give.Given(i - 1) } else { Give.Given(i) }, _ => g.clone() } for g in o.gives]
+    out.arguments = [o.arguments[i].clone() for i in 0..o.arguments.len() if i != at]
+    if o.guarded > at { out.guarded = o.guarded - 1 }
+    out
+}
+
+/// One operation for each way to hold the lock that `o` takes.
+fn Module.taken(mut m: Module, s: Install, o: Operation, c: rules.Claim, t: Taking) {
+    let (lock, mode) = (rules.argument_name(c.params[t.lock].name), rules.argument_name(c.params[t.mode].name))
+    let .Some(at) = o.arguments.find_index({ a => a.name == mode }) else { return }
+    for h in s.plan.holds.lookup(t.kind) ?? [] {
+        let one = o.without(at, Give.Number("pgsys.${h.constant}"))
+        let guard = "${t.kind}${h.suffix}"
+        one.name = "${o.name}${h.suffix}"
+        one.begins = guard.clone()
+        // Only a `mut` argument of a service's operation makes Blood refuse to take what is behind a lock twice.
+        for i in 0..one.arguments.len() { if one.arguments[i].name == lock { one.arguments[i].how = "mut"; one.arguments[i].typ = "view ${t.kind}" } }
+        one.answered = o.core == "bool"
+        one.lenders = [lock.clone()]
+        one.about.push("    /// It takes $lock (${h.constant}). Whoever calls it must not have that already.\n")
+        m.guards.push(Guarded { lock: t.kind.clone(), hold: h.clone(), name: one.name.clone(), takes: true, answered: one.answered, sometimes: o.begins_if, service: o.service, throws: o.throws, more: [a.clone() for a in one.arguments if a.name != lock], usual: true })
+        m.operations.push(one)
+    }
+}
+/// One operation for each guard that `o` ends, which is its last argument.
+fn Module.given_back(mut m: Module, s: Install, o: Operation, kind: str) {
+    let last = o.arguments.len() - 1
+    for h in s.plan.holds.lookup(kind) ?? [] {
+        let one = o.clone()
+        one.name = "${o.name}${h.suffix}"
+        one.arguments[last].typ = "$kind${h.suffix}"
+        m.guards.push(Guarded { lock: kind.clone(), hold: h.clone(), name: one.name.clone(), takes: false, answered: false, sometimes: false, service: o.service, throws: o.throws, more: o.arguments[0..last].to_vec(), usual: !s.plan.seldom.contains(o.function) })
+        m.operations.push(one)
+    }
+}
+/// An operation with a guard, for the same one with data behind the lock. `usual`: callers were seen to end a lock with it.
+struct Guarded { lock: str, hold: Hold, name: str, takes: bool, answered: bool, sometimes: bool, service: u64, throws: bool, more: Vec<Argument>, usual: bool }
+
+/// The guards, and the type that ties data to its lock.
+fn Module.lock_types(mut m: Module, s: Install) -> str {
+    let text = ""
+    // The end that callers use comes first.
+    m.guards.sort_by_key { g => !g.usual }
+    let kinds: Vec<str> = [k.clone() for k in s.plan.holds.keys_view() if m.guards.any({ g => g.lock == k })]
+    kinds.sort()
+    for kind in kinds {
+        let c = m.c_types.lookup(kind) ?? continue
+        let ways = s.plan.holds.lookup(kind) ?? []
+        // C may say more than that the lock is held.
+        let answered = m.guards.any({ g => g.lock == kind && g.answered })
+        let field = if answered { "pub answer: bool, " } else { "" }
+        for h in ways {
+            let guard = "$kind${h.suffix}"
+            m.kinds.insert(guard.clone(), Held.Whole("address"))
+            let ends = std.text.join([g.name.clone() for g in m.guards if g.lock == kind && !g.takes && g.hold.suffix == h.suffix], ", or ")
+            text.push("/// A held $kind (${h.constant}).${if answered { " `answer` is what C said when it took it." } else { "" }} It has to be ended: $ends.\npub linear struct $guard { ${field}priv p: u64, priv lease: view Anchor }\n")
+        }
+        let takers = [g.clone() for g in m.guards if g.lock == kind && g.takes]
+        let first = std.text.join(["${g.name}Of" for g in takers if !g.sometimes], ", ")
+        text.push("/// What an author has in shared memory, of type `T`, and the $kind that everybody takes who uses it. There is no way to it but through a guard: ${if first == "" { std.text.join(["${g.name}Of" for g in takers], ", ") } else { first }}.\n")
+        text.push("pub struct ${kind}Of<T> { priv lock: view $kind, priv data: view T, priv cell: view std.cell.Cell<T> }\n")
+        text.push("/// The word of whoever calls it: at the address `data` is a `T`, for as long as `at` lasts, and whoever uses it, in any process, has `lock` then.\n")
+        text.push("pub fn ${kind}Of.lent<L: ?Discard, T: ?Discard>(at: L, lock: $c, data: u64) -> ${kind}Of<T> from { at } needs { pgsys.Raw } { ${kind}Of { lock: at_address<L, $kind>(at, lock.raw()), data: at_address<L, T>(at, data), cell: at_address<L, std.cell.Cell<T>>(at, data) } }\n")
+        for h in ways {
+            let guard = "$kind${h.suffix}"
+            let ends = std.text.join(["${g.name}Of" for g in m.guards if g.lock == kind && !g.takes && g.hold.suffix == h.suffix], ", or ")
+            text.push("/// What a held $kind (${h.constant}) guards, ${if h.alone { "to read and to change" } else { "to read" }}. It has to be ended: $ends.\npub linear struct ${guard}Of<T> { ${field}priv held: $guard, priv data: view T${if h.alone { ", priv cell: view std.cell.Cell<T>" } else { "" }} }\n")
+            text.push("pub fn ${guard}Of.it<T: ?Discard>(x: ${guard}Of<T>) -> view T from { x } { x.data }\n")
+            if h.alone {
+                text.push("pub fn ${guard}Of.set<T: std.Copy + std.Storable>(mut x: ${guard}Of<T>, move value: T) { x.cell.set(value) }\n")
+                text.push("/// `f` gets a copy, which is written back at the end. If `f` fails, nothing has changed.\npub fn ${guard}Of.change<T: std.Copy + std.Storable, R>(mut x: ${guard}Of<T>, f: (mut T) -> R fails E) -> R fails { E } {\n    let copy = x.cell.get()\n    let r = f(mut copy)?\n    x.cell.set(copy)\n    r\n}\n")
+            }
+        }
+        for g in m.guards {
+            if g.lock != kind { continue }
+            let guard = "$kind${g.hold.suffix}"
+            let service = SERVICES.split_whitespace()[g.service].clone()
+            let tail = "needs { $service }${if g.throws { " fails { aorta.Error }" } else { "" }}"
+            let mark = if g.throws { "?" } else { "" }
+            let more = std.text.join([", ${a.text()}" for a in g.more], "")
+            if g.takes {
+                let passed = std.text.join([", ${if a.how == "" { "" } else { "${a.how} " }}${a.name}" for a in g.more], "")
+                let made = "${guard}Of { ${if answered { "answer: held.answer, " } else { "" }}held: move held, data: x.data${if g.hold.alone { ", cell: x.cell" } else { "" }} }"
+                let call = "$service.${g.name}(mut x.lock$passed)$mark"
+                text.push("/// ${g.name} for what is behind the lock: its result is the way to it.\npub fn ${g.name}Of<T: ?Discard>(mut x: ${kind}Of<T>$more) -> ${if g.sometimes { "Option<${guard}Of<T>>" } else { "${guard}Of<T>" }} from { x } $tail {\n")
+                text.push(if g.sometimes { "    match $call { .Some(held) => .Some($made), .None => .None }\n}\n" } else { "    let held = $call\n    $made\n}\n" })
+            } else {
+                let passed = std.text.join(["${if a.how == "" { "" } else { "${a.how} " }}${a.name}, " for a in g.more], "")
+                text.push("/// ${g.name} for what is behind the lock.\npub fn ${g.name}Of<T: ?Discard>(${if more == "" { "" } else { "${more[2..more.len()]}, " }}move x: ${guard}Of<T>) $tail {\n    let ${guard}Of { held, .. } = move x\n    $service.${g.name}(${passed}move held)$mark\n}\n")
+            }
+        }
+    }
+    text
+}

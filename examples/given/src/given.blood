@@ -27,23 +27,23 @@ pub fn given_validator(options: [str], catalog: pgsys.Oid) fails { aorta.Error }
 
 pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.Raw } {
     // ---- planning
-    fn GetForeignRelSize(root: pgapi.PlannerInfo, baserel: pgapi.RelOptInfo, foreigntableid: pgsys.Oid) fails { aorta.Error } {
-        pgsys.RelOptInfo.rows(baserel.raw()).write(lines(rows_of(foreigntableid)?).len().to_f64())
+    fn GetForeignRelSize(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, mut baserel: pgapi.Exclusive<pgapi.RelOptInfo>, foreigntableid: pgsys.Oid) fails { aorta.Error } {
+        pgsys.RelOptInfo.rows(baserel.it().raw()).write(lines(rows_of(foreigntableid)?).len().to_f64())
     }
-    fn GetForeignPaths(root: pgapi.PlannerInfo, baserel: pgapi.RelOptInfo, foreigntableid: pgsys.Oid) fails { aorta.Error } {
-        let rel = baserel.raw()
+    fn GetForeignPaths(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, mut baserel: pgapi.Exclusive<pgapi.RelOptInfo>, foreigntableid: pgsys.Oid) fails { aorta.Error } {
+        let rel = baserel.it().raw()
         let cost = rel.read().rows * pgsys.Globals.cpu_tuple_cost().read()
-        pgsys.add_path(rel, std.ffi.MutPtr.from_raw(path(root.raw(), rel, cost)?.raw()))?
+        pgsys.add_path(rel, std.ffi.MutPtr.from_raw(path(root.it().raw(), rel, cost)?.raw()))?
     }
     /// All of the WHERE clause is left to Postgres, which tests each row.
-    fn GetForeignPlan(root: pgapi.PlannerInfo, baserel: pgapi.RelOptInfo, foreigntableid: pgsys.Oid, best_path: pgapi.ForeignPath, tlist: Option<view pgapi.List>, scan_clauses: Option<view pgapi.List>, outer_plan: Option<view pgapi.Plan>, cx: pgapi.MemoryContext) -> view pgapi.ForeignScan fails { aorta.Error } {
+    fn GetForeignPlan(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, mut baserel: pgapi.Exclusive<pgapi.RelOptInfo>, foreigntableid: pgsys.Oid, best_path: pgapi.ForeignPath, tlist: Option<view pgapi.List<pgapi.TargetEntry>>, scan_clauses: Option<view pgapi.List<pgapi.Node>>, outer_plan: Option<view pgapi.Plan>, cx: pgapi.MemoryContext) -> view pgapi.ForeignScan fails { aorta.Error } {
         let none: std.ffi.MutPtr<pgsys.List> = std.ffi.MutPtr.null()
         let tests = pgsys.extract_actual_clauses(list(scan_clauses), false)?
-        pgapi.ForeignScan.lent(cx, pgsys.make_foreignscan(list(tlist), tests, baserel.get().relid, none, none, none, none, std.ffi.MutPtr.null())?)
+        pgapi.ForeignScan.lent(cx, pgsys.make_foreignscan(list(tlist), tests, baserel.it().get().relid, none, none, none, none, std.ffi.MutPtr.null())?)
     }
     // ---- running
-    fn BeginForeignScan(node: pgapi.ForeignScanState, eflags: i32) fails { aorta.Error } {
-        if eflags & pgsys.EXEC_FLAG_EXPLAIN_ONLY != 0 { return }
+    fn BeginForeignScan(node: pgapi.ForeignScanState, eflags: pgapi.ExecFlags) fails { aorta.Error } {
+        if eflags.has(pgapi.EXEC_FLAG_EXPLAIN_ONLY) { return }
         let here = aorta.here()
         let table = node.get().ss.ss_currentRelation.read()
         let types = pgsys.TupleDescGetAttInMetadata(table.rd_att)?
@@ -90,7 +90,7 @@ pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.R
     fn EndForeignScan(node: pgapi.ForeignScanState) fails { aorta.Error } {}
 }
 fn state(node: pgapi.ForeignScanState) -> std.ffi.MutPtr<Scan> needs { pgapi.Fields, pgsys.Raw } { std.ffi.MutPtr.from_raw(node.get().fdw_state.raw()) }
-fn list(l: Option<view pgapi.List>) -> std.ffi.MutPtr<pgsys.List> needs { pgsys.Raw } { match l { .Some(l) => l.raw(), .None => std.ffi.MutPtr.null() } }
+fn list<T: ?Discard>(l: Option<view pgapi.List<T>>) -> std.ffi.MutPtr<pgsys.List> needs { pgsys.Raw } { match l { .Some(l) => l.raw(), .None => std.ffi.MutPtr.null() } }
 
 /// The one way to read the table: from the first row to the last. Two majors added an argument.
 @pg.only(max: 16) fn path(root: std.ffi.MutPtr<pgsys.PlannerInfo>, rel: std.ffi.MutPtr<pgsys.RelOptInfo>, cost: f64) -> std.ffi.MutPtr<pgsys.ForeignPath> needs { pgsys.Raw } fails { aorta.Error } {

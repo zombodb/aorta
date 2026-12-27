@@ -1,0 +1,9 @@
+/// Finds which numbers of Postgres's interface are not interchangeable, from its source: families of constants, and the
+/// parameters and results that take only those of one family.
+Package {
+    name: "families"
+    src: "src"
+    deps: [
+        Dep { name: "rules" }
+    ]
+}

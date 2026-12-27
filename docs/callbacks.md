@@ -10,27 +10,27 @@ Postgres calls your extension at many places: before it plans a query, for each 
 
 ```blood
 pub layer Careful: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields, pgsys.Raw } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         let q = h.parse.get()
         if q.commandType == pgsys.CMD_DELETE && q.jointree.read().quals.is_null() {
             fail aorta.Error.new(pgsys.ERRCODE_CARDINALITY_VIOLATION, "add a WHERE clause")
         }
-        h.prev(cx)?
+        h.prev(move before, cx)?
     }
 }
 ```
 
-- **Hooks are a chain.** Postgres calls the hook that was installed last, and each calls the one that was there before it. In C you keep that one in a variable such as `prev_planner`. Here `h` has it.
-- **`h` has the parameters** under their C names, and the previous hook: that of another extension, or Postgres's own function.
-- **`h.prev()?` calls the previous hook**, with the parameters as they are now. To change one, assign it first: `h.cursorOptions = 0`. It uses `h` up, so calling it twice does not compile. To use a parameter afterwards, take it out before: `let q = h.queryDesc`.
-- **You cannot forget it.** A hook without a result returns `pgapi.Chained`, which only `h.prev()` and `h.skip()` give. `skip` says that nothing else shall run. A hook with a result returns that, usually what `prev` gave.
-- **Often there is no previous hook.** For some hooks Postgres then has a function of its own, such as `standard_planner`, and `prev` calls that. For the others the type of `h.prev()` tells you what to do:
+- **Hooks are a chain.** Postgres calls the hook that was installed last, and each calls the one that was there before it. In C you keep that one in a variable such as `prev_planner`. Here it is `before`: the hook of another extension, or Postgres's own function.
+- **`h` has the parameters** under their C names.
+- **`h.prev(move before)?` calls the previous hook**, with the parameters as they are now. To change one, assign it first: `h.cursorOptions = 0`. It uses `before` up, so calling it twice does not compile. The parameters are still in `h` afterwards. What you found in them before may be gone, since the previous hook had them: see [below](#what-a-call-makes-stale).
+- **You cannot forget it.** A hook without a result returns `pgapi.Chained`, which only `h.prev(move before)` and `before.skip()` give. `skip` says that nothing else shall run. A hook with a result returns that, usually what `prev` gave.
+- **Often there is no previous hook.** For some hooks Postgres then has a function of its own, such as `standard_planner`, and `prev` calls that. For the others the type of `h.prev(move before)` tells you what to do:
 
-  | `h.prev()?` gives | If there is no previous hook |
+  | `h.prev(move before)?` gives | If there is no previous hook |
   |---|---|
   | the hook's own type | There is a function of Postgres, and it ran. Some hooks start with one, such as `ldap_password_hook`. |
   | `pgapi.Chained` | The function of Postgres ran. If it has none, nothing happens, which is what Postgres does without a hook. |
-  | `Option<T>` | `.None`: say what the answer is. `h.prev()? ?? true` for `ExecutorCheckPerms_hook`, `h.prev()? ?? false` for `get_relation_stats_hook`. `aorta` does not guess, because it is not always false or 0. |
+  | `Option<T>` | `.None`: say what the answer is. `h.prev(move before)? ?? true` for `ExecutorCheckPerms_hook`, `h.prev(move before)? ?? false` for `get_relation_stats_hook`. `aorta` does not guess, because it is not always false or 0. |
   | `Option<pgapi.Chained>` | `.None`: Postgres would do work of its own, which a hook replaces. Do that work, and return `pgapi.Chained.by_hand()`. So far only `ExplainOneQuery_hook` in 15 and 16. |
 
   The comment above `prev` in the generated `pgapi.blood` says which it is.
@@ -43,8 +43,8 @@ A hook without a result, which does something afterwards:
 
 ```blood
 pub layer OnStart: pgapi.ExecutorStart_hook needs { pgapi.Chain } {
-    fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained fails { aorta.Error } {
-        let done = h.prev()?
+    fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
+        let done = h.prev(move before)?
         look_around()?
         done
     }
@@ -59,7 +59,7 @@ fn look_around() fails { aorta.Error } { }
 
 ## Reading what you are given
 
-`x.get()` copies the C struct behind `x`. It needs `pgapi.Fields`, and is safe. Pointers inside the copy are raw, because nothing says how long they last: following one needs `pgsys.Raw`, and `ffi: Ffi {}` in `package.blood`. A parameter that may be NULL is an `Option`, so the compiler asks you to test it.
+`x.get()` copies the C struct behind `x`. It needs `pgapi.Fields`, and is safe. Pointers inside the copy are raw, because nothing says how long they last: following one needs `pgsys.Raw`, and `ffi: Ffi {}` in `package.blood`. For the fields that point to a node or a `List` you need neither: `x.rtable()` follows the pointer and knows [what the list holds](server.md#what-a-list-holds). A parameter that may be NULL is an `Option`, so the compiler asks you to test it.
 
 A function that wants a C string gets one from a context: `pgapi.Transaction.get_namespace_oid(cx.c_string("public")?, false)?`. In a hook, `aorta.here().cx()` is the current one.
 
@@ -73,6 +73,28 @@ HERE
 ```blood
 pgapi.IndexBuildResult.lent(cx, pgapi.put(cx, pgsys.IndexBuildResult { heap_tuples: n, index_tuples: m })?)
 ```
+
+## What a call makes stale
+
+Some functions change what you are given: they grow an array of the planner, or free a list. What you had from it before may then be gone. For the types where that is common, such as `PlannerInfo`, `RelOptInfo` and `LogicalDecodingContext`, you get no plain view but `pgapi.Exclusive<..>`, the only handle to the thing. A function that changes it takes it with `mut`, and then the compiler refuses to use what came from it before:
+
+```blood
+/// `root` is `h.root` of a hook, or a parameter of a function in a table.
+fn without_the_first(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } {
+    pgapi.Backend.expand_planner_arrays(mut root, 1, cx)?
+    // Found before that call, `rel` could not be used here.
+    let rel = pgapi.Backend.find_base_rel(root.it(), 1)?
+    defer pgapi.done(move rel)
+    pgapi.Backend.mark_dummy_rel(mut rel)?
+}
+```
+
+- **`x.it()` is the thing itself**, for reading and for functions that only look at it: `root.it().get()`.
+- **Functions give such handles too**, as `find_base_rel` does. Put one away with `pgapi.done(move rel)`, which does nothing to the relation. One that you forget does not compile.
+- **A helper of yours** takes `root: view pgapi.PlannerInfo` if it only reads, and `mut root: pgapi.Exclusive<pgapi.PlannerInfo>` if it changes something.
+- **One that may be missing** is an `Option`. `if pgapi.present(mut h.input_rel) is .Some(rel) { .. }` gives the handle in it, which ends with `done` as well.
+- **`h.prev(move before)` counts as a change** of every parameter that `h` has, since nobody knows what the other hooks do.
+- **It is not complete.** Two handles to the same thing, fetched one after the other, do not know of each other. A parameter that is a plain view can be taken out before `prev`, with `let q = h.queryDesc`, and used afterwards. And where a function takes the thing together with a part of it, or can take NULL for it, the comment of the function says that earlier results are gone, and the compiler does not check it.
 
 ## A table of functions
 
@@ -145,7 +167,7 @@ At the other events nothing happens. An error in `Forget` does not compile, and 
 
 They come from Postgres's own source: who calls the function, with what, and what they do with the answer. To see one, look for its service in `src/pgapi.blood` of the generated `pgsys`.
 
-- **No `fails`** means that Postgres calls it where it cannot take an error: in a critical section, while a transaction is aborted, while the process ends or while an error is reported. The comment above the operation says which, and through which functions. Handle the error yourself. Everywhere else you may raise one, as in C. If your code traps, that becomes a `WARNING`, and the result is zero.
+- **No `fails`** means that Postgres calls it where it cannot take an error: in a critical section, while a transaction is aborted, while the process ends or while an error is reported. The comment above the operation says which, and through which functions. Handle the error yourself. In a critical section an error, a trap too, takes the server down, and an ordinary memory context gives no memory ([When there is no way back](server.md#when-there-is-no-way-back)). Everywhere else you may raise one, as in C. If your code traps, that becomes a `WARNING`, and the result is zero.
 - **`needs`** can have `pgapi.Transaction`, and `aorta.Spi` for [queries](queries.md), unless Postgres also calls it without a transaction. Then the compiler refuses it. `pgapi.Backend`, `pgapi.Fields`, `pgsys.Raw`, `aorta.Mem` and `aorta.Log` are always there, and `pgapi.Chain` in hooks. Services of your own are not.
 - **A number that C wants through a pointer** is part of the result.
 - **`OPEN`** marks what the source does not say. About memory the type is then the strict one. About errors and transactions it allows what C allows, so read the comment.

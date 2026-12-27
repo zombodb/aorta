@@ -1,0 +1,85 @@
+/// The guards of a server's own locks, from what the contracts say about them. The server here has a kind of lock of its own.
+namespace bindgen
+
+priv const GATE_HEADER: str = """
+#include "postgres.h"
+#define PG_VERSION_NUM 180007
+typedef struct MemoryContextData { int id; } MemoryContextData;
+typedef MemoryContextData *MemoryContext;
+extern MemoryContext CurrentMemoryContext;
+extern void *MemoryContextAlloc(MemoryContext c, unsigned long n);
+typedef struct Gate { int n; } Gate;
+typedef enum GateMode { GATE_ONE, GATE_MANY, GATE_WAIT } GateMode;
+extern bool gate_close(Gate *gate, GateMode how);
+extern bool gate_try(Gate *gate, GateMode how);
+extern void gate_open(Gate *gate);
+extern void gate_leave(Gate *gate, int n);
+extern void gates_count(int n);
+"""
+priv const GATE_SERVER: str = """
+#include "access/things.h"
+MemoryContext CurrentMemoryContext;
+void *MemoryContextAlloc(MemoryContext c, unsigned long n) { return 0; }
+bool gate_close(Gate *gate, GateMode how) { gate->n = how; return true; }
+bool gate_try(Gate *gate, GateMode how) { gate->n = how; return true; }
+void gate_open(Gate *gate) { gate->n = 0; }
+void gate_leave(Gate *gate, int n) { gate->n = n; }
+void gates_count(int n) { }
+"""
+priv fn locking(lines: Vec<str>) -> str { ",\"locking\":[${std.text.join(["{$l,\"by\":\"f\"}" for l in lines], ",")}]" }
+/// The contracts. `alone` are the modes in which nobody else can hold a gate.
+priv fn gates(alone: str) -> str {
+    let both = "${never("gate", "")},{\"name\":\"how\"}"
+    let begins = ",\"begins\":\"HeldGate\",\"begins_grade\":\"proved\",\"ended_by\":[\"gate_open\"]"
+    let held = "\"lock\":\"gate\",\"does\":\"holds after\",\"mode\":\"how\",\"alone\":[$alone]"
+    std.text.join([
+        "{\"format\":1,\"read\":[\"18.1\"],\"modes\":[]}"
+        proved("gate_close", "bool (Gate *, GateMode)", "value", "error", both, "$begins${locking([held.clone(), "\"lock\":\"gate\",\"does\":\"takes\",\"mode\":\"how\""])}")
+        proved("gate_try", "bool (Gate *, GateMode)", "value", "error", both, "$begins,\"begins_if\":\"true\"${locking(["$held,\"answer\":\"other\""])}")
+        proved("gate_open", "void (Gate *)", "void", "error", never("gate", ""), ",\"finishes\":\"HeldGate\",\"after_error\":\"skipped\"${locking(["\"lock\":\"gate\",\"does\":\"gives back\""])}")
+        proved("gate_leave", "void (Gate *, int)", "void", "error", "${never("gate", "")},{\"name\":\"n\"}", locking(["\"lock\":\"gate\",\"does\":\"gives back\""]))
+        // Two functions of Postgres that take gates of its own, which says what the modes are for.
+        proved("gates_count", "void (int)", "void", "error", "{\"name\":\"n\"}", locking(["\"lock\":\"First\",\"does\":\"takes\",\"mode\":\"GATE_ONE\"", "\"lock\":\"Second\",\"does\":\"takes\",\"mode\":\"GATE_MANY\"", "\"lock\":\"Third\",\"does\":\"needs\",\"mode\":\"GATE_ONE\""]))
+    ], "\n")
+}
+priv fn api_of(dir: str, alone: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, headers.Schema, std.Malformed, std.Overflow, headers.Stuck } {
+    let _ = bind_small(dir, Small { headers: [("access/things.h", GATE_HEADER)], server: GATE_SERVER, contracts: gates(alone) })?
+    let said = blood("check", dir)?
+    if said != "" { std.sys.Stdio.eprintln(said) }
+    assert said == ""
+    std.sys.Fs.read_text("$dir/out/src/pgapi.blood")?
+}
+
+test "a lock that an argument names gives a guard for each mode" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let api = api_of(t.path(), "\"GATE_ONE\"")?
+        // The mode that no function uses is no way to hold a lock, and the functions for the others need no mode.
+        assert missing(api, """
+            fn gate_closeOne(mut gate: view Gate) -> GateOne from { gate } fails { aorta.Error };
+            fn gate_closeMany(mut gate: view Gate) -> GateMany from { gate } fails { aorta.Error };
+            fn gate_tryMany(mut gate: view Gate) -> Option<GateMany> from { gate } fails { aorta.Error };
+            fn gate_openOne(move held_gate: GateOne) fails { aorta.Error };
+            fn gate_leaveMany(n: i32, move held_gate: GateMany) fails { aorta.Error };
+            /// It takes gate (GATE_ONE). Whoever calls it must not have that already.
+            /// Whoever calls it must have Third (GATE_ONE).
+            """) == []
+        for gone in ["fn gate_close(", "fn gate_open(", "HeldGate", "GateWait"] { assert !api.contains(gone) }
+        // What callers use comes first, though the other is before it in the alphabet.
+        assert api.contains("It has to be ended: gate_openOne, or gate_leaveOne.")
+        // The abort gives the lock back, so both ends wait for no error, although they can raise one.
+        assert api.split("if aorta.waiting().is_null() {").len() == 5
+        // Only who is alone can write.
+        assert api.contains("pub fn GateOneOf.set<") && api.contains("pub fn GateOneOf.change<") && api.contains("pub fn GateManyOf.it<")
+        assert !api.contains("GateManyOf.set<") && !api.contains("GateManyOf.change<")
+    }
+}
+test "nobody writes behind a lock if nobody is known to be alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let api = api_of(t.path(), "")?
+        assert api.contains("pub fn GateOneOf.it<") && !api.contains("Of.set<") && !api.contains("Of.change<")
+    }
+}

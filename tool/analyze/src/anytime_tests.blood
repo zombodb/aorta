@@ -262,6 +262,20 @@ test "a callback that nobody knows needs what its contract says" {
     }
 }
 
+test "a variable that starts with a function and is never empty holds what the server put there" {
+    let more = "\ndefine void @idle() {\n  ret void\n}\ndefine void @chooses() {\n  store ptr WHAT, ptr @Given, align 8\n  ret void\n}\n"
+    for (start, then, known) in [("@idle", "@follows", true), ("@idle", "null", false), ("null", "@idle", false)] {
+        let g = Graph.new()
+        g.add(Module.parse("${ENDING_ONE.replace("@Given = global ptr null", "@Given = global ptr $start")}${more.replace("WHAT", then)}"), false)
+        g.link(Map.new())
+        let through = g.functions[g.functions[g.find("calls_given") ?? 0].sites[0].to].clone()
+        assert through.sites.any({ x => x.to == INDIRECT }) != known
+        // Then it raises what one of them does, and nothing else.
+        let throws = g.verdicts(Externals.new()).throws[g.find("calls_given") ?? 0]
+        assert (throws == .Indirect) != known
+    }
+}
+
 test "a guess about a callback does not hold its callers to a transaction, and the contract then says that there may be none" {
     for (state, grade, outside) in [("transaction", "strict", true), ("transaction", "shown", false), ("none", "shown", true)] {
         let g = Graph.new()

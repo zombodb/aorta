@@ -1,0 +1,69 @@
+/// What `aorta show` says of lists: what one holds, what the compiler refuses, and how to read or make it.
+namespace index
+
+/// How to read one with the functions of C, from its line in rules/lists.txt: a list of numbers has functions of its own.
+fn held(typ: str) -> str {
+    let (one, or_null) = if typ.ends_with(" or NULL") { (typ[0..typ.len() - 8].clone(), ", and some can be NULL") } else { (typ.clone(), "") }
+    let words = match one {
+        "int" => "`int`: list_nth_int reads them",
+        "Oid" => "`Oid`: list_nth_oid reads them",
+        "xid" => "`TransactionId`: lfirst_xid reads them, from a cell of list_nth_cell",
+        "Node *" => "`Node *`, of any kind",
+        _ => if ["T", "U", "T *", "U *"].any({ l => l == one }) { "whatever the caller has" } else { "`$one`" },
+    }
+    "$words$or_null"
+}
+/// What a line of rules/lists.txt says of `what`: a list, or a single node.
+fn holds(what: str, typ: str) -> str { if typ.starts_with("is ") { "$what is always a `${typ[3..typ.len()]}`, or NULL. $BY_USE" } else { "$what is a List of ${held(typ)}. $BY_USE" } }
+
+/// `RangeTblEntry` of `Option<view List<RangeTblEntry>>`, "" of a plain list, and `.None` of what is no list.
+priv fn element_in(typ: str) -> Option<str> {
+    let core = core_of(typ)
+    if core != "List" && core != "OwnedList" { return .None }
+    let at = typ.find("$core<") ?? return .Some("")
+    let end = closing_angle(typ, at + core.len())
+    .Some(typ[at + core.len() + 1..end].clone())
+}
+priv fn closing_angle(t: str, open: u64) -> u64 {
+    let depth: u64 = 0
+    for i in open..t.len() { if t.byte(i) == '<' { depth += 1 } else if t.byte(i) == '>' { depth -= 1; if depth == 0 { return i } } }
+    t.len()
+}
+priv fn is_number(e: str) -> bool { e == "i32" || e.starts_with("pgsys.") }
+priv fn is_letter(e: str) -> bool { e.len() == 1 }
+/// The type as an author writes it, who is in another namespace.
+priv fn written(e: str) -> str { if e == "i32" || e.starts_with("pgsys.") || is_letter(e) { e.clone() } else if e.starts_with("Nullable<") { written(e[9..e.len() - 1].clone()) } else { "pgapi.${e.replace("List<Pointer>", "List")}" } }
+
+/// The rule for a list in the signature of a function of `pgapi`: `name` is a parameter, or "" for the result.
+fn rule_of_list(name: str, typ: str) -> str {
+    let e = element_in(typ) ?? return ""
+    let (what, r) = if name == "" { ("The result", if core_of(typ) == "OwnedList" { "r.list()" } else { "r" }) } else { ("`$name`", name.clone()) }
+    if e == "" { return if name == "" { "$what is a plain list: Postgres's source does not show what it holds. Who knows it says so with pgapi.List.of, which needs pgsys.Raw." } else { "$what is a plain list, so `.plain()` of any other will do." } }
+    if is_letter(e) { return "$what is a list of `$e`, which is whatever the caller has, the same in every place of this call. Another kind in one of them does not compile." }
+    let kind = written(e)
+    if name != "" { return "$what has to be a list of `$kind`${if e.starts_with("Nullable<") { ", in which some can be NULL" } else { "" }}. Another list does not compile.${if e == "Node" { " `.nodes()` makes one of a list of one kind of node." } else { "" }}" }
+    if is_number(e) { return "$what is a list of `$kind`, and cannot be read as another: `$r.number(i)` is one, and `$r.numbers()` copies all into a Vec, 4 bytes for each." }
+    if e.starts_with("Nullable<") { return "$what is a list of `$kind` in which some can be NULL: `$r.at_or_null(i)` is one, or .None." }
+    "$what is a list of `$kind`, and cannot be read as another: `$r.at(i)` is one, without a copy, and `$r.to_vec()` copies the pointers into a Vec, 8 bytes for each.${if e == "Node" { " Of a node, `.to<pgapi.Var>()` asks whether it is that." } else { "" }}"
+}
+/// A line for a call: how to make the list for parameter `name`, "" if there is nothing to say.
+fn list_for(name: str, typ: str) -> str {
+    let e = element_in(typ) ?? return ""
+    if e == "" || is_letter(e) || core_of(typ) == "OwnedList" { return "" }
+    let made = if is_number(e) { "from_numbers" } else { "from" }
+    "// $name: pgapi.List.$made<${written(e)}>(cx, xs)?, where xs is a Vec or an array of them${if e.starts_with("Nullable<") { ", and `.nullable()` of that list" } else { "" }}; .None if xs is empty"
+}
+
+test "a list in a signature: what it holds, and what is refused" {
+    assert element_in("Option<view List<Nullable<Node>>>") == .Some("Nullable<Node>") && element_in("OwnedList<pgsys.Oid>") == .Some("pgsys.Oid") && element_in("view List") == .Some("") && element_in("List_array").is_none()
+    assert rule_of_list("", "Option<OwnedList<pgsys.Oid>>") == "The result is a list of `pgsys.Oid`, and cannot be read as another: `r.list().number(i)` is one, and `r.list().numbers()` copies all into a Vec, 4 bytes for each."
+    assert rule_of_list("", "Option<view List<Nullable<Plan>>>") == "The result is a list of `pgapi.Plan` in which some can be NULL: `r.at_or_null(i)` is one, or .None."
+    assert rule_of_list("tlist", "List<TargetEntry>") == "`tlist` has to be a list of `pgapi.TargetEntry`. Another list does not compile."
+    assert rule_of_list("list", "OwnedList<T>").contains("the same in every place") && rule_of_list("l", "List").contains(".plain()") && rule_of_list("n", "Option<view Node>") == ""
+    assert list_for("ids", "List<pgsys.Oid>") == "// ids: pgapi.List.from_numbers<pgsys.Oid>(cx, xs)?, where xs is a Vec or an array of them; .None if xs is empty"
+    assert list_for("l", "List<T>") == "" && list_for("l", "List") == ""
+}
+test "what C's own functions read from a list" {
+    assert held("Oid") == "`Oid`: list_nth_oid reads them" && held("Plan * or NULL") == "`Plan *`, and some can be NULL" && held("T *") == "whatever the caller has"
+    assert holds("It", "is FromExpr *") == "It is always a `FromExpr *`, or NULL. $BY_USE"
+}

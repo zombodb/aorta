@@ -112,6 +112,8 @@ pub struct Claim {
     /// True if nothing that the call can reach frees memory, closes something, takes something from an owner or changes which
     /// lightweight locks are held. Counts, such as the pin of a portal, and spinlocks do not show here.
     @std.Json(omit_empty: true) pub ends_nothing: Option<bool> = .None
+    /// What a call means in a critical section. If it is missing, nothing was found that every call does there.
+    @std.Json(omit_empty: true) pub critical: Option<CriticalClaim> = .None
     /// What is not known but does not keep the function from being used.
     @std.Json(omit_empty: true) pub notes: Vec<str> = []
     /// From an answer in rules/reviewed.jsonl, never in this file: what an author must know, and why it is not in `pgapi`.
@@ -135,9 +137,12 @@ pub struct Claim {
 pub struct LockClaim {
     pub lock: str
     /// "takes": the caller must not have it. "gives back": the caller must have it. "holds after": the caller has it then.
+    /// "needs": the caller must have it, in this mode if one is said, and still has it then.
     pub does: str
     /// How it is taken: `LW_SHARED`.
     @std.Json(omit_empty: true) pub mode: str = ""
+    /// For "holds after" with a mode that is a parameter: the modes in which nobody else can hold it, in any mode.
+    @std.Json(omit_empty: true) pub alone: Vec<str> = []
     /// For "holds after": only after the answer 0, false or NULL, "0", or only after any "other". "" if always.
     @std.Json(omit_empty: true) pub answer: str = ""
     @std.Json(omit_empty: true) pub only_if: Vec<str> = []
@@ -186,15 +191,29 @@ pub fn Claim.demands_of_arguments(c: Claim) -> Vec<str> {
 
 priv fn if_all(guards: Vec<str>) -> str { if guards.is_empty() { "" } else { ", if ${std.text.join(["`$g`" for g in guards], " and ")}" } }
 
-/// What it does to the server's own locks. No type says it.
+/// Whether `word` is one of the words of `text`.
+pub fn has_word(text: str, word: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = text.find_from(word, from) ?? return false
+        let end = at + word.len()
+        if (at == 0 || !is_word(text.byte(at - 1))) && (end == text.len() || !is_word(text.byte(end))) { return true }
+        from = end
+    }
+}
+
+/// What it does to the server's own locks, as far as no type of an argument says it.
 pub fn Claim.about_locks(c: Claim) -> Vec<str> {
     let out: Vec<str> = []
     for l in c.locking {
+        // The type of the argument says it.
+        if l.does == "needs" && c.params.any({ p => p.needs != "" && has_word(l.lock, p.name) }) { continue }
         let when = if_all(l.only_if)
         let mode = if l.mode == "" { "" } else { " (${l.mode})" }
         let said = match l.does {
             "takes" => "It takes ${l.lock}$mode$when. Whoever calls it must not have that already."
             "gives back" => "It gives back ${l.lock}$when. Whoever calls it must have that."
+            "needs" => "Whoever calls it must have ${l.lock}$mode$when."
             "holds after" => "Whoever calls it has ${l.lock}$mode afterwards${match l.answer { "" => "", "0" => " if the answer is 0, false or NULL", _ => " if the answer is not 0, false or NULL" }}$when."
             _ => continue
         }

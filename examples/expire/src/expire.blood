@@ -71,7 +71,7 @@ pub fn work(arg: pgsys.Datum) needs { Settings, pgapi.Backend, aorta.Mem, aorta.
         pgsys.ResetLatch(latch)
         pgsys.CHECK_FOR_INTERRUPTS()?
         // The settings were changed, most likely.
-        if woken & pgsys.WL_LATCH_SET != 0 { pgapi.Backend.ProcessConfigFile(pgsys.PGC_SIGHUP)? }
+        if woken & pgsys.WL_LATCH_SET != 0 { pgapi.Backend.ProcessConfigFile(pgapi.PGC_SIGHUP)? }
     }
 }
 /// Begins a transaction with a snapshot, which a query needs.
@@ -119,10 +119,11 @@ fn delete(r: Rule) -> u64 needs { pgapi.Backend, aorta.Spi, aorta.Mem, pgsys.Raw
     let here = aorta.here()
     let (user, context) = (here.cx().place(pgsys.Oid { v: 0 })?, here.cx().place(0i32)?)
     pgsys.GetUserIdAndSecContext(user, context)
-    pgapi.Backend.SetUserIdAndSecContext(r.owner, context.read() | pgsys.SECURITY_RESTRICTED_OPERATION)
+    let before = pgapi.SecurityFlags.adopt(context.read())
+    pgapi.Backend.SetUserIdAndSecContext(r.owner, before.or(pgapi.SECURITY_RESTRICTED_OPERATION))
     let deleted = here.cx().run(r.delete, ())?
     // After an error, the end of the transaction does this.
-    pgapi.Backend.SetUserIdAndSecContext(user.read(), context.read())
+    pgapi.Backend.SetUserIdAndSecContext(user.read(), before)
     deleted
 }
 

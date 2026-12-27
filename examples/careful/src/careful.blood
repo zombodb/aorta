@@ -1,25 +1,22 @@
 /// Refuses `update` and `delete` without `where`, which are usually a mistake, also inside `with`. Who means it says `where true`.
 namespace careful
 
-pub layer Careful: pgapi.planner_hook needs { pgapi.Chain, pgapi.Backend, pgapi.Fields, pgsys.Raw } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+pub layer Careful: pgapi.planner_hook needs { pgapi.Chain, pgapi.Fields } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         check(h.parse)?
-        h.prev(cx)?
+        h.prev(move before, cx)?
     }
 }
 
 /// Looks at a statement, and at each one in its `with`.
-fn check(statement: view pgapi.Query) needs { pgapi.Backend, pgapi.Fields, pgsys.Raw } fails { aorta.Error } {
-    let q = statement.get()
-    if changes_all_rows(q.commandType, q.jointree.is_null() || q.jointree.read().quals.is_null()) {
+fn check(q: view pgapi.Query) needs { pgapi.Fields } fails { aorta.Error } {
+    let filtered = if q.jointree() is .Some(from) { from.quals() is .Some(_) } else { false }
+    if changes_all_rows(q.get().commandType, !filtered) {
         fail aorta.Error.new(pgsys.ERRCODE_CARDINALITY_VIOLATION, "this changes every row: add a WHERE clause, or WHERE true if you mean it")
     }
-    if q.cteList.is_null() { return }
-    let list = pgapi.List.lent(statement, q.cteList)
-    for i in 0..pgapi.Backend.list_length(.Some(list)) {
-        let .Some(item) = pgapi.Backend.list_nth(list, i) else { continue }
-        let part: std.ffi.MutPtr<pgsys.CommonTableExpr> = std.ffi.MutPtr.from_raw(item.raw().raw())
-        check(pgapi.Query.lent(statement, std.ffi.MutPtr.from_raw(part.read().ctequery.raw())))?
+    let .Some(with) = q.cteList() else { return }
+    for i in 0..with.len() {
+        if with.at(i).ctequery() is .Some(node) { if node.to<pgapi.Query>() is .Some(part) { check(part)? } }
     }
 }
 fn changes_all_rows(command: u32, unconditional: bool) -> bool {

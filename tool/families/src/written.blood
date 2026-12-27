@@ -1,0 +1,338 @@
+/// C as somebody wrote it. The compiled files have lost the names of macros, so what needs those names reads the text:
+/// constants and the block that they are defined in, enums, functions, and macros that work like functions.
+namespace families
+
+/// Each word of the source has a number, so that long bodies are short lists.
+pub struct Words { priv ids: Map<str, u32>, priv texts: Vec<str> }
+
+pub fn Words.new() -> Words { Words { ids: Map.new(), texts: [] } }
+fn Words.id(mut w: Words, move text: str) -> u32 {
+    if w.ids.lookup(text) is .Some(id) { return id }
+    let id = w.texts.len().to_u32()
+    w.texts.push(text.clone())
+    w.ids.insert(text, id)
+    id
+}
+fn Words.text(w: Words, id: u32) -> str { w.texts[id.to_u64()].clone() }
+fn Words.is(w: Words, id: u32, text: str) -> bool { w.texts[id.to_u64()] == text }
+/// Whether it is a name, and not a sign or a number.
+fn Words.names(w: Words, id: u32) -> bool { let c = w.texts[id.to_u64()].byte(0); starts_name(c) }
+fn Words.counts(w: Words, id: u32) -> bool { let c = w.texts[id.to_u64()].byte(0); c >= '0' && c <= '9' }
+
+priv fn starts_name(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+priv fn in_name(c: u8) -> bool { starts_name(c) || c >= '0' && c <= '9' }
+
+/// The text without comments and strings, with a number for each character, and with one line for what a backslash continues.
+fn plain_c(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let (i, n) = (0u64, text.len())
+    while i < n {
+        let c = text.byte(i)
+        let next = if i + 1 < n { text.byte(i + 1) } else { 0u8 }
+        if c == '/' && next == '*' {
+            i += 2
+            while i < n && !(text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == '/') { i += 1 }
+            i += 2
+            out.push_byte(' ')
+        } else if c == '/' && next == '/' {
+            while i < n && text.byte(i) != '\n' { i += 1 }
+        } else if c == '"' {
+            i += 1
+            while i < n && text.byte(i) != '"' && text.byte(i) != '\n' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            i += 1
+            out.push_str(" \"\" ")
+        } else if c == '\'' {
+            let start = i + 1
+            i += 1
+            while i < n && text.byte(i) != '\'' && text.byte(i) != '\n' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            if i < n && i > start { out.push_str(" ${character(text[start..i])}$LETTER ") }
+            i += 1
+        } else if c == '\\' && next == '\n' { out.push_byte(' '); i += 2 }
+        else { out.push_byte(c); i += 1 }
+    }
+    out.to_str() ?? ""
+}
+
+/// Ends a number that was a character.
+const LETTER: str = "_letter"
+
+/// What is between the quotes, as a number.
+priv fn character(text: str) -> u64 {
+    if text.byte(0) != '\\' || text.len() < 2 { return text.byte(0).to_u64() }
+    match text.byte(1) {
+        'n' => 10, 't' => 9, 'r' => 13, 'b' => 8, 'f' => 12, 'v' => 11, 'a' => 7,
+        'x' => (try std.num.parse_u64_radix(text[2..text.len()], 16)).ok() ?? 0,
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => (try std.num.parse_u64_radix(text[1..text.len()], 8)).ok() ?? 0,
+        other => other.to_u64(),
+    }
+}
+
+/// The words of one piece of plain C. What starts with `#` in it is not left out.
+fn Words.read(mut w: Words, text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (i, n) = (0u64, text.len())
+    while i < n {
+        let c = text.byte(i)
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 { i += 1; continue }
+        let end = i + 1
+        if starts_name(c) { while end < n && in_name(text.byte(end)) { end += 1 } }
+        else if c >= '0' && c <= '9' { while end < n && (in_name(text.byte(end)) || text.byte(end) == '.') { end += 1 } }
+        else if end < n {
+            let d = text.byte(end)
+            let twice = d == c && (c == '+' || c == '-' || c == '<' || c == '>' || c == '&' || c == '|')
+            if twice || c == '-' && d == '>' || d == '=' && "-+*/%&|^=!<>".contains(text[i..i + 1]) {
+                end += 1
+                if twice && (c == '<' || c == '>') && end < n && text.byte(end) == '=' { end += 1 }
+            }
+        }
+        // Text of another language in a string is gone by now, but a file can have such a name.
+        if c < 128 { out.push(if w.ids.lookup(text[i..end]) is .Some(id) { id } else { w.id(text[i..end].clone()) }) }
+        i = end
+    }
+    out
+}
+
+/// A function with a body, or a macro that takes arguments. `types` has "" where C says nothing or it is no plain name.
+pub struct Written { pub name: u32, pub file: u64, pub own: bool, pub params: Vec<u32>, pub types: Vec<str>, pub body: Vec<u32> }
+
+/// `part` says that it begins at a number that has its name elsewhere, so others can have more of the same numbers.
+pub struct WrittenEnum { pub name: str, pub header: str, pub items: Vec<u32>, pub part: bool = false }
+
+pub struct Source {
+    pub words: Words = Words.new()
+    pub files: Vec<str> = []
+    /// The names of the enums.
+    pub types: Set<str> = Set.new()
+    /// Macros without arguments of the headers, and each block of them that nothing but comments and conditions interrupts.
+    pub macros: Map<u32, Vec<u32>> = Map.new()
+    pub blocks: Vec<(u64, Vec<u32>)> = []
+    pub enums: Vec<WrittenEnum> = []
+    pub enum_of: Map<u32, u64> = Map.new()
+    pub written: Vec<Written> = []
+    /// The type of each variable of a file, if it is one word.
+    pub variables: Map<(u64, u32), u32> = Map.new()
+    /// The functions by name, and by file and name those that only their file sees.
+    priv open: Map<u32, u64> = Map.new()
+    priv own: Map<(u64, u32), u64> = Map.new()
+    /// The numbers of all enumerators and macros that have one.
+    pub numbers: Map<u32, i64> = Map.new()
+    /// The numbers of the enumerators, and of the macros that somebody asked for.
+    priv items: Map<u32, i64> = Map.new()
+    priv known: Map<u32, Option<i64>> = Map.new()
+}
+
+/// Nothing read yet.
+pub fn Source.new() -> Source { Source {} }
+
+/// The function that `name` is in `file`.
+fn Source.find(s: Source, file: u64, name: u32) -> Option<u64> { if s.own.lookup((file, name)) is .Some(f) { .Some(f) } else { s.open.lookup(name) } }
+
+/// Reads a file. All headers have to come first.
+pub fn Source.add(mut s: Source, file: str, text: str) {
+    let at = s.files.len()
+    s.files.push(file.clone())
+    let header = file.ends_with(".h")
+    let code = std.bytes.Bytes.new()
+    let block: Vec<u32> = []
+    let plain = plain_c(text)
+    for line in plain.lines() {
+        let l = line.trim()
+        if !l.starts_with("#") {
+            code.push_str(line)
+            code.push_byte('\n')
+            if l != "" && !block.is_empty() { s.blocks.push((at, block)); block = [] }
+            continue
+        }
+        let rest = l[1..l.len()].trim()
+        if !rest.starts_with("define") {
+            let goes_on = ["if", "else", "elif", "endif", "undef"].any({ w => rest.starts_with(w) })
+            if !goes_on && !block.is_empty() { s.blocks.push((at, block)); block = [] }
+            continue
+        }
+        rest = rest[6..rest.len()].trim()
+        let end: u64 = 0
+        while end < rest.len() && in_name(rest.byte(end)) { end += 1 }
+        if end == 0 { continue }
+        let name = s.words.id(rest[0..end].clone())
+        if end < rest.len() && rest.byte(end) == '(' {
+            let close = std.text.find_byte_in(rest, end, rest.len(), ')')
+            if close >= rest.len() { continue }
+            let params: Vec<u32> = []
+            let list = s.words.read(rest[end + 1..close])
+            for (a, b) in s.words.pieces(list, 0, list.len(), ",") { params.push(if b == a + 1 { list[a] } else { s.words.id("?") }) }
+            let types: Vec<str> = ["" for _ in params]
+            let body = s.words.read(rest[close + 1..rest.len()])
+            s.put(Written { name, file: at, own: false, params, types, body })
+        } else if header && !s.words.is(name, "true") && !s.words.is(name, "false") {
+            let body = s.words.read(rest[end..rest.len()])
+            if body.is_empty() { continue }
+            if !s.macros.contains(name) { s.macros.insert(name, move body) }
+            block.push(name)
+        }
+    }
+    if !block.is_empty() { s.blocks.push((at, block)) }
+    let words = s.words.read(code.to_str() ?? "")
+    if header { s.read_enums(file, words) }
+    s.read_functions(at, words, !header)
+}
+
+priv fn Source.put(mut s: Source, move f: Written) {
+    let n = s.written.len()
+    if f.own { s.own.insert((f.file, f.name), n) } else { s.open.insert(f.name, n) }
+    s.written.push(move f)
+}
+
+/// The place of the bracket that closes the one at `at`, or the last place.
+fn Words.closing(w: Words, body: Vec<u32>, at: u64, end: u64) -> u64 {
+    let (open, depth) = (w.texts[body[at].to_u64()].byte(0), 0u64)
+    let close = match open { '(' => ')', '[' => ']', _ => '}' }
+    for i in at..end {
+        let t = w.texts[body[i].to_u64()].byte(0)
+        if t == open { depth += 1 } else if t == close { depth -= 1; if depth == 0 { return i } }
+    }
+    end - 1
+}
+
+/// The pieces of `from..to` between the `sign`s that are in no bracket.
+fn Words.pieces(w: Words, body: Vec<u32>, from: u64, to: u64, sign: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (start, depth) = (from, 0i64)
+    for i in from..to {
+        let t = w.texts[body[i].to_u64()]
+        if t == "(" || t == "[" || t == "{" { depth += 1 } else if t == ")" || t == "]" || t == "}" { depth -= 1 }
+        else if depth == 0 && t == sign { out.push((start, i)); start = i + 1 }
+    }
+    out.push((start, to))
+    out
+}
+
+priv fn Source.read_enums(mut s: Source, header: str, words: Vec<u32>) {
+    let i: u64 = 0
+    while i + 2 < words.len() {
+        let open = if s.words.is(words[i + 1], "{") { i + 1 } else { i + 2 }
+        if !s.words.is(words[i], "enum") || !s.words.is(words[open], "{") { i += 1; continue }
+        let close = s.words.closing(words, open, words.len())
+        let after = if close + 1 < words.len() && s.words.names(words[close + 1]) { s.words.text(words[close + 1]) } else { "" }
+        let name = if after != "" && i > 0 && s.words.is(words[i - 1], "typedef") || open == i + 1 { after } else { s.words.text(words[i + 1]) }
+        let e = WrittenEnum { name: name.clone(), header: header.clone(), items: [] }
+        let value: Option<i64> = .Some(-1)
+        for (from, to) in s.words.pieces(words, open + 1, close, ",") {
+            if from >= to || !s.words.names(words[from]) { continue }
+            value = if from + 1 < to && s.words.is(words[from + 1], "=") { s.reckon(words[from + 2..to].to_vec(), 0) } else if value is .Some(v) { .Some(v + 1) } else { .None }
+            if value is .Some(v) { s.items.insert(words[from], v) }
+            if e.items.is_empty() && to - from == 3 && s.words.names(words[from + 2]) { e.part = true }
+            if !s.enum_of.contains(words[from]) { s.enum_of.insert(words[from], s.enums.len()) }
+            e.items.push(words[from])
+        }
+        if name != "" { s.types.insert(name.clone()) }
+        s.enums.push(move e)
+        i = close
+    }
+}
+
+priv fn Source.read_functions(mut s: Source, file: u64, words: Vec<u32>, hides: bool) {
+    let (i, start, n) = (0u64, 0u64, words.len())
+    while i < n {
+        if s.words.is(words[i], "(") {
+            let close = s.words.closing(words, i, n)
+            if close + 1 < n && s.words.is(words[close + 1], "{") && i > 0 && s.words.names(words[i - 1]) {
+                let end = s.words.closing(words, close + 1, n)
+                let own = hides && words[start..i].any({ k => s.words.is(k, "static") })
+                let (params, types) = s.read_params(words, i + 1, close)
+                s.put(Written { name: words[i - 1], file, own, params, types, body: words[close + 1..end + 1].to_vec() })
+                i = end + 1
+                start = i
+                continue
+            }
+            i = close + 1
+            continue
+        }
+        if s.words.is(words[i], "{") { i = s.words.closing(words, i, n) }
+        else if s.words.is(words[i], ";") || s.words.is(words[i], "=") {
+            if i > start + 1 && s.words.names(words[i - 1]) && s.words.names(words[i - 2]) { s.variables.insert((file, words[i - 1]), words[i - 2]) }
+            if s.words.is(words[i], ";") { start = i + 1 }
+        }
+        i += 1
+    }
+}
+
+priv fn Source.read_params(mut s: Source, words: Vec<u32>, from: u64, to: u64) -> (Vec<u32>, Vec<str>) {
+    let (params, types): (Vec<u32>, Vec<str>) = ([], [])
+    for (a, b) in s.words.pieces(words, from, to, ",") {
+        let ids = [w for w in words[a..b] if s.words.names(w) && !s.words.is(w, "const")]
+        if ids.is_empty() || b == a + 1 && s.words.is(words[a], "void") { continue }
+        let plain = !words[a..b].any({ k => s.words.is(k, "(") || s.words.is(k, "[") })
+        params.push(if plain { ids[ids.len() - 1] } else { s.words.id("?") })
+        let c_type = std.text.join([s.words.text(w) for w in ids[0..ids.len() - 1]], " ")
+        types.push(if !plain || words[a..b].any({ k => s.words.is(k, "*") }) { "void *" } else { c_type })
+    }
+    (move params, move types)
+}
+
+/// Whether the macro is a character, such as `'r'`.
+fn Source.is_letter(s: Source, name: u32) -> bool { s.macros.lookup(name) is .Some(b) && b.any({ w => s.words.text(w).ends_with(LETTER) }) }
+
+/// The number of a macro or an enumerator, if it is one.
+pub fn Source.value(mut s: Source, name: u32) -> Option<i64> { s.value_at(name, 0) }
+priv fn Source.value_at(mut s: Source, name: u32, depth: u64) -> Option<i64> {
+    if s.items.lookup(name) is .Some(v) { return .Some(v) }
+    if s.known.lookup(name) is .Some(v) { return v }
+    if depth > 8 { return .None }
+    let body = s.macros.lookup(name)?
+    let v = s.reckon(body, depth)
+    s.known.insert(name, v)
+    v
+}
+
+fn Source.read_numbers(mut s: Source) {
+    let names: Vec<u32> = [n for n in s.macros.keys_view()]
+    for name in names { if s.value(name) is .Some(v) { s.numbers.insert(name, v) } }
+    let items: Vec<u32> = [n for n in s.items.keys_view()]
+    for name in items { if s.items.lookup(name) is .Some(v) { s.numbers.insert(name, v) } }
+}
+
+const TYPE_WORDS: str = "int uint32 uint16 uint8 int32 int16 int8 uint64 int64 unsigned signed char long short"
+/// Macros around a number that only say how wide it is.
+const WIDTHS: str = "UINT64CONST INT64CONST UINT64_C INT64_C"
+
+priv fn Source.reckon(mut s: Source, body: Vec<u32>, depth: u64) -> Option<i64> {
+    let (v, at) = s.reckon_from(body, 0, 1, depth)?
+    if at == body.len() { .Some(v) } else { .None }
+}
+
+/// What starts at `at` with signs that bind at least as `least`, and where it ends.
+@overflow(wrap)
+priv fn Source.reckon_from(mut s: Source, body: Vec<u32>, at: u64, least: u64, depth: u64) -> Option<(i64, u64)> {
+    if at >= body.len() { return .None }
+    let first = s.words.text(body[at])
+    let (left, i): (i64, u64) = if first == "-" || first == "~" || first == "+" {
+        let (v, to) = s.reckon_from(body, at + 1, 7, depth)?
+        (if first == "-" { 0 - v } else if first == "~" { -1 - v } else { v }, to)
+    } else if first == "(" {
+        let close = s.words.closing(body, at, body.len())
+        let types = TYPE_WORDS.split_whitespace()
+        let unknown = close == at + 2 && s.words.names(body[at + 1]) && !s.macros.contains(body[at + 1]) && !s.items.contains(body[at + 1])
+        if (unknown || body[at + 1..close].all({ k => types.contains(s.words.text(k)) })) && close + 1 < body.len() { s.reckon_from(body, close + 1, 7, depth)? }
+        else { let (v, to) = s.reckon_from(body, at + 1, 1, depth)?; if to != close { return .None }; (v, close + 1) }
+    } else if s.words.counts(body[at]) {
+        let digits = if first.ends_with(LETTER) { first[0..first.len() - LETTER.len()].clone() } else { first }
+        while digits.len() > 1 && "uUlL".contains(digits[digits.len() - 1..digits.len()]) { digits = digits[0..digits.len() - 1].clone() }
+        let v = if digits.starts_with("0x") || digits.starts_with("0X") { (try std.num.parse_u64_radix(digits[2..digits.len()], 16)).ok()? } else if digits.len() > 1 && digits.byte(0) == '0' { (try std.num.parse_u64_radix(digits, 8)).ok()? } else { (try std.num.parse_u64(digits)).ok()? }
+        (v.to_i64(), at + 1)
+    } else if s.words.names(body[at]) {
+        if WIDTHS.split_whitespace().contains(first) { s.reckon_from(body, at + 1, 7, depth)? } else { (s.value_at(body[at], depth + 1)?, at + 1) }
+    } else { return .None }
+    while i < body.len() {
+        let sign = s.words.text(body[i])
+        let binds: u64 = match sign { "|" => 1, "^" => 2, "&" => 3, "<<" | ">>" => 4, "+" | "-" => 5, "*" | "/" | "%" => 6, _ => 0 }
+        if binds == 0 || binds < least { break }
+        let (right, to) = s.reckon_from(body, i + 1, binds + 1, depth)?
+        left = match sign {
+            "|" => left | right, "^" => left ^ right, "&" => left & right, "+" => left + right, "-" => left - right, "*" => left * right,
+            "<<" | ">>" => { if right < 0 || right > 62 { return .None }; if sign == "<<" { left << right } else { left >> right } },
+            _ => { if right == 0 { return .None }; if sign == "/" { left / right } else { left % right } },
+        }
+        i = to
+    }
+    .Some((left, i))
+}

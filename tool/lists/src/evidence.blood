@@ -1,0 +1,679 @@
+/// What functions put into lists, and as what they read what is in them. The same for a field `Node *`, which holds one node.
+///
+/// A list has a home: a field `Query.rtable`, a result `pull_var_clause()`, parameter 0 of a function `list_length(0)`, or a
+/// variable `12:rtable` of function 12. Lists go from home to home, and each says something about the others. A `Node *` has such a
+/// home too, with `@` before it. The home of a `void *` is that of a list that would hold it.
+namespace lists
+
+pub struct Evidence {
+    /// For each home, the types that somebody names, and who does.
+    pub said: Map<str, Vec<Said>> = Map.new()
+    /// Homes between which a list goes.
+    pub next: Map<str, Set<str>> = Map.new()
+    /// The same, but only from where a list comes to where it goes.
+    pub goes: Map<str, Set<str>> = Map.new()
+    /// Lists into which somebody puts NULL, and those where a reader looks out for it, and the function that does.
+    pub nulls: Map<str, str> = Map.new()
+    pub looked: Map<str, str> = Map.new()
+    /// Where an element is taken for a pointer, and which list goes to which argument of what function, both with the place in the body.
+    pub touched: Vec<(str, u64)> = [], pub handed: Vec<(str, u64, str, u64)> = []
+    /// The function that is read now, and whether it is an extension's.
+    pub now: str = "", pub outside: bool = false
+}
+/// `outside`: an extension says it.
+pub struct Said { pub typ: Type, pub reads: bool, pub outside: bool, pub by: str }
+/// `a` gets what `b` has.
+priv fn Evidence.link(mut e: Evidence, a: str, b: str) {
+    if a == b || a.is_empty() || b.is_empty() { return }
+    e.hand(a, b)
+    let all = e.next.remove(b) ?? Set.new()
+    all.insert(a.clone())
+    e.next.insert(b.clone(), all)
+}
+/// Only the NULLs of `b` get to `a`.
+priv fn Evidence.pass(mut e: Evidence, a: str, b: str) {
+    let to = e.goes.remove(b) ?? Set.new()
+    to.insert(a.clone())
+    e.goes.insert(b.clone(), to)
+}
+/// The same as `link`, but `b` learns nothing from `a`.
+priv fn Evidence.hand(mut e: Evidence, a: str, b: str) {
+    e.pass(a, b)
+    let all = e.next.remove(a) ?? Set.new()
+    all.insert(b.clone())
+    e.next.insert(a.clone(), all)
+}
+priv fn Evidence.say(mut e: Evidence, home: str, t: Option<Type>, reads: bool) {
+    let .Some(t) = t else { return }
+    if home.is_empty() || t.name == "void" { return }
+    let all = e.said.remove(home) ?? []
+    all.push(Said { typ: t.clone(), reads, outside: e.outside, by: e.now.clone() })
+    e.said.insert(home.clone(), all)
+}
+priv fn Evidence.may_be_null(mut e: Evidence, home: str) { if !home.is_empty() { e.nulls.insert(home.clone(), e.now.clone()) } }
+
+/// One function while it is read. `cells`: the list that each `ListCell` is in now. `tested`: expressions that it asks whether they are such a kind of node, so that a cast behind that says nothing about others.
+/// `alone`: only the function itself counts, not what it calls.
+priv struct Reader { id: str, alone: bool, vars: Map<str, Type>, cells: Map<str, str> = Map.new(), tested: Map<str, Vec<str>> = Map.new(), given: Map<str, u64> = Map.new() }
+
+/// What is known of an expression: its type, the home of the list that it is, the home of the `Node *` that it is, and the list that it is an element of.
+priv struct Known { typ: Option<Type> = .None, list: str = "", node: str = "", within: str = "" }
+
+/// A function of lists themselves, which takes any: its parameters and its result, counted from the end of those, whose lists have the same elements, and what that is if the function says it. `pointers`: it takes them for pointers, so a list of numbers will not do.
+pub struct Same { pub slots: Vec<u64>, pub typ: Option<Type>, pub pointers: bool = false }
+
+const NUMBERS: [(str, str); 3] = [("_int", "int"), ("_oid", "Oid"), ("_xid", "xid")]
+/// `int` for `lfirst_int`. A list of numbers is another kind of list.
+priv fn number_of(function: str) -> Option<Type> { for (end, t) in NUMBERS { if function.ends_with(end) { return .Some(Type { name: t.clone(), stars: 0 }) } }; .None }
+priv fn stem(function: str) -> str { for (end, _) in NUMBERS { if function.ends_with(end) { return function[0..function.len() - end.len()].clone() } }; function.clone() }
+
+// C's words for these are macros, which this program does not read.
+/// Their first argument is the type of what they return.
+priv const MADE: str = " makeNode castNode palloc_object palloc0_object lfirst_node linitial_node lsecond_node lthird_node llast_node list_nth_node "
+priv const FIRST: str = " linitial lsecond lthird lfourth llast "
+
+priv fn shown(t: [Token], p: Part) -> str { std.text.join([x.text.clone() for x in t[p.from..p.to]], " ") }
+priv fn is_node(t: Type) -> bool { t.name == "Node" && t.stars == 1 }
+priv fn is_any(t: Type) -> bool { t.name == "void" && t.stars == 1 }
+priv fn unwrapped(t: [Token], p: Part) -> Part {
+    let p = p
+    while p.from < p.to && t[p.from].text == "(" && past(t, p.from, p.to) == p.to { p = Part { from: p.from + 1, to: p.to - 1 } }
+    p
+}
+
+/// What a variable, a field or a result of this type is. `home` is where it is.
+priv fn Source.at_home(s: Source, typ: Type, home: str) -> Known {
+    let real = s.real(typ)
+    Known { list: if is_list(typ) { home.clone() } else { "" }, node: if is_node(real) { "@$home" } else { "" }, within: if is_any(real) && home.contains(":") { home.clone() } else { "" }, typ: .Some(real) }
+}
+priv fn Source.known(s: Source, r: Reader, t: [Token], p: Part) -> Known {
+    let p = unwrapped(t, p)
+    if p.from >= p.to { return Known {} }
+    if t[p.from].text == "(" {
+        // A cast, if a type is all that is in the brackets.
+        let end = past(t, p.from, p.to)
+        if cast_in(t, p.from, end) is .Some(c) && (t[end].is_name() || t[end].text == "(" || t[end].text == "&") {
+            let inner = s.known(r, t, Part { from: end, to: p.to })
+            let c = s.real(c)
+            // `(Node *) var` is still a `Var`, and `(Node *) lfirst(lc)` is still in its list.
+            if is_node(c) || is_any(c) { if inner.typ is .Some(x) && x.stars > 0 && !is_any(x) { return inner }; inner.typ = .Some(c); return inner }
+            inner.typ = .Some(c)
+            inner.node = ""
+            inner.within = ""
+            return inner
+        }
+    }
+    let last = t[p.to - 1].text.clone()
+    if p.to - p.from == 1 { return s.at_home(r.vars.lookup(last) ?? return Known {}, "${r.id}:$last") }
+    if t[p.from].is_name() && t[p.from + 1].text == "(" && past(t, p.from + 1, p.to) == p.to { return s.called(r, t, p) }
+    if p.to - p.from >= 3 && t[p.to - 1].is_name() && (t[p.to - 2].text == "->" || t[p.to - 2].text == ".") {
+        let .Some(of) = s.known(r, t, Part { from: p.from, to: p.to - 2 }).typ else { return Known {} }
+        let (owner, typ) = s.field(of, last) ?? return Known {}
+        return s.at_home(typ, "$owner.$last")
+    }
+    Known {}
+}
+/// What a call gives.
+priv fn Source.called(s: Source, r: Reader, t: [Token], p: Part) -> Known {
+    let f = t[p.from].text
+    let a = arguments(t, p.from + 1, p.to)
+    if a.is_empty() { a.push(Part { from: p.to, to: p.to }) }
+    if MADE.contains(" $f ") && a[0].from < p.to { return Known { typ: .Some(s.real(Type { name: t[a[0].from].text.clone(), stars: 1 })) } }
+    if f == "copyObject" { return s.known(r, t, a[0]) }
+    if f == "lfirst" { return Known { typ: .Some(Type { name: "void", stars: 1 }), within: s.list_of_cell(r, t, a[0]) } }
+    if FIRST.contains(" $f ") { return Known { typ: .Some(Type { name: "void", stars: 1 }), within: s.known(r, t, a[0]).list } }
+    let given = s.results.lookup(f) ?? return Known {}
+    if s.same.get_view(f) is .Some(groups) {
+        let out = Known { typ: .Some(s.real(given)) }
+        for g in groups.view_of() {
+            if !g.slots.contains(RESULT) { continue }
+            for k in lists_first(g.slots, s.params.lookup(f) ?? []) { if k < a.len() { let h = s.element_home(r, t, f, k, a[k]); if !h.is_empty() { if is_list(given) { out.list = h.clone() } else { out.within = h.clone() }; return out } } }
+        }
+        return out
+    }
+    s.at_home(given, "$f()")
+}
+/// The home of the list that argument `k` of `f` is, or that it is an element of if `f` takes a `void *` there.
+priv fn Source.element_home(s: Source, r: Reader, t: [Token], f: str, k: u64, p: Part) -> str { let x = s.known(r, t, p); if s.takes_list(f, k) { x.list.clone() } else { x.within.clone() } }
+priv fn Source.takes_list(s: Source, f: str, k: u64) -> bool { if s.params.lookup(f) is .Some(p) && k < p.len() { is_list(p[k].typ) } else { false } }
+/// The list that a `ListCell *` is in: a variable, or `list_head(list)`.
+priv fn Source.list_of_cell(s: Source, r: Reader, t: [Token], p: Part) -> str {
+    let p = unwrapped(t, p)
+    if p.from >= p.to { return "" }
+    if p.to - p.from == 1 { return r.cells.lookup(t[p.from].text) ?? "" }
+    let f = t[p.from].text
+    if !s.gives_cell(f) || t[p.from + 1].text != "(" { return "" }
+    let a = arguments(t, p.from + 1, p.to)
+    let params = s.params.lookup(f) ?? return ""
+    for k in 0..std.num.min(a.len(), params.len()) { if is_list(params[k].typ) { return s.known(r, t, a[k]).list } }
+    ""
+}
+priv fn Source.gives_cell(s: Source, f: str) -> bool { if s.results.lookup(f) is .Some(x) { x.name == "ListCell" && x.stars == 1 } else { false } }
+
+/// `(const Plan *)`
+priv fn cast_in(t: [Token], from: u64, end: u64) -> Option<Type> {
+    let i = from + 1
+    while t[i].text == "const" || t[i].text == "struct" { i += 1 }
+    if !t[i].is_name() { return .None }
+    let c = Type { name: t[i].text.clone(), stars: 0 }
+    i += 1
+    while t[i].text == "*" { c.stars += 1; i += 1 }
+    if i + 1 == end { .Some(c) } else { .None }
+}
+/// A pointer says what is in a list. `Datum` or `bool` do not.
+priv fn pointer(t: Option<Type>) -> Option<Type> { if t is .Some(x) && x.stars > 0 { .Some(x.clone()) } else { .None } }
+
+/// What the source around `t[at]`, which is an element of a list or a `Node *`, takes it for: a cast, `strVal`,
+/// the first parameter of a function, or the variable that it goes into.
+priv fn Source.taken_as(s: Source, r: Reader, t: [Token], at: u64) -> Option<Type> {
+    if at < 2 { return .None }
+    let before = t[at - 1].text
+    let into = at
+    let found: Option<Type> = .None
+    if before == ")" {
+        let open = at - 1
+        while open > 0 && t[open].text != "(" { open -= 1 }
+        found = pointer(match cast_in(t, open, at) { .Some(c) => .Some(s.real(c)), .None => .None })
+        into = open
+    }
+    else if before == "(" {
+        let f = t[at - 2].text
+        if f == "strVal" { return .Some(Type { name: "String", stars: 1 }) }
+        if f == "intVal" { return .Some(Type { name: "Integer", stars: 1 }) }
+        if f == "copyObject" { return s.taken_as(r, t, at - 2) }
+        if f == "IsA" || f == "nodeTag" { return .None }          // `tests` sees to these
+        // `Node *` there says nothing: any node is given to such a function with a cast.
+        let p = s.params.lookup(f) ?? return .None
+        return if p.is_empty() || p[0].typ.name == "Node" { .None } else { pointer(.Some(s.real(p[0].typ))) }
+    }
+    if into < 2 || t[into - 1].text != "=" || !t[into - 2].is_name() || into > 2 && (t[into - 3].text == "->" || t[into - 3].text == ".") { return found }
+    let name = t[into - 2].text
+    if found is .None { found = pointer(match r.vars.lookup(name) { .Some(v) => .Some(s.real(v)), .None => .None }) }
+    if found is .Some(x) && !s.kinds(x.name).is_empty() { .Some(s.widened(r, name, x)) } else { found }
+}
+/// Whoever asks which kind of node it is, expects others: not a `Var`, but still a `Path` if it asks which.
+priv fn Source.widened(s: Source, r: Reader, expression: str, t: Type) -> Type {
+    for asked in r.tested.lookup(expression) ?? [] { if if asked == "" { !s.bases.contains(t.name) } else { asked == t.name || !s.kinds(asked).contains(t.name) } { return Type { name: "Node", stars: 1 } } }
+    t.clone()
+}
+/// Where the left side of the `=` at `at` begins.
+priv fn left_side(t: [Token], at: u64) -> u64 {
+    let i = at
+    while i > 0 && t[i - 1].is_name() { i -= 1; if i > 1 && (t[i - 1].text == "->" || t[i - 1].text == ".") { i -= 1 } else { break } }          // not `else a->b`
+    i
+}
+/// Where the variable, field or call that begins at `at` ends.
+priv fn operand(t: [Token], at: u64) -> u64 {
+    let i = at
+    while i < t.len() {
+        if t[i].text == "(" { i = past(t, i, t.len()) } else if t[i].is_name() { i += 1; if i < t.len() && t[i].text == "(" { i = past(t, i, t.len()) } } else { return i }
+        if i < t.len() && (t[i].text == "->" || t[i].text == ".") { i += 1 } else { return i }
+    }
+    i
+}
+
+/// Adds what function `n` of the source shows.
+pub fn Source.study(s: Source, n: u64, alone: bool, mut e: Evidence) {
+    let f = s.functions[n]
+    let t = f.body.view_of()
+    e.now = f.name.clone()
+    e.outside = f.outside
+    let r = Reader { id: "$n", alone, vars: Map.new() }
+    for i in 0..f.params.len() {
+        r.vars.insert(f.params[i].name.clone(), f.params[i].typ.clone())
+        let k = s.at_home(f.params[i].typ, "$n:${f.params[i].name}")
+        if !k.list.is_empty() || alone { e.link("$n:${f.params[i].name}", "${f.name}($i)") }
+        if !k.node.is_empty() { e.link(k.node, "@${f.name}($i)") }
+    }
+    // A name that is declared again in an inner block: where that begins, and where the other type is back.
+    let again: Vec<(u64, str, Type)> = []
+    let from: u64 = 1
+    for i in 1..t.len() {
+        let w = t[i].text
+        if w == "{" || w == "}" { from = i + 1 }
+        if w == ";" { for d in declared(t, from, i) {
+            if ["return", "goto", "else", "do", "case"].any({ w => w == d.typ.name }) { continue }          // `else x = 1;`
+            if r.vars.lookup(d.name) is .Some(other) { if other != d.typ { again.push((from, d.name.clone(), d.typ.clone())); again.push((end_of_block(t, i), d.name.clone(), other.clone())) } }
+            else { r.vars.insert(d.name.clone(), d.typ.clone()) }
+        }; from = i + 1 }
+        if (w == "foreach_node" || w == "foreach_ptr") && i + 4 < t.len() { r.vars.insert(t[i + 4].text.clone(), Type { name: t[i + 2].text.clone(), stars: 1 }) }
+        if w == "=" && t[i - 1].is_name() { r.given.insert(t[i - 1].text.clone(), (r.given.lookup(t[i - 1].text) ?? 0) + 1) }
+    }
+    // An `Assert` is sure of the kind. Whoever only asks is not.
+    let sure: u64 = 0
+    for i in 1..t.len() {
+        if t[i].text == "Assert" && i + 1 < t.len() { sure = past(t, i + 1, t.len()) }
+        if i >= sure && (t[i].text == "IsA" || t[i].text == "nodeTag") && i + 1 < t.len() { let a = arguments(t, i + 1, t.len()); if !a.is_empty() { let x = shown(t, unwrapped(t, a[0])); let all = r.tested.remove(x) ?? []; all.push(if a.len() == 2 { word(t, a[1]) } else { "" }); r.tested.insert(x, all) } }
+    }
+    sure = 0
+    for i in 1..t.len() {
+        let w = t[i].text.clone()
+        for (at, name, typ) in again { if at == i { r.vars.insert(name.clone(), typ.clone()) } }
+        if w == "Assert" && i + 1 < t.len() { sure = past(t, i + 1, t.len()) }
+        if w == "=" { s.assigned(r, t, i, mut e) }
+        if w == "return" {
+            let end = i + 1
+            while end < t.len() && t[end].text != ";" { end += 1 }
+            let back = s.at_home(f.result, "${f.name}()")
+            let given = Part { from: i + 1, to: end }
+            if is_list(f.result) { e.link(back.list, s.known(r, t, given).list) }
+            else if alone && is_any(f.result) { e.link("${f.name}()", s.known(r, t, given).within) }
+            else if !back.node.is_empty() { s.fills(back.node, r, t, given, mut e) }
+        }
+        if w == "(" && !(t[i - 1].is_name()) {
+            // A cast of a `Node *`.
+            let end = past(t, i, t.len())
+            if end < t.len() && cast_in(t, i, end) is .Some(c) && (t[end].is_name() || t[end].text == "(") {
+                let p = Part { from: end, to: operand(t, end) }
+                let c = s.real(c)
+                let k = s.known(r, t, p)
+                if !is_node(c) && !k.node.is_empty() { e.say(k.node, .Some(s.widened(r, shown(t, unwrapped(t, p)), c)), true) }
+            }
+        }
+        // `(*hook) (list)`
+        if w == ")" && i + 1 < t.len() && t[i + 1].text == "(" && t[i - 1].is_name() {
+            let open = i
+            while open > 0 && t[open].text != "(" { open -= 1 }
+            if t[open + 1].text == "*" { s.behind_pointer(r, t, Part { from: open + 1, to: i }, arguments(t, i + 1, t.len()), mut e) }
+        }
+        if t[i].is_name() && i + 1 < t.len() && t[i + 1].text == "(" { s.call(mut r, t, i, i < sure, f.name, mut e) }
+        if alone && t[i].is_name() && i + 1 < t.len() && t[i + 1].text == "(" {
+            let k = s.known(r, t, Part { from: i, to: past(t, i + 1, t.len()) })
+            let a = arguments(t, i + 1, t.len())
+            if k.typ is .Some(x) && x.stars > 0 && !a.is_empty() {
+                let home = k.within.clone()
+                if home.is_empty() && w == "lfirst" { home = s.elements_in(r, t, a[0]) }
+                if home.is_empty() && w == "lfirst" { for n in a[0].from..a[0].to { if r.cells.lookup(t[n].text) is .Some(h) { home = h } } }
+                if !home.is_empty() { e.touched.push((home, i)) }
+            }
+            for n in 0..a.len() { let l = s.known(r, t, a[n]).list; if !l.is_empty() { e.handed.push((l, i, w.clone(), n)) } }
+        }
+        // `ListCell *all = list->elements; all[i].oid_value`, or `list->elements[i].oid_value`
+        if w == "=" && t[i - 1].is_name() { let h = s.elements_in(r, t, Part { from: i + 1, to: std.num.min(i + 5, t.len()) }); if !h.is_empty() && r.vars.lookup(t[i - 1].text) is .Some(v) && v.name == "ListCell" { r.cells.insert(t[i - 1].text.clone(), h) } }
+        if t[i - 1].text == "." && w.ends_with("_value") && number_of("_${w[0..w.len() - 6]}") is .Some(x) {
+            let at = i - 1
+            while at > 1 && t[at].text != "[" { at -= 1 }
+            e.say(r.cells.lookup(t[at - 1].text) ?? s.elements_in(r, t, Part { from: if at > 3 { at - 3 } else { 0 }, to: i }), .Some(x), true)
+        }
+        if (w == "strVal" || w == "intVal" || w == "floatVal" || w == "boolVal") && i + 1 < t.len() && t[i + 1].text == "(" { e.say(s.known(r, t, Part { from: i + 2, to: past(t, i + 1, t.len()) - 1 }).node, .Some(Type { name: "ValUnion", stars: 1 }), true) }
+        s.looks_out(r, t, i, mut e)
+    }
+}
+
+/// What goes into the `Node *` at `home`.
+priv fn Source.fills(s: Source, home: str, r: Reader, t: [Token], p: Part, mut e: Evidence) {
+    let k = s.known(r, t, p)
+    let q = unwrapped(t, p)
+    if !k.node.is_empty() { e.link(home, k.node) }
+    // Nobody knows what it is, so it can be anything.
+    else if !(q.to - q.from == 1 && (t[q.from].text == "NULL" || t[q.from].text == "NIL")) { e.say(home, if k.typ is .Some(x) && x.stars == 1 && !s.kinds(x.name).is_empty() { .Some(x.clone()) } else { .Some(Type { name: "Node", stars: 1 }) }, false) }
+}
+/// `a = b`
+priv fn Source.assigned(s: Source, r: Reader, t: [Token], i: u64, mut e: Evidence) {
+    let end = i + 1
+    while end < t.len() && t[end].text != ";" && t[end].text != "," { end = if t[end].text == "(" { past(t, end, t.len()) } else { end + 1 } }
+    let right = Part { from: i + 1, to: end }
+    // `lfirst(lc) = x`
+    if t[i - 1].text == ")" {
+        let open = i - 1
+        let depth: u64 = 0
+        loop { if t[open].text == ")" { depth += 1 }; if t[open].text == "(" { depth -= 1 }; if depth == 0 || open == 0 { break }; open -= 1 }
+        if open == 0 || !t[open - 1].is_name() { return }
+        let name = t[open - 1].text
+        let at = Part { from: open - 1, to: i }
+        if number_of(name) is .Some(x) { if arguments(t, open, i).len() == 1 { e.say(s.cell_or_list(r, t, stem(name), arguments(t, open, i)[0]), .Some(x), false) }; return }
+        s.puts(s.known(r, t, at).within, r, t, right, mut e)
+        return
+    }
+    let left = Part { from: left_side(t, i), to: i }
+    let (l, k) = (s.known(r, t, left), s.known(r, t, right))
+    if !l.list.is_empty() { e.link(l.list, k.list) }
+    else if !l.node.is_empty() { s.fills(l.node, r, t, right, mut e) }
+    else if !l.within.is_empty() { e.link(l.within, k.within) }
+    // The function behind a hook, or behind a member of a table.
+    if right.to - right.from == 1 && s.params.lookup(t[right.from].text) is .Some(params) && !r.vars.contains(t[right.from].text) {
+        let to = s.callback(r, t, left)
+        if to.is_empty() { return }
+        // What the function makes of it is its own affair, so nothing goes back to who calls it.
+        for n in 0..params.len() { if is_list(params[n].typ) { e.hand("${t[right.from].text}($n)", "$to($n)") } }
+    }
+}
+/// A call of the function that `p` points at.
+priv fn Source.behind_pointer(s: Source, r: Reader, t: [Token], p: Part, a: Vec<Part>, mut e: Evidence) {
+    let to = s.callback(r, t, p)
+    if !to.is_empty() { for k in 0..a.len() { e.link("$to($k)", s.known(r, t, a[k]).list) } }
+}
+/// `planner_hook`, or `FdwRoutine.GetForeignPlan`
+priv fn Source.callback(s: Source, r: Reader, t: [Token], p: Part) -> str {
+    let p = unwrapped(t, p)
+    if p.from < p.to && t[p.from].text == "*" { p = Part { from: p.from + 1, to: p.to } }
+    if p.from >= p.to || !t[p.to - 1].is_name() { return "" }
+    let last = t[p.to - 1].text.clone()
+    if p.to - p.from == 1 { return if r.vars.contains(last) || s.params.contains(last) { "" } else { last } }
+    if t[p.to - 2].text != "->" && t[p.to - 2].text != "." { return "" }
+    let .Some(of) = s.known(r, t, Part { from: p.from, to: p.to - 2 }).typ else { return "" }
+    let (owner, _) = s.field(of, last) ?? return ""
+    "$owner.$last"
+}
+/// Something becomes an element of the list at `home`.
+priv fn Source.puts(s: Source, home: str, r: Reader, t: [Token], p: Part, mut e: Evidence) {
+    let k = s.known(r, t, p)
+    let q = unwrapped(t, p)
+    if is_null(t, q) { e.may_be_null(home); return }
+    // `r->name ? makeString(r->name) : NULL`
+    if choice(t, q) is .Some((yes, no)) { s.puts(home, r, t, yes, mut e); s.puts(home, r, t, no, mut e); return }
+    // `lappend(result, ExecInitExpr(lfirst(l), parent))`: where the one list has a NULL, so has the other.
+    let made = given_last(t, q)
+    if made.to - made.from > 2 && t[made.from + 1].text == "(" { if s.gives_back.lookup(t[made.from].text) is .Some(k) {
+        let a = arguments(t, made.from + 1, made.to)
+        if k < a.len() { let from = s.taken_from(r, t, a[k]); if from != "" { e.pass(home, from) } }
+    } }
+    // `x = NULL;` in one branch, and `lappend(list, x)` after it.
+    if q.to - q.from == 1 { for j in 2..q.from {
+        if t[j].text != t[q.from].text || t[j + 1].text != "=" || t[j - 1].text == "." || t[j - 1].text == "->" { continue }
+        let end = end_of_value(t, j + 2)
+        if end >= q.from { continue }
+        let given = Part { from: j + 2, to: end }
+        let null = is_null(t, given) || if choice(t, unwrapped(t, given)) is .Some((yes, no)) { is_null(t, yes) || is_null(t, no) } else { false }
+        if null && stays(t, t[j].text, end + 1, q.from, []) { e.may_be_null(home) }
+    } }
+    // A rule of the grammar that returns a `Node *` returns what its actions make.
+    if k.node.starts_with("@$OF_A_RULE") { e.hand(home, k.node); return }
+    if !k.within.is_empty() { e.link(home, k.within) } else { e.say(home, pointer(k.typ), false) }
+}
+/// The list from which something is an element: `lfirst(l)`, or a variable that got that last.
+priv fn Source.taken_from(s: Source, r: Reader, t: [Token], p: Part) -> str {
+    let p = given_last(t, p)
+    if p.from < p.to && t[p.from].text == "(" { let after = past(t, p.from, p.to); if cast_in(t, p.from, after) is .Some(_) { return s.taken_from(r, t, Part { from: after, to: p.to }) } }
+    if p.to - p.from < 2 { "" } else { s.known(r, t, p).within }
+}
+/// What a variable got last before `p`, or `p` itself if it is something else.
+priv fn given_last(t: [Token], p: Part) -> Part {
+    let p = unwrapped(t, p)
+    if p.to - p.from != 1 { return p }
+    let i = p.from
+    while i > 1 {
+        i -= 1
+        if t[i].text != t[p.from].text || t[i + 1].text != "=" || t[i - 1].text == "->" || t[i - 1].text == "." { continue }
+        let end = end_of_value(t, i + 2)
+        return if end < p.from { given_last(t, Part { from: i + 2, to: end }) } else { p }
+    }
+    p
+}
+/// Where what is assigned from `from` on ends.
+priv fn end_of_value(t: [Token], from: u64) -> u64 {
+    let end = from
+    while end < t.len() && t[end].text != ";" && t[end].text != "," { end = if t[end].text == "(" { past(t, end, t.len()) } else { end + 1 } }
+    end
+}
+/// An empty list is NULL, also as an element of another.
+priv fn is_null(t: [Token], p: Part) -> bool { let p = unwrapped(t, p); p.to == p.from + 1 && (t[p.from].text == "NULL" || t[p.from].text == "NIL") }
+/// The two sides of `c ? a : b`.
+priv fn choice(t: [Token], p: Part) -> Option<(Part, Part)> {
+    let (i, asked, depth): (u64, u64, u64) = (p.from, 0, 0)
+    while i < p.to {
+        let w = t[i].text.clone()
+        if w == "(" { i = past(t, i, p.to); continue }
+        if w == "?" { if asked == 0 { asked = i } else { depth += 1 } }
+        if w == ":" && asked > 0 { if depth == 0 { return .Some((Part { from: asked + 1, to: i }, Part { from: i + 1, to: p.to })) }; depth -= 1 }
+        i += 1
+    }
+    .None
+}
+/// Whether the NULL that the variable `x` has at `from` can still be in it at `to`, further down, on one of the ways.
+/// `not`: conditions that do not hold on this way.
+priv fn stays(t: [Token], x: str, from: u64, to: u64, not: Vec<str>) -> bool {
+    let i = from
+    let not = not.clone()
+    let ended = true
+    while i < to {
+        // The end of a branch: the others are not for it.
+        if ended && t[i].text == "else" { i = past_statement(t, i + 1); continue }
+        let w = t[i].text.clone()
+        ended = w == ";" || w == "}"
+        if w == "return" || w == "continue" || w == "goto" || w == "ERROR" { return false }
+        if w == "break" { i = end_of_switch(t, i); ended = false; continue }
+        if w == x && t[i - 1].text != "." && t[i - 1].text != "->" && (t[i + 1].text == "=" || t[i + 1].text == "->") { return false }
+        if w == "Assert" && t[i + 1].text == "(" && t[i + 2].text == x { return false }
+        if w == "if" && t[i + 1].text == "(" {
+            let body = past(t, i + 1, t.len())
+            let behind = past_statement(t, body)
+            let other = if behind < t.len() && t[behind].text == "else" { behind + 1 } else { behind }
+            // `if (x)` and `if (x && ..)` do nothing for a NULL. `if (!x)` is for it. Any other `if` may do it or not.
+            let has_it = t[i + 2].text == x && (t[i + 3].text == ")" || t[i + 3].text == "&&" || t[i + 3].text == "!=" && t[i + 4].text == "NULL")
+            let has_none = t[i + 2].text == "!" && t[i + 3].text == x || t[i + 2].text == x && t[i + 3].text == "==" && t[i + 4].text == "NULL"
+            let condition = std.text.join([a.text.clone() for a in t[i + 1..body]], " ")
+            if to >= body && to < behind { if has_it || not.contains(condition) { return false }; i = body; continue }
+            if !has_it && !not.contains(condition) && stays(t, x, body, to, not) { return true }
+            if has_none { return false }
+            not.push(condition)
+            i = other
+            ended = false
+            continue
+        }
+        i += 1
+    }
+    i == to
+}
+/// Behind the statement that begins at `from`.
+priv fn past_statement(t: [Token], from: u64) -> u64 {
+    let i = from
+    if i < t.len() && t[i].text == "{" { return past(t, i, t.len()) }
+    if i < t.len() && ["if", "while", "for", "foreach", "switch"].any({ w => w == t[i].text }) {
+        let end = past_statement(t, past(t, i + 1, t.len()))
+        while end < t.len() && t[end].text == "else" { end = past_statement(t, end + 1) }
+        return end
+    }
+    while i < t.len() && t[i].text != ";" { i = if t[i].text == "(" || t[i].text == "{" { past(t, i, t.len()) } else { i + 1 } }
+    i + 1
+}
+/// The `}` of the block that `from` is in.
+priv fn end_of_block(t: [Token], from: u64) -> u64 {
+    let i = from
+    while i < t.len() && t[i].text != "}" { i = if t[i].text == "{" { past(t, i, t.len()) } else { i + 1 } }
+    i
+}
+/// Behind the block that a `break` at `from` leaves: that of a `switch` or a loop.
+priv fn end_of_switch(t: [Token], from: u64) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i > 0 {
+        i -= 1
+        if t[i].text == "}" { depth += 1 }
+        if t[i].text != "{" { continue }
+        if depth > 0 { depth -= 1; continue }
+        // Before the brace is what the block belongs to: `switch (x)`, `if (x)`, or `else`.
+        let open = i
+        if i > 0 && t[i - 1].text == ")" { let n: u64 = 0; while open > 0 { open -= 1; if t[open].text == ")" { n += 1 } else if t[open].text == "(" { n -= 1; if n == 0 { break } } } }
+        if open > 0 && open < i && t[open - 1].text != "if" { return past(t, i, t.len()) }
+    }
+    t.len()
+}
+/// A variable that only ever has an element of a list, in a loop over that or by its number, and that is compared with NULL.
+priv fn Source.looks_out(s: Source, r: Reader, t: [Token], i: u64, mut e: Evidence) {
+    if i + 3 >= t.len() || !t[i].is_name() || t[i + 1].text != "=" || r.given.lookup(t[i].text) != .Some(1) || t[i - 1].text == "->" || t[i - 1].text == "." { return }
+    let (from, end) = (i + 2, end_of_value(t, i + 2))
+    if t[from].text == "(" { let past_cast = past(t, from, end); if past_cast < end && cast_in(t, from, past_cast) is .Some(_) { from = past_cast } }
+    let node = t[from].text == "lfirst_node" || t[from].text == "list_nth_node"
+    let within = if node { let a = arguments(t, from + 1, end); if a.len() < 2 { "" } else if t[from].text == "lfirst_node" { s.list_of_cell(r, t, a[1]) } else { s.known(r, t, a[1]).list } } else { s.known(r, t, Part { from, to: end }).within }
+    if within.is_empty() { return }
+    // Whoever takes the first by `linitial` asks for something else: whether there is one.
+    if !node && t[from].text != "lfirst" && t[from].text != "list_nth" { return }
+    let name = t[i].text.clone()
+    let found = false
+    for j in end..t.len() - 1 {
+        if t[j].text != name { continue }
+        let (a, b) = (t[j - 1].text.clone(), t[j + 1].text.clone())
+        let compared = (b == "==" || b == "!=") && j + 2 < t.len() && t[j + 2].text == "NULL"
+        let asked = a == "!" && (b == ")" || b == "&&" || b == "||") || (a == "&&" || a == "||") && (b == ")" || b == "&&" || b == "||") || a == "(" && (b == "&&" || b == "||") || a == "(" && b == ")" && t[j - 2].text == "if" || b == "?" && (a == "=" || a == "(" || a == "," || a == "return")
+        if compared || asked { found = true; break }
+    }
+    if found { e.looked.insert(within, e.now.clone()) }
+}
+
+priv fn word(t: [Token], p: Part) -> str { t[p.from].text.clone() }
+priv fn Source.cell_or_list(s: Source, r: Reader, t: [Token], f: str, p: Part) -> str { if f == "lfirst" { s.list_of_cell(r, t, p) } else { s.known(r, t, p).list } }
+priv fn Source.call(s: Source, mut r: Reader, t: [Token], i: u64, sure: bool, within: str, mut e: Evidence) {
+    let f = t[i].text.clone()
+    let a = arguments(t, i + 1, t.len())
+    if a.is_empty() { return }
+    if t[i - 1].text == "->" || t[i - 1].text == "." || !s.params.contains(f) && s.public.contains(f) { s.behind_pointer(r, t, Part { from: left_side(t, i + 1), to: i + 1 }, a, mut e); return }
+    if f == "foreach_node" || f == "foreach_ptr" { if a.len() == 3 { e.say(s.known(r, t, a[2]).list, .Some(s.widened(r, word(t, a[1]), s.real(Type { name: word(t, a[0]), stars: 1 }))), true) }; return }
+    if f == "foreach_delete_current" || f == "foreach_current_index" { return }
+    if f.starts_with("foreach_") { if a.len() == 2 { e.say(s.known(r, t, a[1]).list, number_of(f), true) }; return }
+    if f == "foreach" || f == "for_each_from" || f == "for_each_cell" { if a.len() > 1 { let h = s.known(r, t, a[1]).list; r.cells.insert(word(t, a[0]), h) }; return }
+    if ["forboth", "forthree", "forfour", "forfive", "for_both_cell"].any({ w => w == f }) {
+        let step: u64 = if f == "for_both_cell" { 3 } else { 2 }
+        let k: u64 = 0
+        while k + 1 < a.len() { let h = s.known(r, t, a[k + 1]).list; r.cells.insert(word(t, a[k]), h); k += step }
+        return
+    }
+    if f == "memcpy" || f == "memmove" { if a.len() == 3 { e.link(s.elements_in(r, t, a[0]), s.elements_in(r, t, a[1])) }; return }
+    let assigned = if i > 1 && t[i - 1].text == "=" { Part { from: left_side(t, i - 1), to: i - 1 } } else { Part { from: 0, to: 0 } }
+    if s.gives_cell(f) {
+        if assigned.to - assigned.from == 1 { let h = s.list_of_cell(r, t, Part { from: i, to: past(t, i + 1, t.len()) }); r.cells.insert(word(t, assigned), h) }
+        return
+    }
+    let of = stem(f)
+    let number = number_of(f)
+    if of.starts_with("list_make") {
+        let h = if assigned.to > assigned.from { s.known(r, t, assigned).list } else if t[i - 1].text == "return" { "$within()" } else { "" }
+        for x in a { if number is .Some(_) { e.say(h, number.clone(), false) } else { s.puts(h, r, t, x, mut e) } }
+        return
+    }
+    if f == "IsA" && a.len() == 2 || f == "castNode" && a.len() == 2 || f == "nodeTag" {
+        let x = if f == "castNode" { a[1] } else { a[0] }
+        let k = s.known(r, t, x)
+        let typ = if f == "castNode" { word(t, a[0]) } else if f == "IsA" && sure { word(t, a[1]) } else { "Node" }
+        let typ = s.real(Type { name: typ, stars: 1 })
+        if f == "castNode" { typ = s.widened(r, shown(t, unwrapped(t, x)), typ) }
+        for h in [k.node, k.within] { e.say(h, .Some(typ.clone()), true) }
+        return
+    }
+    let node = f.ends_with("_node")
+    let plain = if node { f[0..f.len() - 5].clone() } else { of.clone() }
+    if plain == "lfirst" || FIRST.contains(" $plain ") || node && plain == "list_nth" {
+        let at = a[if node && a.len() > 1 { 1 } else { 0 }]
+        let h = s.cell_or_list(r, t, plain, at)
+        e.say(h, if number is .Some(_) { number } else if node { .Some(s.real(Type { name: word(t, a[0]), stars: 1 })) } else { s.taken_as(r, t, i) }, true)
+        return
+    }
+    let params = s.params.lookup(f) ?? return
+    let into = if assigned.to > assigned.from { s.known(r, t, assigned).list } else if t[i - 1].text == "return" { "$within()" } else { "" }
+    if s.same.get_view(f) is .Some(groups) {
+        for g in groups.view_of() {
+            let homes: Vec<str> = []
+            for k in lists_first(g.slots, params) { if k < a.len() { let h = s.element_home(r, t, f, k, a[k]); if !h.is_empty() { homes.push(h) } } }
+            // `list = lappend(NIL, x)`
+            if homes.is_empty() && g.slots.contains(RESULT) && !into.is_empty() && if s.results.lookup(f) is .Some(x) { is_list(x) } else { false } { homes.push(into.clone()) }
+            if homes.is_empty() { continue }
+            for h in homes.view_of()[1..homes.len()] { e.link(homes[0], h) }          // the first list gets what the others have
+            if g.typ is .Some(x) { e.say(homes[0], .Some(x.clone()), true); continue }
+            for k in g.slots { if k < a.len() && !is_list(params[k].typ) { s.puts(homes[0], r, t, a[k], mut e) } }
+            if g.slots.contains(RESULT) && s.results.lookup(f) is .Some(x) && is_any(x) { e.say(homes[0], s.taken_as(r, t, i), true) }
+        }
+        return
+    }
+    if r.alone { return }
+    for k in 0..std.num.min(a.len(), params.len()) {
+        if is_list(params[k].typ) { e.link("$f($k)", s.known(r, t, a[k]).list) }
+        else if is_node(s.real(params[k].typ)) { s.fills("@$f($k)", r, t, a[k], mut e) }
+    }
+}
+/// The list of the first `list->elements` there.
+priv fn Source.elements_in(s: Source, r: Reader, t: [Token], p: Part) -> str {
+    for i in p.from + 1..p.to { if t[i].text == "->" && i + 1 < p.to && s.field(Type { name: "List", stars: 1 }, t[i + 1].text) is .Some((_, x)) && x.name == "ListCell" { let k = s.known(r, t, Part { from: i - 1, to: i }); if !k.list.is_empty() { return k.list.clone() } } }
+    ""
+}
+
+/// The place of a function's result in `Same.slots`.
+pub const RESULT: u64 = 1000
+/// Works out the functions that are declared where `List` itself is: which of their lists have the same elements. They call each other, so each round knows more.
+pub fn Source.learn(mut s: Source) {
+    for f in s.functions { if f.null_for_null() is .Some(k) { s.gives_back.insert(f.name.clone(), k) } }
+    let own = [n for n in 0..s.functions.len() if s.of_lists.contains(s.functions[n].name)]
+    for _ in 0..4 {
+        for n in own {
+            let f = s.functions[n]
+            let e = Evidence {}
+            s.study(n, true, mut e)
+            let groups: Vec<Same> = []
+            let done: Set<str> = Set.new()
+            let slots: Vec<(u64, str)> = [(k, "${f.name}($k)") for k in 0..f.params.len() if is_list(f.params[k].typ) || is_any(s.real(f.params[k].typ))]
+            if is_list(f.result) || is_any(f.result) { slots.push((RESULT, "${f.name}()")) }
+            for (k, home) in slots {
+                if done.contains(home) { continue }
+                let (all, i, typ): (Vec<str>, u64, Option<Type>) = ([home.clone()], 0, .None)
+                while i < all.len() {
+                    for x in e.said.lookup(all[i]) ?? [] { if x.typ.stars == 0 { typ = .Some(x.typ.clone()) } }
+                    for h in (e.next.lookup(all[i]) ?? Set.new()).items() { if !all.contains(h) { all.push(h.clone()) } }
+                    i += 1
+                }
+                let g = Same { slots: [], typ, pointers: slots.any({ x => all.contains(x.1) && if x.0 == RESULT { is_any(f.result) } else { is_any(s.real(f.params[x.0].typ)) || !(s.takes_pointers(n, x.0, 4) is .No) } }) }
+                for (k, home) in slots { if all.contains(home) { g.slots.push(k); done.insert(home.clone()) } }
+                // A `void *` that goes into no list, as the argument of a comparison.
+                if g.slots.any({ k => k == RESULT && is_list(f.result) || k != RESULT && is_list(f.params[k].typ) }) { groups.push(move g) }
+            }
+            s.same.insert(f.name.clone(), groups)
+        }
+    }
+}
+
+/// The parameter for which a NULL gives a NULL: `if (node == NULL) return NULL;`.
+priv fn Function.null_for_null(f: Function) -> Option<u64> {
+    let t = f.body.view_of()
+    for i in 0..t.len() {
+        if t[i].text != "if" || i + 8 >= t.len() || t[i + 1].text != "(" { continue }
+        let name = if t[i + 2].text == "!" && t[i + 4].text == ")" { t[i + 3].text.clone() } else if t[i + 3].text == "==" && t[i + 4].text == "NULL" && t[i + 5].text == ")" { t[i + 2].text.clone() } else { continue }
+        let k = f.params.find_index({ p => p.name == name }) ?? continue
+        let then = past(t, i + 1, t.len())
+        if t[then].text == "{" { then += 1 }
+        if t[then].text == "return" && t[then + 1].text == "NULL" { return .Some(k) }
+    }
+    .None
+}
+
+/// Whether a function takes the elements of its list for pointers. It may do so only if one of its parameters is true.
+pub enum Takes { No, Yes, If(u64) }
+priv fn Source.takes_pointers(s: Source, n: u64, k: u64, depth: u64) -> Takes {
+    if depth == 0 { return .No }
+    let f = s.functions[n]
+    let t = f.body.view_of()
+    let e = Evidence {}
+    s.study(n, true, mut e)
+    let (all, i): (Vec<str>, u64) = (["${f.name}($k)"], 0)
+    while i < all.len() { for h in (e.next.lookup(all[i]) ?? Set.new()).items() { if !all.contains(h) { all.push(h.clone()) } }; i += 1 }
+    let places = [x.1 for x in e.touched if all.contains(x.0)]
+    for (home, at, callee, arg) in e.handed {
+        if !all.contains(home) || callee == f.name { continue }
+        let .Some(m) = s.functions.find_index({ g => g.name == callee && g.params.len() > arg }) else { continue }
+        match s.takes_pointers(m, arg, depth - 1) {
+            .Yes => places.push(at)
+            .If(p) => { let a = arguments(t, at + 1, t.len()); if !(p < a.len() && a[p].to == a[p].from + 1 && t[a[p].from].text == "false") { places.push(at) } }
+            .No => {}
+        }
+    }
+    let out = Takes.No
+    for at in places {
+        let .Some(p) = condition(f, at) else { return .Yes }
+        if out is .If(q) && q != p { return .Yes }
+        out = .If(p)
+    }
+    out
+}
+/// The parameter that has to be true for token `at` to run.
+priv fn condition(f: Function, at: u64) -> Option<u64> {
+    let t = f.body.view_of()
+    for j in 0..at {
+        if t[j].text != "if" || j + 4 >= at || t[j + 1].text != "(" || t[j + 3].text != ")" { continue }
+        let end = if t[j + 4].text == "{" { past(t, j + 4, t.len()) } else { let e = j + 4; while t[e].text != ";" { e += 1 }; e }
+        if at < end { if f.params.find_index({ p => p.name == t[j + 2].text }) is .Some(p) { return .Some(p) } }
+    }
+    .None
+}
+/// The parameters that are lists, before those that are elements: `lcons(datum, list)`.
+priv fn lists_first(slots: Vec<u64>, params: Vec<Named>) -> Vec<u64> {
+    let out = [k for k in slots if k < params.len() && is_list(params[k].typ)]
+    for k in slots { if !out.contains(k) { out.push(k) } }
+    out
+}

@@ -129,6 +129,35 @@ pub fn pages(table: pgsys.Oid) -> i64 needs { pgapi.Transaction } fails { aorta.
 
 `table_open` does not ask whether the user may read the table. A query does.
 
+A lock mode, an option or a flag of Postgres has a type of its own in `pgapi`, with its constants, so one in place of another does not compile. Flags are joined with `pgapi.HASH_ELEM.or(pgapi.HASH_BLOBS)`. `.number()` gives the integer, and `pgapi.Relkind.from_number(n)` takes one that you have.
+
+## Memory that all sessions share
+
+Everybody who uses it has to take the same lock. `pgapi.LWLockOf<T>` ties the two together: the only way to the data is a guard that you get by taking the lock.
+
+```blood
+@derive(Copy) @repr(C) pub struct Totals { pub calls: u64, pub rows: u64 }
+
+fn count(mut totals: pgapi.LWLockOf<Totals>, rows: u64) needs { pgapi.Backend } fails { aorta.Error } {
+    let held = pgapi.LWLockAcquireExclusiveOf(mut totals)?
+    defer pgapi.LWLockReleaseExclusiveOf(move held)?
+    held.change { t =>
+        t.calls += 1
+        t.rows += rows
+    }
+}
+fn rows_so_far(mut totals: pgapi.LWLockOf<Totals>) -> u64 needs { pgapi.Backend } fails { aorta.Error } {
+    let held = pgapi.LWLockAcquireSharedOf(mut totals)?
+    defer pgapi.LWLockReleaseSharedOf(move held)?
+    held.it().rows
+}
+```
+
+- **A shared lock only reads.** Its guard has `it()`. That of an exclusive lock has `set` and `change` too. If the block of `change` fails, nothing has changed.
+- **The lock is given back once.** Without the `defer` it does not compile. After an error Postgres gives the lock back, and the `defer` does nothing.
+- **Do little while you have it.** Others wait, and nobody can cancel the query. Taking a second lock can wait forever, if somebody else takes the two in the other order.
+- **Where it comes from.** `pgapi.LWLockOf.lent(at, lock, data)` makes one from two pointers, with `pgsys.Raw`: that they belong together is your word, given once. [examples/hits](../examples/hits) asks Postgres for the memory and the lock when the server starts.
+
 ## An aggregate
 
 A struct is what Postgres keeps for a group while it reads the rows:

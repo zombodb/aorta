@@ -11,6 +11,7 @@ test "finds the callee in every form clang prints" {
     assert callee_of("  %c = call range(i32 0, 9) align 8 dereferenceable(8) ptr @f(i32 %x)") == "f"
     assert callee_of("  %c = call %struct.Pair (ptr, ...) @g(ptr %x)") == "g"
     assert callee_of("  %c = tail call i32 @\"\\01_open$$NOCANCEL\"(ptr %p)") == "open"
+    assert callee_of("  %c = call i64 @__isoc23_strtol(ptr %p, ptr null, i32 10)") == "strtol"
     assert callee_of("  %c = tail call ptr %fn(ptr %x)") == "indirect"
     assert callee_of("  call void inttoptr (i64 5 to ptr)(i32 1)") == "indirect"
     assert callee_of("  tail call void asm sideeffect \"dmb ish; @f(\", \"~{memory}\"()") == "assembly"

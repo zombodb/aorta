@@ -1,0 +1,164 @@
+/// Numbers that are not interchangeable. C has an integer for an enum, a lock mode and a set of flags, so one in place of another
+/// compiles there. In `pgapi` each has a type of its own around the same integer. The number inside is private: the constants are the
+/// values that an author can write, what C gives can go back to C, and only `pgsys.Raw` makes one of any number. No name of a Postgres
+/// function is in this file.
+namespace bindgen
+
+/// The type for a lock mode that is known only when the program runs. The modes themselves are types: `AccessShareLock {}`.
+const ANY_LOCK: str = "AnyLock"
+
+/// The enum that a C type is, "" if it is none.
+fn enum_of(h: headers.Model, c_type: str) -> str {
+    if c_type.contains("*") || c_type.contains("(") { return "" }
+    if h.ctype(c_type, "") is .Enum(name) { if h.enums.get_view(name) is .Some(e) { if !e.header.is_empty() && !e.items.is_empty() { return name } } }
+    ""
+}
+
+/// A type of numbers as `pgapi` declares it.
+struct Made { about: str, word: str, constants: Vec<(str, i64)>, flags: bool }
+
+/// The types that there can be, by name, and which parameters and results are of them though C calls them an integer.
+/// `taken` are names that something else in `pgapi` has.
+struct Numbers { made: Map<str, Made>, of: Map<str, str> }
+
+const WORDS: str = "i8 u8 i16 u16 i32 u32 i64 u64"
+fn is_word(t: str) -> bool { WORDS.split_whitespace().contains(t) }
+
+fn Numbers.new(h: headers.Model, f: headers.Facts, families: Vec<rules.Family>, bound: Map<str, Below>, taken: Set<str>) -> Numbers {
+    let out = Numbers { made: Map.new(), of: Map.new() }
+    h.enums.for_each { name, e =>
+        if e.header.is_empty() || e.items.is_empty() { return }
+        out.made.insert(name.clone(), Made { about: "C's enum `$name`, from ${e.header}.", word: enum_word(h, f, name), constants: [(i.clone(), f.enumerators.lookup(i) ?? 0) for i in e.items], flags: false })
+    }
+    let values: Map<str, i64> = Map.new()
+    for c in f.constants { if (try std.num.parse_i64(c.value)).ok() is .Some(n) { values.insert(c.name.clone(), n) } }
+    for x in families {
+        let name = x.family.clone()
+        if name == "LOCKMODE" { name = ANY_LOCK.clone() }
+        else if out.made.remove(name) is .Some(e) { out.made.insert(name.clone(), Made { flags: x.flags is .Some(true), ..e }) }
+        else {
+            let constants = [(c.clone(), values.lookup(c) ?? 0) for c in x.constants if values.contains(c)]
+            if constants.is_empty() { continue }
+            while x.named_by == "" && (h.records.contains(name) || h.enums.contains(name) || h.typedefs.contains(name) || taken.contains(name) || out.made.contains(name)) { name.push("Code") }
+            let some = std.text.join(["`${c.0}`" for c in constants[0..std.num.min(constants.len(), 6)].to_vec()], ", ")
+            let what = "${if x.flags is .Some(true) { "Flags" } else { "One" }} of $some${if constants.len() > 6 { " and so on" } else { "" }}, which C takes as an integer."
+            out.made.insert(name.clone(), Made { about: what, word: word_for(x, bound, constants), constants, flags: x.flags is .Some(true) })
+        }
+        for p in x.used { out.of.insert(p.clone(), name.clone()) }
+    }
+    out
+}
+
+/// The integer that most functions have for it in C, the wider of two, if all of its constants fit.
+priv fn word_for(x: rules.Family, bound: Map<str, Below>, constants: Vec<(str, i64)>) -> str {
+    let count: Map<str, u64> = Map.new()
+    for p in x.used {
+        let words = p.split(".")
+        let .Some(b) = bound.get_view(words[0]) else { continue }
+        let t = if words.len() == 1 { b.result.clone() } else { let i = std.num.parse_u64(words[words.len() - 1]) ?? 99; if i < b.params.len() { b.params[i].clone() } else { "" } }
+        if is_word(t) { count.insert(t.clone(), (count.lookup(t) ?? 0) + 1) }
+    }
+    let (best, most) = ("i32", 0u64)
+    for t in WORDS.split_whitespace() { if count.lookup(t) is .Some(n) && n >= most { best = t.clone(); most = n } }
+    let (low, high): (i64, i64) = match best { "i8" => (-128, 127), "u8" => (0, 255), "i16" => (-32768, 32767), "u16" => (0, 65535), "i32" => (-2147483648, 2147483647), "u32" => (0, 4294967295), "u64" => (0, 9223372036854775807), _ => (-9223372036854775807, 9223372036854775807) }
+    if constants.all({ c => c.1 >= low && c.1 <= high }) { best } else if constants.all({ c => c.1 >= 0 && c.1 <= 4294967295 }) { "u32" } else { "i64" }
+}
+
+/// The type in `pgapi` for a number, "" if it is a plain one there too. `place` is the parameter or result, as a contract names it, and
+/// `below` its type in `pgsys`.
+fn Module.number(mut m: Module, s: Install, place: str, c_type: str, below: str) -> str {
+    if c_type == "LOCKMODE" { return ANY_LOCK }
+    if below != "" && !is_word(below) { return "" }
+    let name = enum_of(s.headers, c_type)
+    if name == "" { name = if s.numbers.made.contains(c_type) { c_type.clone() } else { s.numbers.of.lookup(place) ?? "" } }
+    if name == "" || name == ANY_LOCK { return name }
+    let .Some(made) = s.numbers.made.get_view(name) else { return "" }
+    m.numbers.insert(name.clone())
+    m.kinds.insert(name.clone(), Held.Number(made.word.clone()))
+    name
+}
+/// `e`, which is of the integer type `from`, as a `to`.
+fn as_word(e: str, from: str, to: str) -> str { if from == to || !is_word(from) || !is_word(to) { e.clone() } else { "$e.to_$to()" } }
+/// The integer in a number of the type `name`.
+fn Module.word(m: Module, name: str) -> str { if m.kinds.lookup(name) is .Some(.Number(w)) { w } else { "" } }
+
+/// One type, for the values `all`.
+priv fn number_type(name: str, x: Made) -> str {
+    let word = x.word.clone()
+    let out = "/// ${x.about}\n@derive(Copy, Eq, Ord) @repr(transparent) pub struct $name { priv v: $word }\n"
+    for (c, n) in x.constants { out.push("pub const ${ident(c)}: $name = $name { v: $n }\n") }
+    out.push("pub fn ${method(name, "number")}(x: $name) -> $word { x.v }\n/// For a number that `pgsys` gave.\npub fn ${method(name, "adopt")}(n: $word) -> $name needs { pgsys.Raw } { $name { v: n } }\n")
+    if x.flags {
+        let all: i64 = 0
+        for (_, n) in x.constants { all = all | n }
+        out.push("/// No flag.\npub fn ${method(name, "none")}() -> $name { $name { v: 0 } }\n/// Both.\npub fn ${method(name, "or")}(a: $name, b: $name) -> $name { $name { v: a.v | b.v } }\n/// Whether all of `b` is in `a`.\npub fn ${method(name, "has")}(a: $name, b: $name) -> bool { a.v & b.v == b.v }\n/// The flags in a number that an author has, `.None` if there is a bit in it that no flag has.\npub fn ${method(name, "from_number")}(n: $word) -> Option<$name> { if n & $all == n { .Some($name { v: n }) } else { .None } }\n")
+    } else { out.push(cases(name, [(c.clone(), "$n") for (c, n) in x.constants], word)) }
+    out
+}
+/// The enum for a `match`, and the methods between it and a number. Two constants with one number are one case, with the first name.
+fn cases(name: str, all: Vec<(str, str)>, word: str) -> str {
+    let (names, arms, seen): (str, str, Vec<str>) = ("", "", [])
+    for (c, n) in all { if !seen.contains(n) { seen.push(n.clone()); names.push("${ident(c)}, "); arms.push("$n => .${ident(c)}, ") } }
+    "/// Which one it is, for a `match`. `Other` is a number that has no name in these headers.\n@derive(Copy, Eq) pub enum ${name}Case { ${names}Other($word) }\npub fn ${method(name, "case")}(x: $name) -> ${name}Case { match x.v { ${arms}n => .Other(n) } }\n/// The one with a number that an author has, `.None` if none has it.\npub fn ${method(name, "from_number")}(n: $word) -> Option<$name> { match n { ${if seen.is_empty() { "" } else { "${std.text.join(seen, " | ")} => .Some($name { v: n }), " }}_ => .None } }\n"
+}
+
+/// The declarations of all that is in use.
+fn Module.number_types(m: Module, s: Install) -> str {
+    let names: Vec<str> = [n.clone() for n in m.numbers.items_view()]
+    names.sort()
+    let out = ""
+    for name in names { if s.numbers.made.get_view(name) is .Some(x) { out.push(number_type(name, x)) } }
+    out
+}
+
+/// The arguments of `o` that are lock modes. An author gives one of the types for them or an `AnyLock`, so the function around the
+/// operation has a type parameter for each: in brackets, or "".
+fn Operation.modes(mut o: Operation) -> str {
+    let all: Vec<str> = []
+    for i in 0..o.arguments.len() {
+        if o.arguments[i].typ != ANY_LOCK { continue }
+        let letter = if all.is_empty() { "L" } else { "L${all.len() + 1}" }
+        all.push("$letter: LockMode + std.Copy")
+        o.arguments[i].typ = letter
+    }
+    if all.is_empty() { "" } else { "<${std.text.join(all, ", ")}>" }
+}
+/// An argument as the function around an operation hands it on.
+fn Argument.passed(a: Argument) -> str { if a.typ == ANY_LOCK { "$ANY_LOCK.of(${a.name})" } else if a.how == "" { a.name.clone() } else { "${a.how} ${a.name}" } }
+/// The same for one that calls C itself: the statements before its body, which gets the names that they declare.
+fn Operation.modes_first(mut o: Operation) -> str {
+    let out = ""
+    for i in 0..o.arguments.len() {
+        let name = o.arguments[i].name.clone()
+        if o.arguments[i].typ == ANY_LOCK { out.push("    let ${name}_ = $ANY_LOCK.of($name)\n"); o.arguments[i].name = "${name}_" }
+    }
+    out
+}
+
+/// The lock modes. `modes` are their names by number.
+fn lock_modes(modes: Map<str, str>, demanded: Map<u64, str>) -> str {
+    let text = "\n/// A lock mode of a relation or of another object. It is one of the types here, or an `$ANY_LOCK`.\npub trait LockMode { fn number(m: Self) -> i32 }\n/// A mode that is chosen when the program runs, so no type says what it allows.\n@derive(Copy, Eq, Ord) @repr(transparent) pub struct $ANY_LOCK { priv v: i32 }\nimpl LockMode for $ANY_LOCK { fn number(m: Self) -> i32 { m.v } }\npub fn $ANY_LOCK.of<L: LockMode>(m: L) -> $ANY_LOCK { $ANY_LOCK { v: m.number() } }\n/// For a number that `pgsys` gave.\npub fn $ANY_LOCK.adopt(n: i32) -> $ANY_LOCK needs { pgsys.Raw } { $ANY_LOCK { v: n } }\n"
+    let least: Vec<u64> = [n for n in demanded.keys_view()]
+    least.sort()
+    for n in least { text.push("pub trait AtLeast${rules.type_name(mode_words(demanded.lookup(n) ?? ""))} {}\n") }
+    let all: Vec<(str, str)> = []
+    for n in 0u64..20u64 {
+        let .Some(mode) = modes.lookup("$n") else { continue }
+        all.push((mode.clone(), "$n"))
+        text.push("@derive(Copy) pub struct $mode {}\nimpl LockMode for $mode { fn number(m: Self) -> i32 { $n } }\n")
+        for l in least { if n >= l { text.push("impl AtLeast${rules.type_name(mode_words(demanded.lookup(l) ?? ""))} for $mode {}\n") } }
+    }
+    "$text${cases(ANY_LOCK, all, "i32")}"
+}
+
+/// `x.jointype()` for the members of a struct that are such numbers, for all types that point at one. The copy of the struct that `get`
+/// gives has them as integers.
+fn Module.number_members(mut m: Module, s: Install, name: str, r: headers.Record) -> str {
+    let out = ""
+    for x in r.members {
+        if x.bitfield || x.unnamed || ["raw", "get", "lent", "adopt", "let_go"].any({ w => w == x.name }) { continue }
+        let number = m.number(s, "", x.typ, "")
+        if number != "" { out.push("pub fn ${method(name, x.name)}(x: $name) -> $number needs { Fields } { $number { v: ${method(name, "get")}(x).${ident(x.name)} } }\n") }
+    }
+    out
+}

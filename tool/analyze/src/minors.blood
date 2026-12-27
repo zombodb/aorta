@@ -81,6 +81,7 @@ priv fn safe_on_both(old: rules.Contracts, new: rules.Contracts, mut said: Vec<s
         if agree_callbacks(mut one, [[k.clone()]]) > 0 { said.push("${out.version}: ${k.callback}: a guarantee that one of them lacks") }
         out.callbacks[i] = one[0].clone()
     }
+    out.families = families.both(old.families, new.families)
     out
 }
 

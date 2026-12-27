@@ -282,9 +282,13 @@ priv fn Graph.housed(g: Graph, c: Contracts, id: u64) -> Option<Vec<str>> {
     .Some(move out)
 }
 
+priv fn Graph.is_struct(g: Graph, structs: Set<str>, c_type: str) -> bool { structs.contains(c_type) || g.types.bits(c_type) == 0 && g.types.size(c_type) > 0 }
+
 priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str, types: Vec<str>, handles: Handles, owners: Vec<Option<Owned>>, fresh: bool, structs: Set<str>, mut claim: rules.Claim) {
     let f = g.functions[id]
     if c_type == "void" { claim.result = "void"; return }
+    // A small struct with a pointer in it comes back as that pointer on some processors.
+    let by_value = g.is_struct(structs, c_type)
     if owners[id] is .Some(o) {
         claim.result = "owned"
         claim.result_grade = o.grade.text()
@@ -301,7 +305,7 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
         }
     } else if c.acquires[id] {
         claim.open.push("something remembers its result, and no caller shows how it is released")
-    } else if !f.returns_pointer && (c_type != "Datum" || c.made[id].all({ m => m is .Param { at, .. } && !f.pointers[at] && at < types.len() && types[at] != "Datum" })) {
+    } else if (!f.returns_pointer || by_value) && (c_type != "Datum" || c.made[id].all({ m => m is .Param { at, .. } && !f.pointers[at] && at < types.len() && types[at] != "Datum" })) {
         // A Datum may be a pointer, unless it is made of numbers alone.
         claim.result = "value"
         claim.result_grade = "proved"
@@ -365,7 +369,7 @@ priv fn Graph.claim_result(g: Graph, c: Contracts, t: Ties, id: u64, c_type: str
             claim.open.push("its result points at ${std.text.join(parts, " or ")}")
         }
     }
-    if !f.returns_pointer && !NONE_IS_ZERO.split_whitespace().contains(c_type) { return }
+    if (!f.returns_pointer || by_value) && !NONE_IS_ZERO.split_whitespace().contains(c_type) { return }
     let n = c.counts[id]
     let (null, grade) = match c.nulls[id] {
         _ if f.is_left_out() => ("maybe", Grade.Strict),
@@ -427,8 +431,9 @@ priv fn Graph.tie(g: Graph, t: Ties, id: u64, types: Vec<str>, result: str, stru
 priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p: u64, types: Vec<str>, handles: Handles, structs: Set<str>, mut claim: rules.Claim) {
     let c_type = types[p]
     let f = g.functions[id]
-    // Some processors pass a struct as the address of a copy, and the IR does not say that it is one.
-    let pointer = f.pointers[p] && !structs.contains(c_type)
+    // Some processors pass a struct as the address of a copy, and the IR does not say that it is one. What a list of arguments is
+    // differs too, and nobody has one that is NULL.
+    let pointer = f.pointers[p] && !g.is_struct(structs, c_type) && !c_type.contains("va_list")
     let out = rules.ParamClaim { name: f.params[p].clone(), c_type: c_type.clone(), null: "", null_grade: "", kept: [], ends: "", written: "", needs: "", needs_grade: "", filled: "" }
     // An integer that is no handle, such as the number of a cache, cannot end.
     let handle = pointer || handles.numbers.contains(c_type)
@@ -506,6 +511,11 @@ priv fn Graph.claim_param(g: Graph, c: Contracts, h: Habits, t: Ties, id: u64, p
         if h.switched[i].lookup((id, p)) is .Some(d) {
             out.needs = "${g.functions[x.function].name} ${x.on[d.least]} ${h.name_of(x.function, x.on[d.least])}"
             out.needs_grade = d.grade.text()
+        }
+        // What is asserted is no longer a habit. The weakest that is enough comes first.
+        if g.holding.wanted.lookup((id, p)) is .Some(all) && x.on.find({ on => all.any({ w => w.function == x.function && w.by == x.by && "${w.is}" == on }) }) is .Some(on) {
+            out.needs = "${g.functions[x.function].name} $on ${h.name_of(x.function, on)}"
+            out.needs_grade = "proved"
         }
         if h.turned[i].contains((id, p)) && out.ends == "" { claim.open.push("how it leaves the ${g.functions[x.function].name} state of ${out.name}") }
     }

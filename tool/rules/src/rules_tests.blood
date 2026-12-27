@@ -26,6 +26,19 @@ test "majors that agree share a line, and each reads back what was written for i
     assert back[1].callbacks[0].params[1].c_type == "char *"
 }
 
+test "a family of numbers is there for the majors that have it, without what is only for the analyzer" {
+    let (old, new) = (known("17.1", "never"), known("18.1", "never"))
+    let f = Family { family: "HashFlags", flags: .Some(true), constants: ["HASH_ELEM"], used: ["hash_create.3"], not_in: ["other.1"] }
+    old.families = [f.clone(), Family { family: "Side", named_by: "enum", used: ["turn"] }]
+    new.families = [f, Family { family: "Unused", used: [], not_in: ["other.1"] }]
+    let text = write_contracts([old, new])
+    assert text.contains("{\"majors\":[17,18],\"family\":\"HashFlags\",\"flags\":true,\"constants\":[\"HASH_ELEM\"],\"used\":[\"hash_create.3\"]}\n")
+    let back = read_contracts(text)?
+    assert [f.family.clone() for f in back[0].families] == ["HashFlags", "Side"]
+    assert [f.family.clone() for f in back[1].families] == ["HashFlags"]
+    assert number_place("turn", .None) == "turn" && number_place("turn", .Some(2)) == "turn.2"
+}
+
 test "a line that cannot be read is named" {
     let text = write_contracts([known("15.2", "never")])
     let bad = try { let _ = read_contracts(text.replace("\"function\"", "\"fun\""))?; 0 } catch { BadContracts { line, .. } => line }

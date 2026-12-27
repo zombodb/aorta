@@ -1,0 +1,82 @@
+/// Which things of Postgres an author has by a handle, although nobody has to end them: `Exclusive<PlannerInfo>`. A call that makes
+/// earlier results stale takes the handle with `mut`, so that Blood refuses to use what came from it before. What the author owns has
+/// had that all along (plan.blood); this is for what Postgres hands over, to a hook or a callback, or as a result. No name of a
+/// Postgres function is in this file.
+namespace bindgen
+
+struct Stale {
+    /// What nobody owns, and an author has by a handle.
+    handed: Set<str>
+    /// The same of what somebody owns: a hook or a callback gets it by a handle too.
+    lent: Set<str>
+    /// For each kind, the kinds that some function finds in it or makes with a part of it.
+    inside: Map<str, Set<str>>
+}
+fn Stale.new() -> Stale { Stale { handed: Set.new(), lent: Set.new(), inside: Map.new() } }
+
+/// A handle has a price: whoever only looks at the thing writes `x.it()`, and `done` for a result. So a kind has one only if more
+/// functions change it than find one somewhere, and no fewer than make one. Most of those who get a `Page` or a `Node` read it, and
+/// only here and there a function rewrites one: that keeps the sentence in its comment. A handle that no
+/// function can take is no use either, nor one to a thing in which no function finds anything, as the state of a scan: nothing of it
+/// can be stale. Counted in all majors, so that all of them choose the same.
+fn stale(names: Names, all: Vec<rules.Contracts>, shapes: Map<str, Shape>) -> Stale {
+    let out = Stale.new()
+    let (changers, finders, makers): (Map<str, Set<str>>, Map<str, Set<str>>, Map<str, Set<str>>) = (Map.new(), Map.new(), Map.new())
+    for v in all { for c in v.claims {
+        if c.raw != "" || c.result == "builtin" { continue }
+        for p in c.params { if goes_stale(p) { add(mut changers, names.kind(p.c_type), c.function) } }
+        if c.bare != "" || c.result == "void" || c.result == "value" || c.result == "open" { continue }
+        let given = names.kind(rules.split_type(c.c_type).0)
+        if c.result == "allocated" { add(mut makers, given, c.function) } else if c.result != "owned" { add(mut finders, given, c.function) }
+        for p in c.params { if c.from.contains(p.name) || p.kept.contains("result") { add(mut out.inside, names.kind(p.c_type), given) } }
+    } }
+    let taken: Set<str> = Set.new()
+    for v in all { for c in v.claims { if c.raw == "" { for i in 0..c.params.len() { if goes_stale(c.params[i]) && !out.finds_another(names, c, i) { taken.insert(names.kind(c.params[i].c_type)) } } } } }
+    for kind in changers.keys_view() {
+        let .Some(s) = shapes.get_view(kind) else { continue }
+        let change = count(changers, kind)
+        if s.single() || !taken.contains(kind) || change <= count(finders, kind) || change < count(makers, kind) { continue }
+        if s.groups.is_empty() && s.frees == "" { if out.inside.contains(kind) { out.handed.insert(kind.clone()) } }
+        // What is opened with a lock mode is shared, as a relation is, and what only the server makes is too.
+        else if s.new && s.moded.is_empty() { out.lent.insert(kind.clone()) }
+    }
+    out
+}
+priv fn count(of: Map<str, Set<str>>, key: str) -> u64 { if of.get_view(key) is .Some(s) { s.len() } else { 0 } }
+priv fn add(mut to: Map<str, Set<str>>, key: str, what: str) {
+    let s = to.remove(key) ?? Set.new()
+    s.insert(what.clone())
+    to.insert(key.clone(), move s)
+}
+/// Where C takes NULL the argument stays an `Option` of a view: Blood cannot reach into an `Option` to change what is there.
+priv fn goes_stale(p: rules.ParamClaim) -> bool { p.changes is .Some(true) && p.null != "maybe" && !p.kept.contains("session") }
+
+/// Whether something of kind `part` can come from something of kind `whole`, also through others.
+fn Stale.comes_from(s: Stale, part: str, whole: str) -> bool {
+    let (seen, all, at): (Set<str>, Vec<str>, u64) = (Set.new(), [whole.clone()], 0)
+    while at < all.len() {
+        if s.inside.get_view(all[at]) is .Some(parts) {
+            if parts.contains(part) { return true }
+            for p in parts.items_view() { if seen.insert(p.clone()) { all.push(p.clone()) } }
+        }
+        at += 1
+    }
+    false
+}
+
+/// Whether another argument can come from argument `i`. That would still be in use during the call, and Blood would refuse a program
+/// that is right.
+fn Stale.finds_another(s: Stale, names: Names, c: rules.Claim, i: u64) -> bool {
+    let kind = names.kind(c.params[i].c_type)
+    for n in 0..c.params.len() { if n != i && s.comes_from(names.kind(c.params[n].c_type), kind) { return true } }
+    false
+}
+
+/// Whether the function takes argument `i` by its handle.
+fn Plan.changes_handle(p: Plan, names: Names, c: rules.Claim, i: u64) -> bool {
+    goes_stale(c.params[i]) && p.stale.handed.contains(names.kind(c.params[i].c_type)) && !p.stale.finds_another(names, c, i)
+}
+/// The type of a result that lives in something else.
+fn Plan.given(p: Plan, kind: str) -> str { if p.stale.handed.contains(kind) { "Exclusive<$kind>" } else { "view $kind" } }
+/// The handle by which a hook or a callback gets one, "" for a view.
+fn Plan.handed(p: Plan, kind: str) -> str { if p.stale.lent.contains(kind) && p.is_plain(kind) { "Handle" } else if p.stale.lent.contains(kind) || p.stale.handed.contains(kind) { "Exclusive" } else { "" } }

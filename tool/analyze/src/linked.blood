@@ -217,8 +217,8 @@ priv fn Graph.links(g: Graph, members: Map<str, Vec<str>>) -> Links {
 }
 
 /// Gives each call through a pointer a function that stands for all that core and contrib put there: it hands its
-/// arguments to each of them, and returns what one of them returns. For a variable or a parameter that is not all:
-/// those are for others to fill, so what they reach stays unknown.
+/// arguments to each of them, and returns what one of them returns. For a hook or a parameter that is not all: those are for
+/// others to fill, so what they reach stays unknown. A variable that is never empty is no hook: the server chooses there.
 pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
     g.owners = members.clone()
     let known: Set<str> = Set.new()
@@ -238,12 +238,15 @@ pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
     for id in 0..g.functions.len() { g.functions[id].settle_spots(members); g.functions[id].settle_after(members) }
     let links = g.links(members)
     for p in [p.clone() for p in g.unsure.items_view()] { let _ = g.unsure.insert(settled(p, members)) }
+    let chosen: Set<u64> = Set.new()
     for id in 0..g.functions.len() {
         if g.functions[id].places_called.is_empty() { continue }
         let shape = g.functions[id].shape.clone()
         let targets: Vec<u64> = []
         for place in g.functions[id].places_called {
-            if place.starts_with("m ") || place.starts_with("n ") || place.starts_with("f ") {
+            let is_chosen = g.filled.contains(place) && !g.unsure.contains(place) && !(links.into.lookup(place) ?? []).contains(NOTHING)
+            if is_chosen { chosen.insert(id) }
+            if is_chosen || place.starts_with("m ") || place.starts_with("n ") || place.starts_with("f ") {
                 for t in links.holds.lookup(place) ?? [] { if g.functions[t].shape == shape && !targets.contains(t) { targets.push(t) } }
             } else if !targets.contains(INDIRECT) { targets.push(INDIRECT) }
         }
@@ -270,7 +273,15 @@ pub fn Graph.link(mut g: Graph, members: Map<str, Vec<str>>) {
             f.nulls.push(NullPoint { why: .Call(i), never_if: [] })
         }
         f.trace = Trace.of_member(passed, types.len())
+        if chosen.contains(id) && !targets.contains(INDIRECT) { f.calls = [Site { to: t, line: 0 } for t in targets] } else { let _ = chosen.remove(id) }
         g.functions[id] = move f
+    }
+    // Where the server chose what is there, a call through it can do what one of those does, and no more.
+    for id in 0..g.functions.len() {
+        for s in g.functions[id].sites.clone() {
+            if !chosen.contains(s.to) { continue }
+            if g.functions[id].calls.find_index({ c => c.to == INDIRECT && c.line == s.line }) is .Some(i) { g.functions[id].calls[i].to = s.to }
+        }
     }
     // Now that every member has its functions, a pointer can be followed through a call through another.
     for i in 0..g.functions.len() { if !g.functions[i].fills.is_empty() { g.functions[i].fills = [settled(p, members) for p in g.functions[i].fills] } }

@@ -66,6 +66,22 @@ Its limits:
 
 For a callback, `"not seen"` for a lock means that only the nearest callers were searched.
 
+### Which numbers belong together
+
+`tool/families` reads the text of the headers, of the server and of its callers, without clang, in a second for each version. Constants that go to the same parameter, compared or passed, are a family, with the rest of their block that has the same first words. A parameter is of a family if all that reaches it is, also through other functions, variables and members. The name is that of C's enum or type, else the first words of the constants. All versions settle on one name and one set of places.
+
+A place stays an integer if
+
+- somebody passes it a bare number other than 0 or a size, or reckons with it;
+- it takes constants of two families, as the options of `heap_insert`;
+- it takes an enum that begins at a number named elsewhere, as wait events do: others can have more of the same numbers;
+- its function has the same C type in another major, and there it is an integer, of another family, or the enum does not exist;
+- C has a type for it, and few places with that type show constants of one family, as `Oid` and `AttrNumber`.
+
+A family is dropped if one in ten of the parameters that take it also takes something else: extensions could then have numbers of their own.
+
+Constants are flags if somebody combines or tests them as bits and most have a single bit.
+
 ### What an assertion demands
 
 `asserts` lists what must be true at the call so that no assertion fails, in the function or anywhere below it: `list->length > n`, or `HaveRegisteredOrActiveSnapshot()` only if `relation->rd_rel->reltoastrelid != 0`. It follows from the code, through branches, calls and what they write. `--check` lists each call in core whose arguments break one; there must be none.
@@ -115,6 +131,16 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | A lock that a loop picks from many has no name | It is not listed, and `locking_open` is true |
 | Two locks without a common object may be one | Giving one back makes what is said of the other `maybe` |
 
+### What a critical section forbids
+
+`critical` says what an assertion of Postgres forbids in a critical section, in every call of the function: "always", or "unless allowed", if it asks an object for leave. Which member holds that leave comes from the assertions, and which function gives it from the code that writes the member. The one name built in is `CritSectionCount`.
+
+| Limit | Effect |
+|---|---|
+| The function does it only on some ways | Nothing is said |
+| Postgres itself calls the function in a critical section | It says `used`, and `forbidden` only if the function asserts it itself. `--check` prints a line `critical` for each of these |
+| The object has no name in C | `asks` is empty, and `kind` has its type |
+
 ## How it works
 
 | File | Does |
@@ -128,6 +154,7 @@ With `index`, the condition keeps an index inside its array: `forknum < 4`. That
 | `trace.blood`, `state.blood` | Follow a value through one function in order, and what state it is in at each call. |
 | `doubts.blood` | Which kinds of functions a person should read although nothing is open, and `ends_nothing`, which takes that back for those that can free, close or give back nothing. |
 | `anytime.blood` | Proves which functions need no transaction, from what the end of one puts back: nothing they can reach changes that, goes where it points, fails because of it, or gives back what was noted down as the transaction's, such as a lock. It runs after the contracts of the callbacks, which say what a function that nobody knows may need. What is not proved is `transaction`. |
+| `critical.blood` | Says what stops a call in a critical section: it follows the assertions back through all ways of a function to its start, with the count of sections at one. |
 | `current.blood` | Finds which memory context is current after each function: the one before, one with a name, or nobody knows. `CurrentMemoryContext` is a variable like any other here. Code behind a pointer is taken to leave it alone; `--evidence MemoryContextSwitchTo` lists the functions called that way that may not. |
 | `nulls.blood` | Says what NULL in each argument leads to, and on what conditions. |
 | `homes.blood` | Says in which memory context the new memory in a result is: it follows the context back from the call that makes the memory to where the function starts. Contexts are known there as `estate->es_query_cxt`, say. |

@@ -6,12 +6,12 @@ pub fn bloodstore_subscript(cx: aorta.Context, _unused: std.ffi.MutPtr<()>) -> s
     // Of a map that is NULL every value is NULL, and no key makes reading fail. Assigning to a key that is NULL does.
     cx.place(pgapi.SubscriptRoutines_table.fill(pgsys.SubscriptRoutines { fetch_strict: true, fetch_leakproof: true, ..cx.zeroed<pgsys.SubscriptRoutines>()?.read() }))?
 }
-pub layer Subscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExecSteps_table, pgsys.Raw } {
+pub layer Subscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExecSteps_table, pgapi.Fields, pgsys.Raw } {
     /// There is one subscript, and it is a text. So is what it gives.
-    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List, pstate: pgapi.ParseState, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
-        let (s, p, text) = (sbsref.raw(), pstate.raw(), pgsys.Oid { v: pgsys.TEXTOID.to_u32() })
-        if isSlice || indirection.raw().read().length != 1 { fail wrong_at(p, std.ffi.MutPtr.from_raw(indirection.raw().raw()), pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "bloodstore allows only one subscript")? }
-        let written = std.ffi.MutPtr.from_raw<pgsys.A_Indices>(pgsys.list_nth(indirection.raw(), 0).raw()).read().uidx
+    fn transform(sbsref: pgapi.SubscriptingRef, indirection: pgapi.List<pgapi.A_Indices>, mut pstate: pgapi.Handle<pgapi.ParseState>, isSlice: bool, isAssignment: bool) fails { aorta.Error } {
+        let (s, p, text) = (sbsref.raw(), pstate.it().raw(), pgsys.Oid { v: pgsys.TEXTOID.to_u32() })
+        if isSlice || indirection.len() != 1 { fail wrong_at(p, std.ffi.MutPtr.from_raw(indirection.raw().raw()), pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "bloodstore allows only one subscript")? }
+        let written = indirection.at(0).get().uidx
         let e = pgsys.transformExpr(p, written, p.read().p_expr_kind)?
         let e = pgsys.coerce_to_target_type(p, e, pgsys.exprType(e)?, text, -1, pgsys.COERCION_ASSIGNMENT, pgsys.COERCE_IMPLICIT_CAST, -1)?
         if e.is_null() { fail wrong_at(p, written, pgsys.ERRCODE_DATATYPE_MISMATCH, "bloodstore subscript must have type text")? }
@@ -27,7 +27,7 @@ fn wrong_at(p: std.ffi.MutPtr<pgsys.ParseState>, e: std.ffi.MutPtr<pgsys.Node>, 
 }
 
 pub layer Steps: pgapi.SubscriptExecSteps_calls needs { pgsys.Raw, aorta.Mem } {
-    fn sbs_fetch(state: pgapi.ExprState, op: pgapi.ExprEvalStep, econtext: pgapi.ExprContext) fails { aorta.Error } {
+    fn sbs_fetch(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) fails { aorta.Error } {
         let ((step, s), here) = (opened_step(op), aorta.here())
         let cx = here.cx()
         match value_of(cx, Store.stored_from_datum(cx, step.resvalue.read())?, aorta.Text.from_datum(cx, s.upperindex.read()).as_str()?)? {
@@ -39,7 +39,7 @@ pub layer Steps: pgapi.SubscriptExecSteps_calls needs { pgsys.Raw, aorta.Mem } {
 /// Postgres does without this one if it is not there.
 pub layer Check: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { pgsys.Raw, aorta.Mem } {
     /// Whether there is anything to do.
-    fn sbs_check_subscripts(state: pgapi.ExprState, op: pgapi.ExprEvalStep, econtext: pgapi.ExprContext) -> bool fails { aorta.Error } {
+    fn sbs_check_subscripts(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) -> bool fails { aorta.Error } {
         let (step, s) = opened_step(op)
         if !s.upperindexnull.read() { return true }
         if s.isassignment { fail aorta.Error.new(pgsys.ERRCODE_NULL_VALUE_NOT_ALLOWED, "bloodstore subscript in assignment must not be null") }
@@ -49,7 +49,7 @@ pub layer Check: pgapi.SubscriptExecSteps_sbs_check_subscripts_calls needs { pgs
 }
 pub layer Assign: pgapi.SubscriptExecSteps_sbs_assign_calls needs { pgsys.Raw, aorta.Mem } {
     /// A map that is NULL becomes one with this pair.
-    fn sbs_assign(state: pgapi.ExprState, op: pgapi.ExprEvalStep, econtext: pgapi.ExprContext) fails { aorta.Error } {
+    fn sbs_assign(state: pgapi.ExprState, op: pgapi.ExprEvalStep, mut econtext: pgapi.Exclusive<pgapi.ExprContext>) fails { aorta.Error } {
         let ((step, s), here) = (opened_step(op), aorta.here())
         let cx = here.cx()
         let value: Option<view str> = if s.replacenull { .None } else { .Some(aorta.Text.from_datum(cx, s.replacevalue).as_str()?) }

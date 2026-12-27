@@ -1,0 +1,48 @@
+/// All but `steady` take the server down.
+namespace critical
+
+pub enum Mine { Late(i32) }
+fn late(n: i32) -> i32 fails { Mine } { if n > 0 { fail .Late(n) } else { n } }
+
+/// An ERROR of Postgres.
+@pg.fn pub fn an_error(cx: aorta.Context) -> str needs { pgapi.Backend, aorta.Mem } fails { aorta.Error } {
+    let word = cx.c_string("no number")?
+    let n = pgapi.critical() { => pgapi.Backend.pg_strtoint32(word)? }?
+    "came back with $n"
+}
+/// The same, where somebody hopes to catch it.
+@pg.fn pub fn a_caught_error(cx: aorta.Context) -> str needs { pgapi.Backend, aorta.Mem } fails { aorta.Error } {
+    let word = cx.c_string("no number")?
+    let n = pgapi.critical() { => pgapi.Backend.pg_strtoint32(word)? catch { _ => 0 } }
+    "came back with $n"
+}
+/// A failure of the author's own.
+@pg.fn pub fn own_failure() -> str needs { pgapi.Backend } {
+    let n = pgapi.critical() { => late(7)? } catch { Mine.Late(n) => return "caught $n" }
+    "came back with $n"
+}
+@pg.fn pub fn a_trap(n: i32) -> str needs { pgapi.Backend } {
+    let some = [1u64, 2, 3]
+    "came back with ${pgapi.critical() { => some[n.to_u64()] }}"
+}
+/// Memory of an ordinary context, which only an assertion notices.
+@pg.fn pub fn an_allocation() -> str needs { pgapi.Backend, pgsys.Raw } fails { aorta.Error } {
+    let here = pgapi.here()
+    let p = pgapi.critical() { => pgapi.put(here.cx(), 7u64)? }?
+    "came back with ${p.read()}"
+}
+
+/// What is right. A message in it reaches the log, and `return` leaves only the block.
+@pg.fn pub fn steady(n: i32) -> str needs { pgapi.Backend, aorta.Log, pgsys.Raw } fails { aorta.Error } {
+    let deep: Vec<i32> = [0, 0, 0, 0]
+    let said = pgapi.critical() { =>
+        deep[0] = pgsys.CritSectionCount().to_i32()
+        pgapi.critical() { => deep[1] = pgsys.CritSectionCount().to_i32() }
+        deep[2] = pgsys.CritSectionCount().to_i32()
+        aorta.notice("höre $n")?
+        if n > 5 { return "many" }
+        "few"
+    }?
+    deep[3] = pgsys.CritSectionCount().to_i32()
+    "$said ${std.text.join(["$d" for d in deep], " ")}"
+}

@@ -1,0 +1,95 @@
+/// Numbers that are not interchangeable get a type, with C's integer in it.
+namespace bindgen
+
+priv const NUMBERS_HEADER: str = """
+#include "postgres.h"
+#define PG_VERSION_NUM 180007
+typedef struct MemoryContextData { int id; } MemoryContextData;
+typedef MemoryContextData *MemoryContext;
+extern MemoryContext CurrentMemoryContext;
+extern void *MemoryContextAlloc(MemoryContext c, unsigned long n);
+typedef int LOCKMODE;
+typedef unsigned long PrivMode;
+typedef enum Side { SIDE_LEFT, SIDE_RIGHT = 4, SIDE_FAR = 4 } Side;
+typedef enum Wish { WISH_ONE = 1, WISH_TWO = 2 } Wish;
+typedef struct Spot { int n; Side side; } Spot;
+#define OPEN_READ 0x01
+#define OPEN_WRITE 0x02
+#define OPEN_WAIT 0x08
+#define KIND_TABLE 'r'
+#define KIND_VIEW 'v'
+#define MARK_ONE 7
+#define PRIV_READ (1 << 1)
+#define PRIV_WRITE (1 << 2)
+extern Side turn(Side side, int other_side);
+extern int start(int flags, unsigned char flags8, int n);
+extern char kind_of(char kind, int n);
+extern void wish(int wishes);
+extern void lock_it(LOCKMODE mode, int same);
+extern PrivMode rights(PrivMode mode);
+extern Spot *spot_of(int n);
+"""
+priv const NUMBERS_SERVER: str = """
+#include "access/things.h"
+MemoryContext CurrentMemoryContext;
+void *MemoryContextAlloc(MemoryContext c, unsigned long n) { return 0; }
+Side turn(Side side, int other_side) { return side; }
+int start(int flags, unsigned char flags8, int n) { return flags; }
+char kind_of(char kind, int n) { return kind; }
+void wish(int wishes) { }
+void lock_it(LOCKMODE mode, int same) { }
+PrivMode rights(PrivMode mode) { return mode; }
+Spot *spot_of(int n) { return 0; }
+"""
+priv fn one_family(name: str, more: str, used: str) -> str { "{\"majors\":[18],\"family\":\"$name\"$more,\"used\":[$used]}" }
+priv fn plain_params(names: str) -> str { std.text.join(["{\"name\":\"$n\"}" for n in names.split_whitespace()], ",") }
+
+test "numbers have the type of their enum, their family or their lock, whatever integer C has for each" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let lines: Vec<str> = [
+            "{\"format\":1,\"read\":[\"18.1\"],\"modes\":[{\"number\":\"0\",\"name\":\"NoLock\"},{\"number\":\"1\",\"name\":\"AccessShareLock\"}]}"
+            proved("turn", "Side (Side, int)", "value", "no", plain_params("side other_side"), "")
+            proved("start", "int (int, unsigned char, int)", "value", "no", plain_params("flags flags8 n"), "")
+            proved("kind_of", "char (char, int)", "value", "no", plain_params("kind n"), "")
+            proved("wish", "void (int)", "void", "no", plain_params("wishes"), "")
+            proved("lock_it", "void (LOCKMODE, int)", "void", "no", plain_params("mode same"), "")
+            proved("rights", "PrivMode (PrivMode)", "value", "no", plain_params("mode"), "")
+            proved("spot_of", "Spot *(int)", "borrowed", "no", plain_params("n"), ",\"from\":[\"(the context)\"],\"null\":\"never\"")
+            one_family("Side", ",\"named_by\":\"enum\"", "\"turn.1\"")
+            one_family("OpenFlags", ",\"flags\":true,\"constants\":[\"OPEN_READ\",\"OPEN_WRITE\",\"OPEN_WAIT\",\"OPEN_LATER\"]", "\"start.0\",\"start.1\"")
+            one_family("Kind", ",\"constants\":[\"KIND_TABLE\",\"KIND_VIEW\"]", "\"kind_of\",\"kind_of.0\"")
+            one_family("Wish", ",\"named_by\":\"enum\",\"flags\":true", "\"wish.0\"")
+            one_family("LOCKMODE", ",\"named_by\":\"type\",\"constants\":[\"NoLock\",\"AccessShareLock\"]", "\"lock_it.1\"")
+            one_family("PrivMode", ",\"named_by\":\"type\",\"flags\":true,\"constants\":[\"PRIV_READ\",\"PRIV_WRITE\"]", "")
+            // The name of a struct is taken.
+            one_family("Spot", ",\"constants\":[\"MARK_ONE\"]", "\"spot_of.0\"")
+        ]
+        let _ = bind_small(t.path(), Small { headers: [("access/things.h", NUMBERS_HEADER)], server: NUMBERS_SERVER, contracts: std.text.join(lines, "\n") })?
+        let said = blood("check", t.path())?
+        if said != "" { std.sys.Stdio.eprintln(said) }
+        let made = std.sys.Fs.read_text("${t.path()}/out/src/pgapi.blood")?
+        for wanted in [
+            "turn(side: Side, other_side: Side) -> Side"
+            "start(flags: OpenFlags, flags8: OpenFlags, n: i32) -> i32"
+            "wish(wishes: Wish)"
+            "lock_it<L: LockMode + std.Copy, L2: LockMode + std.Copy>(mode: L, same: L2)"
+            "rights(mode: PrivMode) -> PrivMode"
+            "spot_of(n: SpotCode"
+            "@repr(transparent) pub struct OpenFlags { priv v: i32 }"
+            "pub const OPEN_WAIT: OpenFlags = OpenFlags { v: 8 }"
+            // C has a byte for it there.
+            "flags8.v.to_u8()"
+            // Two names of one number are one case.
+            "pub enum SideCase { SIDE_LEFT, SIDE_RIGHT, Other(u32) }"
+            "pub fn Side.from_number(n: u32) -> Option<Side> { match n { 0 | 4 => .Some(Side { v: n }), _ => .None } }"
+            "pub fn OpenFlags.from_number(n: i32) -> Option<OpenFlags> { if n & 11 == n"
+            "pub fn Wish.or("
+            "pub fn Spot.side(x: Spot) -> Side needs { Fields }"
+        ] { if !made.contains(wanted) { std.sys.Stdio.eprintln("not there: $wanted"); assert false } }
+        // A flag that this major does not have, a list whose numbers cannot be joined, and flags that are no list.
+        for wrong in ["OPEN_LATER", "Kind.or(", "Side.or(", "OpenFlagsCase", "WishCase"] { if made.contains(wrong) { std.sys.Stdio.eprintln("there: $wrong"); assert false } }
+        assert said == ""
+    }
+}

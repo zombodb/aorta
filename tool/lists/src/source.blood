@@ -1,0 +1,241 @@
+/// The declarations of a source tree: just enough of C to know the type of what goes into a list and comes out of it.
+namespace lists
+
+@derive(Eq) pub struct Type { pub name: str, pub stars: u64 }
+pub struct Named { pub name: str, pub typ: Type }
+/// `body` has its braces. `outside`: it is in an extension, so what it puts into a list of its own says nothing about others.
+pub struct Function { pub name: str, pub params: Vec<Named>, pub result: Type, pub body: Vec<Token>, pub outside: bool = false }
+
+pub struct Source {
+    /// The fields of each struct, those of structs inside it too, in order.
+    pub records: Map<str, Vec<Named>> = Map.new()
+    /// Structs with which another one begins, as `Plan` in `Append`.
+    pub bases: Set<str> = Set.new()
+    /// What stands behind another name, such as `RelationData *` behind `Relation`.
+    pub behind: Map<str, Type> = Map.new()
+    pub functions: Vec<Function> = []
+    pub results: Map<str, Type> = Map.new()
+    pub params: Map<str, Vec<Named>> = Map.new()
+    /// The structs and functions that the server's headers declare.
+    pub public: Set<str> = Set.new()
+    /// The functions of the header that has `List` itself, and what `learn` finds out about them.
+    pub of_lists: Set<str> = Set.new()
+    pub same: Map<str, Vec<Same>> = Map.new()
+    /// Functions that return NULL if they get NULL for a parameter, and which one that is.
+    pub gives_back: Map<str, u64> = Map.new()
+    /// What is read now is an extension.
+    pub outside: bool = false
+}
+
+pub fn is_list(t: Type) -> bool { t.name == "List" && t.stars == 1 }
+priv const MODIFIERS: str = " const struct union enum volatile register static extern inline unsigned signed "
+priv fn is_modifier(w: str) -> bool { MODIFIERS.contains(" $w ") }
+
+/// `const List *names[2]` at `from`, and where it ends. A function pointer is none, and neither is what has no name.
+pub fn declaration(t: [Token], from: u64, to: u64) -> Option<(Named, u64)> {
+    let i = from
+    while i < to && is_modifier(t[i].text) { i += 1 }
+    if i >= to || !t[i].is_name() { return .None }
+    let typ = Type { name: t[i].text.clone(), stars: 0 }
+    i += 1
+    while i < to && (t[i].text == "*" || t[i].text == "const") { if t[i].text == "*" { typ.stars += 1 }; i += 1 }
+    if i >= to || !t[i].is_name() { return .None }
+    .Some((Named { name: t[i].text.clone(), typ }, i + 1))
+}
+
+pub fn Source.read(mut s: Source, text: str, header: bool) {
+    let t = tokens(text)
+    let (from, i) = (0u64, 0u64)
+    let new = !s.records.contains("List")
+    let before = s.public.clone()
+    while i < t.len() {
+        let w = t[i].text.clone()
+        if w == ";" || w == "}" { s.statement(t, from, i, header); i += 1; from = i }
+        else if w == "{" && i > from && t[i - 1].text == "\"\"" { i += 1; from = i }          // extern "C" {
+        else if w == "{" && i > from && t[i - 1].text == ")" {
+            let end = i + 1
+            while end < t.len() && !(t[end].first && t[end].text == "}") { end += 1 }
+            end = std.num.min(end + 1, t.len())
+            let closed = past(t, i, end)
+            if closed == t.len() || t[closed].first { end = closed }          // one that ends in the middle of a line
+            if s.function(t, from, i, true, header) is .Some(f) { f.body = [x.clone() for x in t[i..end]]; f.outside = s.outside; s.functions.push(move f) }
+            i = end; from = i
+        }
+        else if w == "{" || w == "(" || w == "[" { i = past(t, i, t.len()) }
+        else { i += 1 }
+    }
+    if header && new && s.records.contains("List") { for name in s.public.items_view() { if !before.contains(name) && s.params.contains(name) { s.of_lists.insert(name.clone()) } } }
+}
+
+/// How the names of rules begin.
+pub const OF_A_RULE: str = "rule of grammar "
+/// A grammar for yacc: each rule is a function, called once for each of its actions, and C follows the rules. `$$ = x` returns `x`, and `$2` is what the
+/// rule of the second symbol returned.
+pub fn Source.read_grammar(mut s: Source, text: str) {
+    let parts = text.split("\n%%")
+    if parts.len() < 2 { return }
+    if parts.len() > 2 { s.read(parts[2], false) }
+    // Another grammar may have rules of the same names.
+    let own = "$OF_A_RULE${s.functions.len()}_"
+    let types = types_of_symbols(tokens(parts[0]))
+    for name in types.keys_view() { s.results.insert("$own$name", types.lookup(name) ?? Type { name: "void", stars: 0 }); s.params.insert("$own$name", []) }
+    let t = tokens(parts[1])
+    let (rule, symbols, acted, i): (str, Vec<str>, bool, u64) = ("", [], false, 0)
+    while i < t.len() {
+        let w = t[i].text.clone()
+        if w == "{" {
+            let end = past(t, i, t.len())
+            s.functions.push(Function { name: "$own$rule", params: [], result: (types.lookup(rule) ?? Type { name: "void", stars: 0 }), body: action(t[i..end], own, rule, symbols, types) })
+            // One in the middle of a rule counts as a symbol.
+            symbols.push(""); acted = true
+            i = end
+            continue
+        }
+        if w == "|" || w == ";" {
+            // No action is `$$ = $1`.
+            if !acted && symbols.len() > 0 && types.contains(rule) { s.functions.push(Function { name: "$own$rule", params: [], result: types.lookup(rule) ?? Type { name: "void", stars: 0 }, body: action(tokens("{ $$$$ = $1; }"), own, rule, symbols, types) }) }
+            symbols = []; acted = false
+            if w == ";" { rule = "" }
+        }
+        else if i + 1 < t.len() && t[i + 1].text == ":" { rule = w; symbols = []; acted = false; i += 1 }
+        else if w == "%" { i += if i + 1 < t.len() && t[i + 1].text == "prec" { 2 } else { 1 } }
+        else { symbols.push(w); acted = false }
+        i += 1
+    }
+}
+/// `%type <list> a b`, where `list` is in the `%union`.
+priv fn types_of_symbols(t: [Token]) -> Map<str, Type> {
+    let (union, out): (Map<str, Type>, Map<str, Type>) = (Map.new(), Map.new())
+    for i in 0..t.len() {
+        if t[i].text != "%" || i + 4 >= t.len() { continue }
+        if t[i + 1].text == "union" { for d in fields_in(t, i + 2, past(t, i + 2, t.len())) { union.insert(d.name.clone(), d.typ.clone()) } }
+        if t[i + 1].text == "type" && t[i + 2].text == "<" { if union.lookup(t[i + 3].text) is .Some(typ) {
+            let j = i + 5
+            while j < t.len() && t[j].text != "%" { out.insert(t[j].text.clone(), typ.clone()); j += 1 }
+        } }
+    }
+    out
+}
+/// What a rule does, in C.
+priv fn action(t: [Token], own: str, rule: str, symbols: Vec<str>, types: Map<str, Type>) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if t[i].text != "$" || i + 2 >= t.len() { out.push(t[i].clone()); i += 1; continue }
+        let whole = t[i + 1].text == "$"
+        if whole && t[i + 2].text == "=" { out.push(Token { text: "return", first: false }); i += 3; continue }
+        let name = if whole { rule.clone() } else { let n = std.num.parse_u64(t[i + 1].text) ?? 0; if n > 0 && n <= symbols.len() { symbols[n - 1].clone() } else { "" } }
+        // Of a word, which has no rule, nothing is known.
+        if types.contains(name) { for w in ["$own$name", "(", ")"] { out.push(Token { text: w.clone(), first: false }) } }
+        else { out.push(t[i].clone()); out.push(t[i + 1].clone()) }
+        i += 2
+    }
+    out
+}
+
+priv fn Source.statement(mut s: Source, t: [Token], from: u64, to: u64, header: bool) {
+    if from >= to { return }
+    let is_typedef = t[from].text == "typedef"
+    let at = if is_typedef { from + 1 } else { from }
+    if t[at].text == "struct" {
+        let open = at + 1
+        while open < to && t[open].text != "{" && t[open].text != "(" { open += 1 }
+        let tag = if at + 1 < to && t[at + 1].is_name() { t[at + 1].text.clone() } else { "" }
+        if open < to && t[open].text == "{" {
+            let name = if is_typedef && t[to - 1].is_name() { t[to - 1].text.clone() } else { tag.clone() }
+            if name.is_empty() { return }
+            if !tag.is_empty() && tag != name { s.behind.insert(tag, Type { name: name.clone(), stars: 0 }) }
+            if header { s.public.insert(name.clone()) }
+            let fields = fields_in(t, open, past(t, open, to))
+            if !fields.is_empty() && fields[0].typ.stars == 0 { s.bases.insert(fields[0].typ.name.clone()) }
+            s.records.insert(name, fields)
+            return
+        }
+    }
+    if is_typedef {
+        if declaration(t, at, to) is .Some((d, end)) { if end == to && d.name != d.typ.name && (d.typ.stars > 0 || t[at].text == "struct") {
+            // `typedef struct RelationData *Relation`, or the tag of a struct that has another name.
+            if d.typ.stars > 0 { s.behind.insert(d.name, d.typ) } else { s.behind.insert(d.typ.name.clone(), Type { name: d.name, stars: 0 }) }
+        } }
+        return
+    }
+    if t[to - 1].text == ")" { let _ = s.function(t, from, to, false, header) }
+    // A variable, such as a hook.
+    else if header && t[from].text == "extern" && t[to - 1].is_name() { let _ = s.public.insert(t[to - 1].text.clone()) }
+}
+
+priv fn fields_in(t: [Token], open: u64, end: u64) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let (from, i) = (open + 1, open + 1)
+    while i < end {
+        let w = t[i].text
+        if w == "pg_node_attr" { let start = i == from; i = past(t, i + 1, end); if start { from = i }; continue }
+        if w == "{" || w == "}" { i += 1; from = i; continue }
+        if w == ";" { for d in declared(t, from, i) { out.push(d.clone()) }; from = i + 1 }
+        i += 1
+    }
+    out
+}
+/// The names in one statement: `List *a, *b = NIL`. None if it declares nothing.
+pub fn declared(t: [Token], from: u64, to: u64) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let .Some((d, end)) = declaration(t, from, to) else { return out }
+    if end < to && !["=", ",", "[", ":", "pg_attribute_unused", "PG_USED_FOR_ASSERTS_ONLY", "pg_node_attr"].any({ w => w == t[end].text }) { return out }
+    let base = d.typ.name.clone()
+    out.push(d)
+    let i = end
+    while i < to {
+        let w = t[i].text
+        if w == "(" || w == "[" || w == "{" { i = past(t, i, to); continue }
+        i += 1
+        if w != "," { continue }
+        let stars: u64 = 0
+        while i < to && t[i].text == "*" { stars += 1; i += 1 }
+        if i < to && t[i].is_name() { out.push(Named { name: t[i].text.clone(), typ: Type { name: base.clone(), stars } }) }
+    }
+    out
+}
+
+/// The function whose head is in `t[from..to]`.
+priv fn Source.function(mut s: Source, t: [Token], from: u64, to: u64, defined: bool, header: bool) -> Option<Function> {
+    let open = from
+    while open < to && t[open].text != "(" { if t[open].text == "=" { return .None }; open += 1 }
+    if open < from + 2 || open >= to || !t[open - 1].is_name() { return .None }
+    let name = t[open - 1].text.clone()
+    let i = open - 1
+    let result = Type { name: "", stars: 0 }
+    while i > from && t[i - 1].text == "*" { result.stars += 1; i -= 1 }
+    if i == from || !t[i - 1].is_name() { return .None }
+    result.name = t[i - 1].text.clone()
+    let params = [if declaration(t, p.from, p.to) is .Some((d, _)) { d.clone() } else { Named { name: "", typ: Type { name: "", stars: 0 } } } for p in arguments(t, open, to)]
+    if header { s.public.insert(name.clone()) }
+    if defined || !s.results.contains(name) { s.results.insert(name.clone(), result.clone()); s.params.insert(name.clone(), params.clone()) }
+    .Some(Function { name, params, result, body: [] })
+}
+
+/// The type itself, for one that has another name.
+pub fn Source.real(s: Source, t: Type) -> Type {
+    let t = t.clone()
+    if t.name == "Pointer" { return Type { name: "void", stars: t.stars + 1 } }         // `char *` in C, but it stands for anything
+    for _ in 0..4 { let b = s.behind.lookup(t.name) ?? return t; t = Type { name: b.name, stars: t.stars + b.stars } }
+    t
+}
+/// The struct that has the field, and the field's type. A pointer or not makes no difference: C has checked that.
+pub fn Source.field(s: Source, of: Type, name: str) -> Option<(str, Type)> {
+    let r = s.real(of).name
+    for f in s.records.lookup(r) ?? return .None { if f.name == name { return .Some((r, f.typ.clone())) } }
+    .None
+}
+/// What a struct is in C, itself first: `Append`, `Plan`, `Node`. Empty for one that is no node.
+pub fn Source.kinds(s: Source, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = name.clone()
+    for _ in 0..8 {
+        if at == "Node" { out.push(at); return out }
+        out.push(at.clone())
+        let fields = s.records.lookup(at) ?? return []
+        if fields.is_empty() || fields[0].typ.stars > 0 { return [] }
+        at = if fields[0].typ.name == "NodeTag" { "Node" } else { s.real(fields[0].typ).name }
+    }
+    []
+}

@@ -73,7 +73,12 @@ pub fn agree(mut claims: Vec<rules.Claim>, others: Vec<Vec<rules.Claim>>, modes:
                 let without: u64 = 0
                 let named: Vec<Vote> = []
                 for c in same { if c.params[p].needs == "" { without += 1 } else { named.push(Vote { said: demand_name(c.params[p].needs), sure: 1 }) } }
-                if a.needs == "" && named.len() > without {
+                // Proved in one version, and of the same type here: asked for in all, as the state is.
+                let types = rules.split_type(mine.c_type).1
+                let proved = [Vote { said: demand_name(c.params[p].needs), sure: 1 } for c in same if c.params[p].needs_grade == "proved" && (rules.split_type(c.c_type).1.get(p) ?? "") == (types.get(p) ?? "")]
+                if !proved.is_empty() {
+                    if a.needs == "" { a.needs = demand_here(decide(proved, proved[0].said), numbers); a.needs_grade = if a.needs == "" { "" } else { "shown" } }
+                } else if a.needs == "" && named.len() > without {
                     a.needs = demand_here(decide(named, named[0].said), numbers)
                     a.needs_grade = if a.needs == "" { "" } else { "shown" }
                 } else if a.needs != "" && without > named.len() { a.needs = ""; a.needs_grade = "" }

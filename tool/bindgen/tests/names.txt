@@ -975,7 +975,6 @@ DropSubscription: 15 16 17 18 19
 DropTableSpace: 15 16 17 18 19
 DsaPointerIsValid: 15 16 17 18 19
 EC_MUST_BE_REDUNDANT: 15 16 17 18 19
-END_CRIT_SECTION: 15 16 17 18 19
 EOHPGetRODatum: 15 16 17 18 19
 EOHPGetRWDatum: 15 16 17 18 19
 EOH_flatten_into: 15 16 17 18 19
@@ -2575,20 +2574,38 @@ LOCKBIT_ON: 15 16 17 18 19
 LOCK_LOCKMETHOD: 15 16 17 18 19
 LOCK_LOCKTAG: 15 16 17 18 19
 LSNGetDatum: 15 16 17 18 19
-LWLockAcquire: 15 16 17 18 19
-LWLockAcquireOrWait: 15 16 17 18 19
+LWLockAcquireExclusive: 15 16 17 18 19
+LWLockAcquireExclusiveOf: 15 16 17 18 19
+LWLockAcquireOrWaitExclusive: 15 16 17 18 19
+LWLockAcquireOrWaitExclusiveOf: 15 16 17 18 19
+LWLockAcquireOrWaitShared: 15 16 17 18 19
+LWLockAcquireOrWaitSharedOf: 15 16 17 18 19
+LWLockAcquireShared: 15 16 17 18 19
+LWLockAcquireSharedOf: 15 16 17 18 19
 LWLockAnyHeldByMe: 15 16 17 18 19
-LWLockConditionalAcquire: 15 16 17 18 19
-LWLockDisown: 18
+LWLockConditionalAcquireExclusive: 15 16 17 18 19
+LWLockConditionalAcquireExclusiveOf: 15 16 17 18 19
+LWLockConditionalAcquireShared: 15 16 17 18 19
+LWLockConditionalAcquireSharedOf: 15 16 17 18 19
+LWLockDisownExclusive: 18
+LWLockDisownExclusiveOf: 18
+LWLockDisownShared: 18
+LWLockDisownSharedOf: 18
 LWLockHeldByMe: 15 16 17 18 19
 LWLockHeldByMeInMode: 15 16 17 18 19
 LWLockInitialize: 15 16 17 18 19
 LWLockNewTrancheId: 15 16 17 18 19
 LWLockRegisterTranche: 15 16 17 18
-LWLockRelease: 15 16 17 18 19
 LWLockReleaseAll: 15 16 17 18 19
-LWLockReleaseClearVar: 15 16 17 18 19
+LWLockReleaseClearVarExclusive: 15 16 17 18 19
+LWLockReleaseClearVarExclusiveOf: 15 16 17 18 19
+LWLockReleaseClearVarShared: 15 16 17 18 19
+LWLockReleaseClearVarSharedOf: 15 16 17 18 19
 LWLockReleaseDisowned: 18
+LWLockReleaseExclusive: 15 16 17 18 19
+LWLockReleaseExclusiveOf: 15 16 17 18 19
+LWLockReleaseShared: 15 16 17 18 19
+LWLockReleaseSharedOf: 15 16 17 18 19
 LWLockShmemSize: 15 16 17 18
 LWLockUpdateVar: 15 16 17 18 19
 LWLockWaitForVar: 15 16 17 18 19
@@ -3795,7 +3812,6 @@ SS_make_initplan_output_param: 15 16 17 18 19
 SS_process_ctes: 15 16 17 18 19
 SS_process_sublinks: 15 16 17 18 19
 SS_replace_correlation_vars: 15 16 17 18 19
-START_CRIT_SECTION: 15 16 17 18 19
 STORE_STATE: 15 16 17 18 19
 STRPTR: 15 16 17 18 19
 SUBTRANSShmemInit: 15 16 17 18
@@ -4818,13 +4834,30 @@ adjust_inherited_attnums_multilevel: 15 16 17 18 19
 adjust_limit_rows_costs: 15 16 17 18 19
 adjust_relid_set: 18
 adopt_catclist: 15 16 17 18 19
+adopt_config_group: 16 17 18 19
+adopt_config_type: 16 17 18 19
+adopt_dsm_op: 15 16 17 18 19
 adopt_dsm_segment: 15 16 17 18 19
 adopt_int: 15 16 17 18 19
+adopt_jbvType: 15 16 17 18 19
+adopt_pg_checksum_type: 15 16 17 18 19
+adopt_pg_compress_algorithm: 15 16 17 18 19
 adopt_pg_cryptohash_ctx: 15 16 17 18 19
+adopt_pg_cryptohash_type: 15 16 17 18 19
 adopt_pg_hmac_ctx: 15 16 17 18 19
+adopt_pg_saslprep_rc: 15 16 17 18 19
 adopt_pg_tzenum: 15 16 17 18 19
+adopt_pg_unicode_category: 17 18 19
+adopt_relopt_kind: 15 16 17 18 19
+adopt_relopt_type: 15 16 17 18 19
+adopt_shm_mq_result: 15 16 17 18 19
+adopt_subxids_array_status: 15 16 17 18 19
+adopt_tarError: 15 16 17 18 19
+adopt_vartag_external: 15 16 17 18 19
+adopt_yytokentype: 15
 agg_args_support_sendreceive: 16 17 18 19
 aim: 15 16 17 18 19
+algorithm_pg_compress_specification: 15 16 17 18 19
 align_fetch_then_add: 19
 all_rows_selectable: 15 16 17 18 19
 alloc_chromo: 15 16 17 18 19
@@ -5090,6 +5123,7 @@ btadjustmembers: 15 16 17 18 19
 btbeginscan: 15 16 17 18 19
 btbuild: 15 16 17 18 19
 btbuildempty: 15 16 17 18 19
+btbuildphasename: 15 16 17 18 19
 btbulkdelete: 15 16 17 18 19
 btcanreturn: 15 16 17 18 19
 btcostestimate: 15 16 17 18 19
@@ -5155,6 +5189,7 @@ cache_locale_time: 15 16 17 18 19
 cached_function_compile: 18 19
 calc_nestloop_required_outer: 15 16 17 18 19
 calc_non_nestloop_required_outer: 15 16 17 18 19
+canAcceptConnections_hbaPort: 15 16
 can_coerce_type: 15 16 17 18 19
 cancel_before_shmem_exit: 15 16 17 18 19
 cancel_on_dsm_detach: 15 16 17 18 19
@@ -5164,6 +5199,21 @@ canonicalize_ec_expression: 15 16 17 18 19
 canonicalize_path: 15 16 17 18 19
 canonicalize_path_enc: 15 16 17 18 19
 canonicalize_qual: 15 16 17 18 19
+case_config_group: 16 17 18 19
+case_config_type: 16 17 18 19
+case_dsm_op: 15 16 17 18 19
+case_jbvType: 15 16 17 18 19
+case_pg_checksum_type: 15 16 17 18 19
+case_pg_compress_algorithm: 15 16 17 18 19
+case_pg_cryptohash_type: 15 16 17 18 19
+case_pg_saslprep_rc: 15 16 17 18 19
+case_pg_unicode_category: 17 18 19
+case_relopt_type: 15 16 17 18 19
+case_shm_mq_result: 15 16 17 18 19
+case_subxids_array_status: 15 16 17 18 19
+case_tarError: 15 16 17 18 19
+case_vartag_external: 15 16 17 18 19
+case_yytokentype: 15
 castNodeImpl: 15 16 17 18 19
 cfunc_resolve_polymorphic_argtypes: 18 19
 changeDependenciesOf: 15 16 17 18 19
@@ -5382,6 +5432,8 @@ contain_volatile_functions_after_planning: 15 16 17 18 19
 contain_volatile_functions_not_nextval: 15 16 17 18 19
 contain_window_function: 15 16 17 18 19
 contain_windowfuncs: 15 16 17 18 19
+context_config_generic: 16 17 18 19
+context_config_handle: 17 18 19
 convert_ANY_sublink_to_join: 15 16 17 18 19
 convert_EXISTS_sublink_to_join: 15 16 17 18 19
 convert_GUC_name_for_parameter_acl: 15 16 17 18 19
@@ -5490,6 +5542,7 @@ create_valuesscan_path: 15 16 17 18 19
 create_windowagg_path: 15 16 17 18 19
 create_worktablescan_path: 15 16 17 18 19
 createdb: 15 16 17 18 19
+critical: 15 16 17 18 19
 cstring_to_text: 15 16 17 18 19
 cstring_to_text_with_len: 15 16 17 18 19
 data_sync_elevel: 15 16 17 18 19
@@ -5985,6 +6038,22 @@ free_edge_table: 15 16 17 18 19
 free_object_addresses: 15 16 17 18 19
 free_parsestate: 15 16 17 18 19
 free_pool: 15 16 17 18 19
+from_number_config_group: 16 17 18 19
+from_number_config_type: 16 17 18 19
+from_number_dsm_op: 15 16 17 18 19
+from_number_jbvType: 15 16 17 18 19
+from_number_pg_checksum_type: 15 16 17 18 19
+from_number_pg_compress_algorithm: 15 16 17 18 19
+from_number_pg_cryptohash_type: 15 16 17 18 19
+from_number_pg_saslprep_rc: 15 16 17 18 19
+from_number_pg_unicode_category: 17 18 19
+from_number_relopt_kind: 15 16 17 18 19
+from_number_relopt_type: 15 16 17 18 19
+from_number_shm_mq_result: 15 16 17 18 19
+from_number_subxids_array_status: 15 16 17 18 19
+from_number_tarError: 15 16 17 18 19
+from_number_vartag_external: 15 16 17 18 19
+from_number_yytokentype: 15
 fsm_get_avail: 15 16 17 18 19
 fsm_get_max_avail: 15 16 17 18 19
 fsm_rebuild_page: 15 16 17 18 19
@@ -6096,6 +6165,7 @@ get_collation_name: 15 16 17 18 19
 get_collation_oid: 15 16 17 18 19
 get_commutator: 15 16 17 18 19
 get_compatible_hash_operators: 15 16 17 18 19
+get_compress_algorithm_name: 15 16 17 18 19
 get_config_enum: 15 16 17 18 19
 get_config_enum_entry: 15 16 17 18 19
 get_config_generic: 16 17 18 19
@@ -6195,6 +6265,7 @@ get_lconv: 18 19
 get_leftop: 15 16 17 18 19
 get_lib_path: 15 16 17 18 19
 get_loaded_module_details: 18 19
+get_local_relopt: 15 16 17 18 19
 get_local_relopts: 15 16 17 18 19
 get_locale_path: 15 16 17 18 19
 get_locale_t: 19
@@ -6477,6 +6548,7 @@ ginUpdateStats: 15 16 17 18 19
 ginVacuumItemPointers: 15 16 17 18 19
 ginVacuumPostingTreeLeaf: 15 16 17 18 19
 gin_desc: 15 16 17 18 19
+gin_identify: 15 16 17 18 19
 gin_mask: 15 16 17 18 19
 gin_redo: 15 16 17 18 19
 gin_xlog_cleanup: 15 16 17 18 19
@@ -6485,6 +6557,7 @@ ginadjustmembers: 15 16 17 18 19
 ginbeginscan: 15 16 17 18 19
 ginbuild: 15 16 17 18 19
 ginbuildempty: 15 16 17 18 19
+ginbuildphasename: 18 19
 gincostestimate: 15 16 17 18 19
 ginendscan: 15 16 17 18 19
 gingetbitmap: 15 16 17 18 19
@@ -6593,10 +6666,13 @@ given_set_join_pathlist: 15 16 17 18 19
 given_set_rel_pathlist: 15 16 17 18 19
 given_shmem_request: 15 16 17 18 19
 given_shmem_startup: 15 16 17 18 19
+group_config_generic: 16 17 18 19
+group_config_handle: 17 18 19
 grouping_is_hashable: 15 16 17 18 19
 grouping_is_sortable: 15 16 17 18 19
 guc_free: 16 17 18 19
 guc_malloc: 16 17 18 19
+guc_options_hbaPort: 15 16 17 18
 handle: 15 16 17 18 19
 has_admin_privs_of_role: 16 17 18 19
 has_bypassrls_privilege: 15 16 17 18 19
@@ -6607,6 +6683,7 @@ has_partition_attrs: 15 16 17 18 19
 has_privs_of_role: 15 16 17 18 19
 has_pseudoconstant_clauses: 15 16
 has_relevant_eclass_joinclause: 15 16 17 18 19
+has_relopt_kind: 15 16 17 18 19
 has_rolreplication: 15 16 17 18 19
 has_row_triggers: 15 16 17 18 19
 has_startup_progress_timeout_expired: 15 16 17 18 19
@@ -6636,6 +6713,7 @@ hash_estimate_size: 15 16 17 18 19
 hash_freeze: 15 16 17 18 19
 hash_get_num_entries: 15 16 17 18 19
 hash_get_shared_size: 15 16 17 18
+hash_identify: 15 16 17 18 19
 hash_mask: 15 16 17 18 19
 hash_redo: 15 16 17 18 19
 hash_search: 15 16 17 18 19
@@ -6993,6 +7071,7 @@ jspInit: 15 16 17 18 19
 jspInitByBuffer: 15 16 17 18 19
 jspIsMutable: 17 18 19
 jspIsScalar: 15 16 17 18 19
+jspOperationName: 15 16 17 18 19
 lappend: 15 16 17 18 19
 lappend_from_none: 15 16 17 18 19
 lappend_int: 15 16 17 18 19
@@ -7040,6 +7119,7 @@ lent_core_YYSTYPE: 15 16 17 18 19
 lent_core_yy_extra_type: 15 16 17 18 19
 lent_core_yyscan_t: 15 16 17 18 19
 lent_dclist_head: 16 17 18 19
+lent_deparse_namespace: 15 16 17 18 19
 lent_dirent: 15 16 17 18 19
 lent_dlist_head: 15 16 17 18 19
 lent_dlist_node: 15 16 17 18 19
@@ -7064,6 +7144,7 @@ lent_int_pointer: 15 16 17 18 19
 lent_iovec: 15 16 17 18 19
 lent_iovec_array: 18 19
 lent_lconv: 18 19
+lent_local_relopt: 15 16 17 18 19
 lent_local_relopts: 15 16 17 18 19
 lent_locale_t: 19
 lent_long: 15 16 17 18 19
@@ -7130,6 +7211,7 @@ lent_slock_t_pointer: 15 16 17 18 19
 lent_sockaddr: 15 16 17 18 19
 lent_sockaddr_storage: 15 16 17 18 19
 lent_spgxlogState: 15 16 17 18 19
+lent_tablespaceinfo: 15 16 17 18 19
 lent_text: 15 16 17 18 19
 lent_toast_compress_header: 15 16 17 18 19
 lent_tsearch_readline_state: 15 16 17 18 19
@@ -7554,6 +7636,7 @@ multirange_minus_internal: 15 16 17 18 19
 multirange_ne_internal: 15 16 17 18 19
 multirange_overlaps_multirange_internal: 15 16 17 18 19
 multixact_desc: 15 16 17 18 19
+multixact_identify: 15 16 17 18 19
 multixact_redo: 15 16 17 18 19
 multixact_twophase_postabort: 15 16 17 18 19
 multixact_twophase_postcommit: 15 16 17 18 19
@@ -7562,6 +7645,7 @@ multixactmemberssyncfiletag: 15 16 17 18 19
 multixactoffsetssyncfiletag: 15 16 17 18 19
 murmurhash32: 15 16 17 18 19
 murmurhash64: 17 18 19
+mxstatus_to_string: 19
 my_log2: 15 16 17 18
 name_matches_visible_ENR: 15 16 17 18 19
 namestrcmp: 15 16 17 18 19
@@ -7578,7 +7662,24 @@ nocachegetattr: 15 16 17 18 19
 nodeRead: 15 16 17 18 19
 nodeTag: 15 16 17 18 19
 nodeToString: 15 16 17 18 19
+none_relopt_kind: 15 16 17 18 19
 nulltestsel: 15 16 17 18 19
+number_config_group: 16 17 18 19
+number_config_type: 16 17 18 19
+number_dsm_op: 15 16 17 18 19
+number_jbvType: 15 16 17 18 19
+number_pg_checksum_type: 15 16 17 18 19
+number_pg_compress_algorithm: 15 16 17 18 19
+number_pg_cryptohash_type: 15 16 17 18 19
+number_pg_saslprep_rc: 15 16 17 18 19
+number_pg_unicode_category: 17 18 19
+number_relopt_kind: 15 16 17 18 19
+number_relopt_type: 15 16 17 18 19
+number_shm_mq_result: 15 16 17 18 19
+number_subxids_array_status: 15 16 17 18 19
+number_tarError: 15 16 17 18 19
+number_vartag_external: 15 16 17 18 19
+number_yytokentype: 15
 numeric_add_opt_error: 15 16 17 18
 numeric_add_safe: 19
 numeric_div_opt_error: 15 16 17 18
@@ -7628,12 +7729,31 @@ oper: 15 16 17 18 19
 opfamily_can_sort_type: 15 16 17 18 19
 oprfuncid: 15 16 17 18 19
 oprid: 15 16 17 18 19
+options_local_relopts: 15 16 17 18 19
+opttype_relopt_parse_elt: 15 16 17 18 19
+or_relopt_kind: 15 16 17 18 19
 outBitmapset: 15 16 17 18 19
 outDatum: 15 16 17 18 19
 outNode: 15 16 17 18 19
 outToken: 15 16 17 18 19
 outerPlan: 15 16 17 18 19
 outerPlanState: 15 16 17 18 19
+over: 15 16 17 18 19
+over_build_simple_rel: 19
+over_create_upper_paths: 15 16 17 18 19
+over_explain_per_node: 18 19
+over_explain_per_plan: 18 19
+over_explain_validate_options: 18 19
+over_get_index_stats: 15 16 17 18 19
+over_get_relation_info: 15 16 17 18
+over_get_relation_stats: 15 16 17 18 19
+over_join_path_setup: 19
+over_join_search: 15 16 17 18 19
+over_joinrel_setup: 19
+over_planner: 19
+over_planner_setup: 19
+over_set_join_pathlist: 15 16 17 18 19
+over_set_rel_pathlist: 15 16 17 18 19
 pa_allocate_worker: 16 17 18 19
 pa_decr_and_wait_stream_block: 16 17 18 19
 pa_detach_all_error_mq: 16 17 18 19
@@ -7703,6 +7823,7 @@ parser_coercion_errposition: 15 16 17 18 19
 parser_errposition: 15 16 17 18 19
 parser_init: 15
 parsetext: 15 16 17 18 19
+parsetree_base_yy_extra_type: 15
 partition_bound_accepts_nulls: 15 16 17 18 19
 partition_bound_has_default: 15 16 17 18 19
 partition_bounds_copy: 15 16 17 18 19
@@ -7834,6 +7955,7 @@ pg_checksum_final: 15 16 17 18 19
 pg_checksum_init: 15 16 17 18 19
 pg_checksum_page: 15 16 17 18 19
 pg_checksum_parse_type: 15 16 17 18 19
+pg_checksum_type_name: 15 16 17 18 19
 pg_checksum_update: 15 16 17 18 19
 pg_class_aclcheck: 15 16 17 18 19
 pg_class_aclcheck_ext: 15 16 17 18 19
@@ -8234,7 +8356,9 @@ pgaio_io_get_iovec: 18 19
 pgaio_io_get_iovec_length: 18 19
 pgaio_io_get_op: 18 19
 pgaio_io_get_op_data: 18 19
+pgaio_io_get_op_name: 18 19
 pgaio_io_get_owner: 18 19
+pgaio_io_get_state_name: 18 19
 pgaio_io_get_target_data: 18 19
 pgaio_io_get_target_description: 18 19
 pgaio_io_get_wref: 18 19
@@ -8257,6 +8381,7 @@ pgaio_io_start_writev: 18 19
 pgaio_io_uses_fd: 18 19
 pgaio_io_was_recycled: 18 19
 pgaio_result_report: 18 19
+pgaio_result_status_string: 18 19
 pgaio_shutdown: 18 19
 pgaio_submit_staged: 18 19
 pgaio_worker_pm_clear_grow_signal_sent: 19
@@ -8392,6 +8517,7 @@ pgstat_get_entry_data: 15 16 17 18 19
 pgstat_get_entry_len: 15 16 17 18 19
 pgstat_get_entry_ref: 15 16 17 18 19
 pgstat_get_entry_ref_locked: 15 16 17 18 19
+pgstat_get_io_context_name: 16 17 18 19
 pgstat_get_io_object_name: 16 17 18 19
 pgstat_get_kind_from_str: 15 16 17 18 19
 pgstat_get_kind_info: 15 16 17
@@ -8516,6 +8642,7 @@ planner_shutdown_hook_prev: 19
 planner_subplan_get_plan: 15 16 17 18 19
 planstate_tree_walker_impl: 16 17 18 19
 pnstrdup: 15 16 17 18 19
+pointer: 15 16 17 18 19
 pointer_to: 15 16 17 18 19
 populate_compact_attribute: 18 19
 populate_isnull_array: 19
@@ -8601,6 +8728,7 @@ preprocess_aggrefs: 15 16 17 18 19
 preprocess_function_rtes: 15 16 17 18 19
 preprocess_minmax_aggregates: 15 16 17 18 19
 preprocess_targetlist: 15 16 17 18 19
+present: 15 16 17 18 19
 pretty_format_node_dump: 15 16 17 18 19
 print: 15 16 17 18 19
 print_expr: 15 16 17 18 19
@@ -8727,6 +8855,7 @@ raw_core_YYSTYPE: 15 16 17 18 19
 raw_core_yy_extra_type: 15 16 17 18 19
 raw_core_yyscan_t: 15 16 17 18 19
 raw_dclist_head: 16 17 18 19
+raw_deparse_namespace: 15 16 17 18 19
 raw_dirent: 15 16 17 18 19
 raw_dlist_head: 15 16 17 18 19
 raw_dlist_node: 15 16 17 18 19
@@ -8754,6 +8883,7 @@ raw_int_pointer: 15 16 17 18 19
 raw_iovec: 15 16 17 18 19
 raw_iovec_array: 18 19
 raw_lconv: 18 19
+raw_local_relopt: 15 16 17 18 19
 raw_local_relopts: 15 16 17 18 19
 raw_locale_t: 19
 raw_long: 15 16 17 18 19
@@ -8823,6 +8953,7 @@ raw_slock_t_pointer: 15 16 17 18 19
 raw_sockaddr: 15 16 17 18 19
 raw_sockaddr_storage: 15 16 17 18 19
 raw_spgxlogState: 15 16 17 18 19
+raw_tablespaceinfo: 15 16 17 18 19
 raw_text: 15 16 17 18 19
 raw_toast_compress_header: 15 16 17 18 19
 raw_tsearch_readline_state: 15 16 17 18 19
@@ -9032,6 +9163,10 @@ reservoir_init_selection_state: 15 16 17 18 19
 resetStringInfo: 15 16 17 18 19
 reset_formatted_start_time: 15 16 17 18 19
 reset_on_dsm_detach: 15 16 17 18 19
+reset_scontext_config_generic: 16 17 18 19
+reset_scontext_config_handle: 17 18 19
+reset_source_config_generic: 16 17 18 19
+reset_source_config_handle: 17 18 19
 reset_tsvector_parser: 15 16 17 18 19
 resolveTargetListUnknowns: 15 16 17 18 19
 resolve_aggregate_transtype: 15 16 17 18 19
@@ -9069,6 +9204,8 @@ scanner_finish: 15 16 17 18 19
 scanner_init: 15 16 17 18 19
 scanner_isspace: 15 16 17 18 19
 scanner_yyerror: 15 16 17 18 19
+scontext_config_generic: 16 17 18 19
+scontext_config_handle: 17 18 19
 scram_ClientKey: 15 16 17 18 19
 scram_H: 15 16 17 18 19
 scram_SaltedPassword: 15 16 17 18 19
@@ -9665,6 +9802,8 @@ smgrwritev: 17 18 19
 smgrzeroextend: 16 17 18 19
 sort_object_addresses: 15 16 17 18 19
 sort_pool: 15 16 17 18 19
+source_config_generic: 16 17 18 19
+source_config_handle: 17 18 19
 spgDeformLeafTuple: 15 16 17 18 19
 spgExtractNodeLabels: 15 16 17 18 19
 spgFormDeadTuple: 15 16 17 18 19
@@ -9675,6 +9814,7 @@ spgGetCache: 15 16 17 18 19
 spgPageIndexMultiDelete: 15 16 17 18 19
 spgUpdateNodeLink: 15 16 17 18 19
 spg_desc: 15 16 17 18 19
+spg_identify: 15 16 17 18 19
 spg_key_orderbys_distances: 15 16 17 18 19
 spg_mask: 15 16 17 18 19
 spg_redo: 15 16 17 18 19
@@ -10132,6 +10272,7 @@ type_is_multirange: 15 16 17 18 19
 type_is_range: 15 16 17 18 19
 type_is_rowtype: 15 16 17 18 19
 type_maximum_size: 15 16 17 18 19
+type_pg_checksum_context: 15 16 17 18 19
 typeidType: 15 16 17 18 19
 typeidTypeRelid: 15 16 17 18 19
 typenameType: 15 16 17 18 19
@@ -10142,6 +10283,8 @@ uint32in_subr: 16 17 18 19
 uint64in_subr: 16 17 18 19
 unicode_casefold_simple: 18 19
 unicode_category: 17 18 19
+unicode_category_abbrev: 17 18 19
+unicode_category_string: 17 18 19
 unicode_is_normalized_quickcheck: 15 16 17 18 19
 unicode_lowercase_simple: 17 18 19
 unicode_normalize: 15 16 17 18 19
@@ -10186,6 +10329,7 @@ valid_oauth_hba_option_name: 19
 validate_compress_specification: 15 16 17 18 19
 validate_exec: 15 16 17 18 19
 validate_index: 15 16 17 18 19
+validators_local_relopts: 15 16 17 18 19
 var_eq_const: 15 16 17 18 19
 var_eq_non_const: 15 16 17 18 19
 var_is_nonnullable: 19
@@ -10194,6 +10338,8 @@ varstr_cmp: 15 16 17 18 19
 varstr_levenshtein: 15 16 17 18 19
 varstr_levenshtein_less_equal: 15 16 17 18 19
 varstr_sortsupport: 15 16 17 18 19
+vartype_config_generic: 16 17 18 19
+vartype_config_handle: 17 18 19
 vector32_load: 16 17 18 19
 vector8_load: 16 17 18 19
 verify_common_type: 15 16 17 18 19
@@ -10251,6 +10397,7 @@ xidComparator: 15 16 17 18 19
 xidLogicalComparator: 15 16 17 18 19
 xlog_decode: 15 16 17 18 19
 xlog_desc: 15 16 17 18 19
+xlog_identify: 15 16 17 18 19
 xlog_outdesc: 15 16 17 18 19
 xlog_redo: 15 16 17 18 19
 xml_is_document: 15 16 17 18 19

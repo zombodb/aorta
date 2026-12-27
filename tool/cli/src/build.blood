@@ -117,6 +117,7 @@ priv fn check_command(words: Vec<str>, o: InProject) -> u8 needs { std.sys.Host,
     let j = job_anyway(words, o.directory)?
     no_rest(j)?
     let bad: Vec<(u32, project.Fault)> = []
+    let about: Vec<(u32, index.Remark)> = []
     for i in j.installs {
         try {
             let told = j.w.bad.clone()
@@ -130,10 +131,14 @@ priv fn check_command(words: Vec<str>, o: InProject) -> u8 needs { std.sys.Host,
             }
             let from = std.sys.Clock.now()
             check_major(j, i, m, b)?
+            let mistakes: Vec<project.Fault> = []
+            for r in blocks_checked(j, i, b)? { if r.weight == .Mistake { mistakes.push(fault_for(j, r)) } else { about.push((i.major, r.clone())) } }
+            if !mistakes.is_empty() { fail project.Faults { all: mistakes } }
             let ms = (std.sys.Clock.now() - from) / 1_000_000
             if o.json { say("${std.json.encode(BuildEvent { format: FORMAT, event: "check", major: i.major, did: "ok", release: false, library: "", files: [], ms, oldest: "" })}\n") } else { say("pg${i.major}  ok\n") }
         } catch { project.Faults { all } => for f in all { bad.push((i.major, f.clone())) }, _ => ? }
     }
+    show_remarks(j, about, o.json)
     if !bad.is_empty() { fail project.Faults { all: told_of(bad, j.installs.len()) } }
     0
 }

@@ -2,7 +2,8 @@
 ///
 /// - first the format, the versions that were read, and the names of the lock modes by number;
 /// - then each function, by name, once for each group of majors that agree about it;
-/// - then each callback, in the same way.
+/// - then each callback, in the same way;
+/// - then each family of numbers, in the same way.
 ///
 /// What has no contract is not there. Evidence stays out too: how many callers did what, and where.
 namespace rules
@@ -15,7 +16,7 @@ pub const FORMAT: u32 = 1
 @derive(std.Json) pub struct Heading { pub format: u32, pub read: Vec<str>, pub modes: Vec<Mode> }
 
 /// What is known about one version of Postgres.
-pub struct Contracts { pub version: str, pub claims: Vec<Claim>, pub callbacks: Vec<CallbackClaim>, pub modes: Map<str, str> }
+pub struct Contracts { pub version: str, pub claims: Vec<Claim>, pub callbacks: Vec<CallbackClaim>, pub modes: Map<str, str>, pub families: Vec<Family> = [] }
 
 pub struct BadContracts { pub line: u64, pub why: str }
 
@@ -68,6 +69,8 @@ pub fn write_contracts(all: Vec<Contracts>) -> str {
             add(mut callbacks, c.callback, std.json.encode(k), major)
         }
     }
+    let families: Map<str, Vec<(Vec<u32>, str)>> = Map.new()
+    for v in all { for f in v.families { if !f.used.is_empty() { add(mut families, f.family, std.json.encode(Family { majors: [], not_in: [], ..f.clone() }), major_of(v.version)) } } }
     let numbers: Vec<str> = [n.clone() for n in modes.keys_view()]
     numbers.sort()
     let named = [Mode { number: n.clone(), name: modes.lookup(n) ?? "" } for n in numbers]
@@ -75,6 +78,7 @@ pub fn write_contracts(all: Vec<Contracts>) -> str {
     out.push_str("${std.json.encode(Heading { format: FORMAT, read: [v.version.clone() for v in all], modes: named })}\n")
     put(mut out, functions)
     put(mut out, callbacks)
+    put(mut out, families)
     std.text.from_utf8(std.bytes.Bytes.into_vec(move out)) ?? ""
 }
 
@@ -94,8 +98,10 @@ pub fn read_contracts(text: str) -> Vec<Contracts> fails { BadContracts } {
             for v in h.read { at.insert(major_of(v), out.len()); out.push(Contracts { version: v.clone(), claims: [], callbacks: [], modes: modes.clone() }) }
             continue
         }
-        let majors: Vec<u32> = []
-        if line.contains(",\"callback\":\"") {
+        if line.contains("],\"family\":\"") {
+            let f = std.json.decode<Family>(line) catch { _ => fail BadContracts { line: n, why: "not a family" } }
+            for m in f.majors { if at.lookup(m) is .Some(i) { out[i].families.push(f.clone()) } }
+        } else if line.contains(",\"callback\":\"") {
             let k = std.json.decode<CallbackClaim>(line) catch { _ => fail BadContracts { line: n, why: "not a callback" } }
             let (_, types) = split_type(k.c_type)
             for i in 0..k.params.len() { if i < types.len() { k.params[i].c_type = types[i].clone() } }

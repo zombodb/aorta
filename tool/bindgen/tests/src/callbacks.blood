@@ -26,20 +26,20 @@ fn seen(what: str) needs { pgsys.Raw } fails { aorta.Error } {
 // ---- hooks
 
 pub layer OnStart: pgapi.ExecutorStart_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.ExecutorStart) -> pgapi.Chained fails { aorta.Error } {
+    fn call(mut h: pgapi.ExecutorStart, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         fail_at("start before")?
         seen("start")?
-        let done = h.prev()?
+        let done = h.prev(move before)?
         fail_at("start after")?
         done
     }
 }
 /// One parameter more in 19 makes no difference here.
 pub layer OnPlan: pgapi.planner_hook needs { pgapi.Chain, pgsys.Raw } {
-    fn call(move h: pgapi.planner, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
+    fn call(mut h: pgapi.planner, move before: pgapi.Before, cx: pgapi.MemoryContext) -> view pgapi.PlannedStmt fails { aorta.Error } {
         fail_at("plan before")?
         seen("plan")?
-        let plan = h.prev(cx)?
+        let plan = h.prev(move before, cx)?
         fail_at("plan after")?
         plan
     }
@@ -110,31 +110,31 @@ pub layer ListIndex: pgapi.IndexAmRoutine_calls needs { pgapi.Transaction, pgapi
         pgapi.IndexBuildResult.lent(cx, pgapi.put(cx, pgsys.IndexBuildResult { heap_tuples: n, index_tuples: rows.list.len().to_f64() })?)
     }
     fn ambuildempty(index: pgapi.Relation) fails { aorta.Error } { fail aorta.Error.new(aorta.sqlstate("0A000"), "no unlogged tables") }
-    fn aminsert(index: pgapi.Relation, values: pgapi.Datum_pointer, isnull: pgapi.bool_pointer, tid: pgapi.ItemPointer, heap: Option<view pgapi.Relation>, unique: u32, unchanged: bool, info: Option<view pgapi.IndexInfo>) -> bool fails { aorta.Error } {
+    fn aminsert(index: pgapi.Relation, values: pgapi.Datum_pointer, isnull: pgapi.bool_pointer, tid: pgapi.ItemPointer, heap: Option<view pgapi.Relation>, unique: pgapi.IndexUniqueCheck, unchanged: bool, info: Option<view pgapi.IndexInfo>) -> bool fails { aorta.Error } {
         if !pgapi.raw_bool_pointer(isnull).read() { append(index, entry(tid, values))? }
         false
     }
     fn ambulkdelete(info: pgapi.IndexVacuumInfo, stats: Option<view pgapi.IndexBulkDeleteResult>, callback: std.ffi.CFn<fn(std.ffi.MutPtr<pgsys.ItemPointerData>, std.ffi.MutPtr<()>) -> bool>, state: Option<view pgapi.Pointer>, cx: pgapi.MemoryContext) -> view pgapi.IndexBulkDeleteResult fails { aorta.Error } { fail aorta.Error.new(aorta.sqlstate("0A000"), "no vacuum") }
     fn amvacuumcleanup(info: pgapi.IndexVacuumInfo, stats: Option<view pgapi.IndexBulkDeleteResult>, cx: pgapi.MemoryContext) -> Option<view pgapi.IndexBulkDeleteResult> { stats }
-    fn amcostestimate(root: pgapi.PlannerInfo, path: pgapi.IndexPath, loops: f64) -> (f64, f64, f64, f64, f64) { (0.0, 1.0, 0.01, 0.0, 1.0) }
+    fn amcostestimate(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, path: pgapi.IndexPath, loops: f64) -> (f64, f64, f64, f64, f64) { (0.0, 1.0, 0.01, 0.0, 1.0) }
     fn amoptions(options: pgsys.Datum, validate: bool, cx: pgapi.MemoryContext) -> Option<view pgapi.bytea> { .None }
     fn ambeginscan(index: pgapi.Relation, nkeys: i32, norderbys: i32, cx: pgapi.MemoryContext) -> view pgapi.IndexScanDesc fails { aorta.Error } {
         let s = pgsys.RelationGetIndexScan(index.raw(), nkeys, norderbys)?
         pgsys.IndexScanDescData.opaque(s).write(std.ffi.MutPtr.from_raw(pgapi.put(cx, Place { page: 0, at: 0 })?.raw()))
         pgapi.IndexScanDesc.lent(cx, s)
     }
-    fn amrescan(scan: pgapi.IndexScanDesc, keys: Option<view pgapi.ScanKey>, nkeys: i32, orderbys: Option<view pgapi.ScanKey>, norderbys: i32) {
-        let s = scan.get()
+    fn amrescan(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, keys: Option<view pgapi.ScanKey>, nkeys: i32, orderbys: Option<view pgapi.ScanKey>, norderbys: i32) {
+        let s = scan.it().get()
         if keys is .Some(k) { for i in 0..nkeys.to_u64() { s.keyData.write_at(i, k.raw().read_at(i)) } }
         std.ffi.MutPtr.from_raw<Place>(s.opaque.raw()).write(Place { page: 0, at: 0 })
     }
-    fn amendscan(scan: pgapi.IndexScanDesc) {}
+    fn amendscan(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>) {}
     fn amvalidate(opclass: pgsys.Oid) -> bool { let bad = { try { fail_at("validate")?; false } catch { _ => true } }
         !bad }
 }
 pub layer ListScan: pgapi.IndexAmRoutine_amgettuple_calls needs { pgsys.Raw } {
-    fn amgettuple(scan: pgapi.IndexScanDesc, dir: i32) -> bool fails { aorta.Error } {
-        let p = scan.raw()
+    fn amgettuple(mut scan: pgapi.Exclusive<pgapi.IndexScanDesc>, dir: pgapi.ScanDirection) -> bool fails { aorta.Error } {
+        let p = scan.it().raw()
         let s = p.read()
         let at = std.ffi.MutPtr.from_raw<Place>(s.opaque.raw())
         fail_at("scan")?

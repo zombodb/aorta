@@ -34,6 +34,7 @@ infer -> pick -> read -> refute -> import and test -> sample -> repair the analy
 | [`instead.txt`](instead.txt) | what to write in Blood for a macro that cannot be a function; `aorta show` prints it | by hand |
 | [`since.txt`](since.txt) | the symbols that each minor added to the server | `tool/linux/since` |
 | [`core.txt`](core.txt) | the few macros and functions that the runtime itself needs | by hand |
+| [`lists.txt`](lists.txt) | what each `List` holds, and what a `Node *` that is always one kind points at: a field, a parameter, a result, or a parameter of a callback. In `pgapi` it becomes the type, `List<RangeTblEntry>`, and with `or NULL` a `List<Nullable<..>>`. A list without a line stays the plain `List`, from which nothing can be read | `tool/lists`, never by hand |
 
 The answers are a file of their own, so that a new analysis never loses one. Nothing joins the two on disk: `bindgen` reads both.
 
@@ -44,7 +45,7 @@ The answers are a file of their own, so that a new analysis never loses one. Not
 
 ## What an inferred contract looks like
 
-The first line of `contracts.jsonl` has the versions that were read and the numbers of the lock modes. Then there is a line for each function, and after them one for each callback.
+The first line of `contracts.jsonl` has the versions that were read and the numbers of the lock modes. Then there is a line for each function, after them one for each callback, and after those one for each family of numbers.
 
 ```json
 {"majors":[17,18,19],"function":"heap_copytuple","header":"access/htup_details.h","c_type":"HeapTuple (HeapTuple)",
@@ -65,11 +66,14 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 - `since` and `until` name the minor that added or dropped what the caller links to.
 - **A line with nothing open is still not the whole contract.** What few callers show is missed, and nothing says so.
 - `asserts` is what must be true at the call so that no assertion of Postgres fails, there or below: `that`, `only_if` all of a list hold, and `by`, the function that asserts it. It follows from the code of that major. `asserts_open` says that there can be more, which nobody could follow. `pgapi` prints what the arguments decide, as "This must hold"; nothing checks it. With `index`, an index leaves its array otherwise, in every build.
-- `locking` is what a call does to the server's lightweight locks that C has a name for: `lock`, `does` ("takes", "gives back" or "holds after"), `mode`, `only_if` and `by`, the function that names it. With "takes" the caller must not hold it already, and with "gives back" it must. `answer` says after which answer it is held: "0" is also false and NULL. `maybe` and `locking_open` are what nobody could follow to the end. `pgapi` prints it as sentences. Nothing checks it.
+- `locking` is what a call does to the server's lightweight locks that C has a name for: `lock`, `does` ("takes", "gives back", "holds after" or "needs"), `mode`, `only_if` and `by`, the function that names it. With "takes" the caller must not hold it already, and with "gives back" it must. "needs" is what the code asserts to be held: the caller must have it, and keeps it. `answer` says after which answer it is held: "0" is also false and NULL. `maybe` and `locking_open` are what nobody could follow to the end. `alone` lists the modes in which nobody else can hold the lock, in any mode. The analyzer finds them by running the function that takes the lock with numbers. If the lock is an argument, `pgapi` makes a guard of this (see below), and otherwise a sentence.
+- `needs` of a parameter with the grade `proved` follows from "needs" in `locking`: the function asserts the very lock that another call takes for the same argument, as `LockBuffer` does. The other versions ask for it too, as `shown`, where the argument has the same type, so that one source builds for all. A version with more modes can need a stronger one than was proved elsewhere: say that in `reviewed.jsonl`.
 - `ends_nothing` says that nothing the call can reach frees memory, closes something, takes something from an owner or changes which lightweight locks are held. Counts and spinlocks do not show there. `bindgen` does not use it yet.
+- `critical` is about critical sections, where an error is a PANIC. `forbidden` is "always" if an assertion fails at every call there, and "unless allowed" if the assertion asks an object for leave, as an allocation asks its memory context: `asks` names the object, or is empty if C has no name for it, `kind` is its type, and `by` the function that asserts. `used` says that Postgres itself calls the function in one. `turns` is "on" or "off" for what begins or ends one. `allows` is the argument that a function gives leave, and `allowed` what Postgres gives it itself. Only what every call does is said: a function that allocates on some ways alone has no `forbidden`.
 - `reads` and `writes` of a parameter are how many bytes the call touches from the pointer on, beyond what its type says: `bytes`, `only_if` all of a list hold. With `zero`, a string ends it. That is all of it only if `measured` is true. If `measured` is missing, nobody knows. `aorta show` prints them where `measured` is true.
 - Callbacks have lines of their own, by hook, struct member or parameter: whether one is required, what Postgres does without it, whether it may raise an error, and what its arguments are worth. They are inferred only. `reviewed.jsonl` has no form for them, so a mistake there is mended in the analyzer.
-- Every key is explained where it is defined, in `tool/rules/src/contract.blood`.
+- A family of numbers, `{"majors":[17,18],"family":"HashFlags","flags":true,"constants":["HASH_ELEM",..],"used":["hash_create.3",..]}`, has constants that are not interchangeable with other numbers, and in `used` the parameters, counted from 0, and results that take only those though C calls them an integer. `flags` says that they are bits, which can be combined. `named_by` says that the name is an enum's or a type's of C. `tool/families` finds them: a parameter is in one if all that callers pass and all that the function compares it with is of that family. A bare number, arithmetic, or a second family makes it an integer. They are inferred only.
+- Every key is explained where it is defined, in `tool/rules/src/contract.blood`, and `family.blood` for the families.
 
 ## What a rule becomes in Blood
 
@@ -83,11 +87,19 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `kept` in an argument or the result | that one now borrows the argument, so the compiler refuses to end the argument first |
 | `kept` in `session` | `pgapi.Lasting<T>`: it must last as long as the backend, and only `pgsys.Raw` can claim that |
 | `ends` | `move`: the argument is gone after the call |
-| `changes` | `mut` of an `Exclusive<T>`, so earlier results from it can no longer be used |
+| `changes` | `mut` of an `Exclusive<T>`, so earlier results from it can no longer be used. Hooks, callbacks and results give one for a kind that more functions change than find, in which functions find something, and that nobody ends or an extension makes itself. If another argument can come from this one, or this one can be NULL, or for any other kind, it is a view and a sentence |
 | `writes_into` | the same, or `mut` of a `Handle<T>` if nobody has to end the thing, but only for what an extension makes itself. What the server shares, as a relation, nobody has alone, nor what lends parts of itself that stay in use, as the state of an executor. An argument that can be NULL stays an `Option` |
 | `transaction`, `snapshot` | the function needs the service `Transaction`; with `anytime` it needs `Backend` |
 | a lock in `needs` | the argument has to be the guard that locking it gave |
+| `locking`: "holds after", where lock and mode are arguments | a function for each mode, without that argument: `LWLockAcquireShared(mut lock)`. Its result is a guard, `LWLockShared`, which borrows the lock and has to be ended, once. `answer` in the guard is what C returned. If the lock is held only after the answer true, the result is an `Option` |
+| `locking`: "gives back", where the lock is an argument | a function for each mode that takes the guard and not the lock: `LWLockReleaseShared(move held)`. While an error waits it does nothing, since the abort gives the lock back |
+| `alone` | what is behind the lock can be changed through the guard of this mode, and only read through the others: `LWLockOf<T>`, whose data nobody gets at without a guard |
+| a C type that is an enum, or a place in `used` of a family | a type of its own around the same integer, with its constants: `pgapi.MAIN_FORKNUM`. Another number does not compile. `case()` is for a `match`, `number()` gives the integer, and `from_number(n)` an `Option` |
+| the same with `flags` | such a type whose constants are joined with `.or` and asked for with `.has`. `none()` is no flag |
+| a C type `LOCKMODE`, or a place in the family of that name | one of the lock mode types, `AccessShareLock {}`, or an `AnyLock` |
 | `raw` | the function stays in `pgapi`, needs `pgsys.Raw`, and gives bare addresses. Its comment has the reason |
+| `critical`, with `turns` | `pgapi.critical() { => .. }`, in place of the two functions |
+| `critical`, with `forbidden` | a sentence, and `aorta check` refuses such a call in the block |
 | `documents` | sentences in the comment, which also says whether the rule was read or inferred |
 
 **No check at run time comes from a rule.** What no type can say is a sentence.
@@ -113,6 +125,7 @@ Only if the source trees or `tool/analyze` changed. Name all majors at once, sin
 - `--check` holds every claim against every call in core and contrib. **Core is a large body of correct programs, so a claim that core breaks is wrong**, or costs authors a needless test.
 - It exits with 1 if a file could not be read, and names it. The same trees and compiler give the same bytes. Five majors take a few minutes and 3 GB.
 - **If the headers changed**, make the macros first: `blood build macros.main --release -o macros.out`, then `./macros.out` with one tree for each major and `-o ../rules/macros.txt`. `--left` lists macros that extensions use and that have neither a type nor a line in `instead.txt`.
+- **What lists hold** is a file of its own, and takes seconds: [`tool/lists`](../tool/lists/README.md).
 
 ## 2. Pick what to read
 
@@ -299,7 +312,7 @@ A release candidate makes no promise about its binary interface: an extension th
 Between 145 and 432 declarations change with each major, and many more functions change inside.
 
 1. Add the major to `majors()` in `tool/postgres/src/releases.blood`, and to `versions` in `tool/bindgen/tests/aorta.toml` and `runtime/tests/aorta.toml`. Put the first line of the major, its `.0`, into `since.txt`: `tool/linux/since 20.0 >> rules/since.txt`.
-2. Make `macros.txt` and `contracts.jsonl` anew, with the new tree beside all the others (step 1 above).
+2. Make `macros.txt`, `lists.txt` and `contracts.jsonl` anew, with the new tree beside all the others (step 1 above).
 3. **For a function with the same `c_type`**, run `reread` with the new tree. If the code is the same, add the major to the `majors` of the answer, and accept it for that tree. If it changed, read it again as for a new minor. If it now behaves differently, give the new major an answer of its own.
 4. **For a new function, or a changed `c_type`**, there is no answer. Pick those that core's own extensions call (step 2 above), and go through the whole loop with them.
 5. Read what is `open` for the new major only. A sign that only one major shows is often an accident of who calls what there.

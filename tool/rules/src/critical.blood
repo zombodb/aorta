@@ -1,0 +1,36 @@
+/// What the contracts say of critical sections, in which an error of Postgres takes the server down.
+namespace rules
+
+@derive(std.Json, std.Eq)
+pub struct CriticalClaim {
+    /// An assertion fails at every such call: "always", or "unless allowed", if the object that it asks can have leave.
+    @std.Json(omit_empty: true) pub forbidden: str = ""
+    /// The objects that need that leave, one of them or all, as far as they have a name in C: `CurrentMemoryContext`.
+    @std.Json(omit_empty: true) pub asks: Vec<str> = []
+    /// The type of these objects.
+    @std.Json(omit_empty: true) pub kind: str = ""
+    /// The function with the assertion.
+    @std.Json(omit_empty: true) pub by: str = ""
+    /// "on" if the server is in one more critical section after the call, "off" if in one less.
+    @std.Json(omit_empty: true) pub turns: str = ""
+    /// The argument whose object this function gives leave, or takes it from.
+    @std.Json(omit_empty: true) pub allows: str = ""
+    /// The variables whose objects Postgres gives leave itself, at the function that gives it.
+    @std.Json(omit_empty: true) pub allowed: Vec<str> = []
+    /// True if Postgres itself calls the function in a critical section.
+    @std.Json(omit_empty: true) pub used: Option<bool> = .None
+}
+
+/// What a caller has to know. Empty if there is nothing to say.
+pub fn CriticalClaim.sentence(c: CriticalClaim, function: str) -> str {
+    if c.forbidden == "" { return "" }
+    let who = if c.by == "" || c.by == function { "an assertion" } else { "an assertion of ${c.by}" }
+    if c.forbidden == "always" { return "Not in a critical section: $who forbids it there." }
+    let whom = if c.asks.is_empty() { "the ${if c.kind == "" { "object" } else { c.kind.strip_suffix("Data") ?? c.kind }} that it uses has" } else { "${std.text.join(c.asks, " and ")} ${if c.asks.len() == 1 { "has" } else { "have" }}" }
+    "Not in a critical section, unless $whom leave there: $who asks for it."
+}
+/// The sentence about critical sections, if there is one.
+pub fn Claim.about_critical(c: Claim) -> Option<str> {
+    let said = (c.critical ?? return .None).sentence(c.function)
+    if said == "" { .None } else { .Some(said) }
+}
