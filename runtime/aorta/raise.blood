@@ -89,9 +89,10 @@ priv fn annotate(d: std.ffi.MutPtr<pgsys.ErrorData>, added: str) needs { pgsys.R
 }
 
 /// Raises `d`, as any ereport, which adds CONTEXT, and catches that at once. Frees `d`, and gives what was caught: nobody has
-/// to read it, so this takes no heap.
-priv fn thrown(d: std.ffi.MutPtr<pgsys.ErrorData>) -> u64 needs { std.Unsafe, Core } { let e = Core.throw(d.raw())
-    release(d)
+/// to read it, so this takes no heap. Whose memory `d` is has to be asked first: Postgres 19 empties ErrorContext after a message.
+priv fn thrown(d: std.ffi.MutPtr<pgsys.ErrorData>) -> u64 needs { std.Unsafe, Core } { let own = d.read().assoc_context.raw()
+    let e = Core.throw(d.raw())
+    if own != 0 { let _ = Core.context_delete(own) }
     e }
 
 /// The end of every fallible entry point: decides which error C raises.
