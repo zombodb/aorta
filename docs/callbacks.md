@@ -80,12 +80,12 @@ Some functions change what you are given: they grow an array of the planner, or 
 
 ```blood
 /// `root` is `h.root` of a hook, or a parameter of a function in a table.
-fn without_the_first(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } {
+fn without_the_first(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     pgapi.Backend.expand_planner_arrays(mut root, 1, cx)?
     // Found before that call, `rel` could not be used here.
     let rel = pgapi.Backend.find_base_rel(root.it(), 1)?
     defer pgapi.done(move rel)
-    pgapi.Backend.mark_dummy_rel(mut rel)?
+    pgapi.Transaction.mark_dummy_rel(mut rel)?
 }
 ```
 
