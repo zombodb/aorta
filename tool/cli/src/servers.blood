@@ -153,7 +153,7 @@ priv fn status_command(words: Vec<str>, all: bool, w: Where) -> u8 needs { std.s
     0
 }
 
-priv fn connect_command(words: Vec<str>, sql: Vec<str>, psql: Option<str>, w: Where) -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { base.Stop, std.sys.IoError } {
+priv fn connect_command(words: Vec<str>, sql: Vec<str>, psql: Option<str>, w: Where) -> u8 needs { std.sys.Host } fails { base.Stop, std.sys.IoError } {
     let p = base.paths()?
     let a = aim(p, words, w)?
     if a.rest.len() > 1 { fail base.Stop { code: 2, why: "one database at a time: `${a.rest[0]}` or `${a.rest[1]}`?" } }
@@ -161,7 +161,7 @@ priv fn connect_command(words: Vec<str>, sql: Vec<str>, psql: Option<str>, w: Wh
     let i = as_before(p, a.at, installs_for(a.majors)?)?[0].clone()
     let s = postgres.start_devs(p, a.at, [i.clone()], [])?[0].clone()
     if s.fresh { note("pg${i.major}  started on port ${s.dev.record.port}") }
-    open_psql(i, s.dev, if a.rest.is_empty() { a.database ?? s.dev.record.database } else { a.rest[0].clone() }, psql, sql, after_dashes())?
+    open_psql(i, s.dev, if a.rest.is_empty() { a.database ?? s.dev.record.database } else { a.rest[0].clone() }, psql, sql, after_dashes(), "", w.json)?
 }
 /// The program of `--psql`. The parser takes what follows, also a flag that was meant for psql: then psql would open and wait,
 /// which in a script nobody sees.
@@ -171,18 +171,53 @@ priv fn other_psql(psql: Option<str>, command: str) -> Option<str> needs { std.s
     if program.contains("/") && !std.sys.Fs.exists(program)? { fail base.Stop { code: 2, why: "--psql: there is no `$program`" } }
     .Some(program)
 }
-/// psql takes the place of aorta, so the terminal and signals behave as they should.
-priv fn open_psql(i: postgres.Install, d: postgres.Dev, database: str, psql: Option<str>, sql: Vec<str>, more: Vec<str>) -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { base.Stop, std.sys.IoError } {
+/// The exit status of a program that has the terminal.
+priv fn foreground(c: std.sys.Command) -> u8 needs { std.sys.Process } fails { base.Stop, std.sys.IoError } { provide { std.sys.Signals.Live } {
+    // The terminal sends Ctrl-C and Ctrl-\ to both. They are for the program.
+    let watch = std.sys.Signals.open([.Int, .Quit, .Term])?
+    defer watch.close() catch { _ => {} }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: false }) catch { e => fail base.Stop { code: 3, why: "cannot run psql: ${std.text.show(e)}" } }
+    defer child.abort()
+    loop {
+        match child.wait_within(200_000_000)? {
+            .Some(.Code { code }) => return code
+            .Some(.Signal { number }) => return 128 + number
+            .Some(_) => return 1
+            .None => if std.sys.Signals.try_recv(watch)? is .Some(.Term) { std.sys.Process.kill(child.pid().to_u64(), postgres.SIGTERM) catch { _ => {} } }
+        }
+    }
+} }
+/// psql runs in the foreground in place of aorta, and its exit status is that of aorta. Afterwards comes what is known about a crash.
+priv fn open_psql(i: postgres.Install, d: postgres.Dev, database: str, psql: Option<str>, sql: Vec<str>, more: Vec<str>, library: str, json: bool) -> u8 needs { std.sys.Host } fails { base.Stop, std.sys.IoError } {
     let program = psql.clone() ?? "${i.bin}/psql"
     if program.contains("/") && !std.sys.Fs.exists(program)? { program = "psql" }
-    let argv: Vec<str> = ["env"]
+    let argv: Vec<str> = ["/usr/bin/env"]
     for (k, _) in std.sys.Env.vars() { if k.starts_with("PG") && k != "PGPASSFILE" { argv.push("-u"); argv.push(k.clone()) } }
     for x in [program, "-h", d.host(), "-p", "${d.record.port}", "-U", d.record.user.clone(), "-d", database.clone()] { argv.push(x.clone()) }
     for q in sql { argv.push("-c"); argv.push(q.clone()) }
     for x in more { argv.push(x.clone()) }
     // `env` finds the program on PATH and drops the variables that would lead psql elsewhere.
-    std.sys.exec_replace("/usr/bin/env", argv, std.sys.Env.snapshot()) catch { e => fail base.Stop { code: 3, why: "cannot run psql: ${std.text.show(e)}" } }
-    0
+    let c = std.sys.argv_command(argv)
+    let before = (std.sys.Fs.read_text(d.log()) catch { _ => "" }).len()
+    let began = std.sys.Clock.wall()
+    let status = foreground(c)?
+    // 2 is a lost connection. The server logs why a little later.
+    let died: Vec<(u32, str)> = []
+    let tries: u64 = if status == 2 { 50 } else { 1 }
+    for _ in 0..tries {
+        let log = std.sys.Fs.read_text(d.log()) catch { _ => "" }
+        died = postgres.crashes_in(log[std.num.min(before, log.len())..log.len()])
+        if !died.is_empty() || tries == 1 { break }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    if died.is_empty() { return status }
+    let (pid, line) = died[died.len() - 1].clone()
+    // Of two crashes, an earlier report could be of the other one.
+    let known = if died.len() == 1 { library.clone() } else { "" }
+    let stack = postgres.stacks([postgres.Crash { pid, parent: d.pid, since: began, program: "${postgres.image_of(i, "${d.dir}/image").bin}/postgres", data: "${d.dir}/data", library: known, entry: "" }])[0].clone()
+    if json { say("${std.json.encode(CrashEvent { format: FORMAT, event: "crash", major: i.major, pid, stack, log: line })}\n") }
+    else { note("\npg${i.major}  the backend died\n${std.text.join(["  stack   $l\n" for l in stack], "")}  log     $line") }
+    status
 }
 
 @derive(std.Json) priv struct EnvEvent { format: u32, event: str, PGHOST: str, PGPORT: str, PGUSER: str, PGDATABASE: str }
