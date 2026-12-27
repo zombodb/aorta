@@ -270,6 +270,9 @@ test "a variable that starts with a function and is never empty holds what the s
         g.link(Map.new())
         let through = g.functions[g.functions[g.find("calls_given") ?? 0].sites[0].to].clone()
         assert through.sites.any({ x => x.to == INDIRECT }) != known
+        // Then it raises what one of them does, and nothing else.
+        let throws = g.verdicts(Externals.new()).throws[g.find("calls_given") ?? 0]
+        assert (throws == .Indirect) != known
     }
 }
 
