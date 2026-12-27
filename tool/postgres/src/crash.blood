@@ -1,0 +1,142 @@
+/// Where a server process crashed, as far as the system has written that down by itself: macOS in a report, Linux in a core file
+/// or with systemd-coredump. Nothing here makes a system do that.
+namespace postgres
+
+/// `program` crashed in the directory `data`, after `since`. Numbers of processes are used again, so its `parent` tells too.
+/// `library`: the extension's, without the ending. `entry`: a function of it that Postgres had called. Both empty if unknown.
+/// Without a `library` only a report on this very process counts.
+pub struct Crash { pub pid: u32, pub parent: u32, pub since: std.time.Timestamp, pub program: str, pub data: str, pub library: str, pub entry: str }
+
+/// How long all of them together may wait for what the system still writes. macOS needs a second at most, and often writes nothing.
+const WAIT_NS: u64 = 5_000_000_000
+const WAIT_MACOS_NS: u64 = 2_000_000_000
+const SHOWN: u64 = 6
+
+/// For each crash the functions it was in, the last call first, or one line about how to see them.
+pub fn stacks(all: Vec<Crash>) -> Vec<Vec<str>> needs { std.sys.Host } {
+    if all.is_empty() { return [] }
+    if std.os.target() is .MacOs {
+        // HOME can be another one, but macOS writes to that of the user.
+        let user = (base.output_of("id", ["id", "-P"], "") catch { _ => "" }).trim().split(":")
+        let dir = if user.len() > 1 { "${user[user.len() - 2]}/Library/Logs/DiagnosticReports" } else { "" }
+        let until = std.sys.Clock.now() + WAIT_MACOS_NS
+        return [waited(until) { reported(c, dir) } ?? ["unknown: macOS has written no report. After 25 on postgres it writes hardly any for some hours"] for c in all]
+    }
+    let pattern = (std.sys.Fs.read_text("/proc/sys/kernel/core_pattern") catch { _ => "" }).trim().clone()
+    let until = std.sys.Clock.now() + WAIT_NS
+    if pattern.contains("systemd-coredump") { return [waited(until) { told_by_systemd(c) } ?? ["unknown: systemd-coredump has none. Try `coredumpctl info ${c.pid}`, and `ulimit -c unlimited` before the server starts"] for c in all] }
+    let why = if pattern.starts_with("|") && !(std.sys.Fs.exists(APPORT) ?? false) { "this system gives core files to ${pattern[1..pattern.find(" ") ?? pattern.len()]}" }
+        else { "there is no core file. To get one, install gdb and start the server after `ulimit -c unlimited`" }
+    [in_a_core(c, pattern) ?? ["unknown: $why"] for c in all]
+}
+priv fn waited(until: u64, look: () -> Option<Vec<str>>) -> Option<Vec<str>> needs { std.sys.Clock } {
+    loop {
+        let found = look()
+        if found.is_some() || std.sys.Clock.now() >= until { return found }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn changed(path: str) -> i64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.modified.ns } catch { _ => -1 } }
+
+priv fn reported(c: Crash, dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let found: Vec<(i64, Report)> = []
+    for e in std.sys.Fs.list(dir) catch { _ => [] } {
+        if !e.name.starts_with("postgres") || !e.name.ends_with(".ips") { continue }
+        let at = changed("$dir/${e.name}")
+        if at < c.since.ns { continue }
+        if report_in(std.sys.Fs.read_text("$dir/${e.name}") catch { _ => "" }) is .Some(r) { found.push((at, r)) }
+    }
+    found.sort_by_key { f => -f.0 }
+    stack_of(c, [f.1.clone() for f in found])
+}
+priv fn told_by_systemd(c: Crash) -> Option<Vec<str>> needs { std.sys.Process } {
+    let said = base.output_of("coredumpctl", ["coredumpctl", "info", "--no-pager", "--since", "@${c.since.ns / 1_000_000_000}", "${c.pid}"], "") catch {
+        base.Stop { code: 3, .. } => return .Some(["unknown: systemd-coredump has it, but there is no coredumpctl here to ask"])         // in a container
+        _ => return .None
+    }
+    if said.contains("Stack trace of thread") { .Some(shown(symbols_in_trace(said))) } else { .None }
+}
+/// Ubuntu's apport puts core files here, if the limit for them allows any.
+const APPORT: str = "/var/lib/apport/coredump"
+pub fn in_a_core(c: Crash, pattern: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    for dir in [c.data.clone(), if pattern.starts_with("/") { base.above(pattern) } else { APPORT }] { for e in std.sys.Fs.list(dir) catch { _ => [] } {
+        let core = "$dir/${e.name}"
+        if !(e.kind is .File) || !(e.name == "core" || e.name.contains("${c.pid}")) || changed(core) < c.since.ns { continue }
+        let .Some(said) = read_core(c, core) else { return .Some(["unknown: install gdb to see it. The core file is $core"]) }
+        // One that is only called `core` can be of another process. gdb says of which it is.
+        if !said.contains("LWP ") || said.contains("LWP ${c.pid}]") { return .Some(shown(symbols_in_trace(said))) }
+    } }
+    .None
+}
+priv fn read_core(c: Crash, core: str) -> Option<str> needs { std.sys.Process } {
+    // With DEBUGINFOD_URLS gdb would ask the network.
+    let ways: [Vec<str>; 2] = [["env", "-u", "DEBUGINFOD_URLS", "gdb", "-nx", "-batch", "-ex", "bt 100", c.program.clone(), core.clone()], ["lldb", "-x", "-b", "-o", "bt 100", "-c", core.clone(), c.program.clone()]]
+    for argv in ways { return .Some(base.output_of("reading $core", argv, "") catch { _ => continue }) }
+    .None
+}
+
+/// Whether a system writes something down about a process that ends with this signal.
+pub fn dumps(signal: u8) -> bool { signal >= 4 && signal <= 8 || signal == 10 || signal == 11 }
+/// Of a server's log: the processes that a signal ended which also leaves a report or a core file, and the line that says so.
+pub fn crashes_in(log: str) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for l in log.lines() {
+        let at = l.find(") was terminated by signal ") catch { _ => continue }
+        let from = l.find("(PID ") catch { _ => continue }
+        let number = l[at + ") was terminated by signal ".len()..l.len()].clone()
+        if from < at && dumps((std.num.parse_u64(number.split(":")[0]) ?? 0).to_u8()) { out.push(((std.num.parse_u64(l[from + 5..at]) ?? 0).to_u32(), l.clone())) }
+    }
+    out
+}
+
+@derive(std.Json) priv struct ReportFrame { symbol: str = "" }
+@derive(std.Json) priv struct ReportThread { frames: Vec<ReportFrame> }
+@derive(std.Json) priv struct ReportImage { name: str = "" }
+@derive(std.Json) pub struct Report { pid: u32, parentPid: u32, faultingThread: u64, threads: Vec<ReportThread>, usedImages: Vec<ReportImage> }
+/// One of macOS's reports: a line of JSON, then the rest of the file as JSON.
+pub fn report_in(text: str) -> Option<Report> {
+    let at = text.find("\n") catch { _ => return .None }
+    let r = std.json.decode<Report>(text[at + 1..text.len()]) catch { _ => return .None }
+    if r.faultingThread < r.threads.len() { .Some(r) } else { .None }
+}
+/// `all`: the reports that were written or changed since, the last one first. After 25 reports macOS
+/// writes none for a crash like an earlier one. It marks that report, which has the number of the earlier process.
+pub fn stack_of(c: Crash, all: Vec<Report>) -> Option<Vec<str>> {
+    for r in all { if r.pid == c.pid && r.parentPid == c.parent { return .Some(shown(r.symbols())) } }
+    for r in all {
+        if c.library.is_empty() || !(r.usedImages.any { i => i.name.starts_with("${c.library}.") }) || !(c.entry.is_empty() || r.symbols().contains(c.entry)) { continue }
+        let out = shown(r.symbols())
+        out.push("(from the report on PID ${r.pid}, the same crash earlier: macOS wrote no new one)")
+        return .Some(out)
+    }
+    .None
+}
+priv fn Report.symbols(r: Report) -> Vec<str> { [f.symbol.clone() for f in r.threads[r.faultingThread].frames] }
+/// The symbols of extensions in what coredumpctl, gdb or lldb print.
+pub fn symbols_in_trace(text: str) -> Vec<str> { [w.clone() for w in text.replace("`", " ").split_whitespace() if w.starts_with("blood$$") || w.starts_with("aorta_")] }
+/// In a release one function can have taken in all the others. Then the only name left is that of what Postgres called.
+pub fn shown(symbols: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in symbols { if function_of(s) is .Some(f) && out.len() < SHOWN { out.push(f) } }
+    if !out.is_empty() { return out }
+    for s in symbols { if s.starts_with("aorta_") { return ["$s, with all that was compiled into it"] } }
+    ["no function of the extension is on it"]
+}
+/// `blood$geo_geo.area$HASH` is geo.area. None for what an author did not write and does not call by name: C, Blood's own library
+/// and what aorta generates.
+pub fn function_of(symbol: str) -> Option<str> {
+    if !symbol.starts_with("blood$$") { return .None }
+    let label = symbol[6..std.num.max(symbol.rfind("$$") ?? 6, 6)].clone()
+    let name = label.split("$$")[0].clone()         // a closure has the name of the function around it, and $closN
+    if name.is_empty() || name.starts_with("std.") || name.starts_with("glue_") { return .None }
+    // Of a function with several forms Blood adds a hash, and cuts all after 64 bytes.
+    let at = name.rfind("_") ?? 0
+    if label.len() == 64 && at > 0 && (std.bytes.of_str(name[at + 1..name.len()]).all { c => base.digit(c) || (c >= 'a' && c <= 'f') }) { name = name[0..at].clone() }
+    // The package comes first: that of aorta itself, or one whose namespace has its name.
+    let first = name.split(".")[0].clone()
+    let half = first.len() / 2
+    if name.starts_with("pgsys_") { name = name[6..name.len()].clone() }
+    else if first.len() % 2 == 1 && first == "${first[0..half]}_${first[0..half]}" { name = name[half + 1..name.len()].clone() }
+    .Some(name)
+}

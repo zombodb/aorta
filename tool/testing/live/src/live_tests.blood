@@ -32,10 +32,21 @@ test "each way to go wrong is reported for the test that did" {
         assert about(out, "fails_for_want_of_an_error").contains("expected an error (zero), but it passed")
         assert about(out, "fails_with_a_trap").contains("Blood trap: assertion_failed") && about(out, "fails_with_a_trap").contains("source  assert two == 3") && about(out, "fails_with_a_trap").contains("left   2\n  right  3")
         assert about(out, "fails_with_interrupts_held").contains("left behind: interrupts held 1 and 0 times")
-        for name in ["crashes", "crashes_too"] { assert about(out, name).starts_with("CRASHED") && about(out, name).contains("was terminated by signal") }
+        for name in ["crashes", "crashes_too"] { assert about(out, name).starts_with("CRASHED") && about(out, name).contains("was terminated by signal") && about(out, name).contains(if unreported(about(out, name)) { "  stack   " } else { "  stack   broken.$name\n" }) }
+        assert unreported(about(out, "crashes")) || about(out, "crashes").contains("  stack   broken.writes\n  stack   broken.crashes\n")
         assert about(out, "hangs").starts_with("TIMED OUT") && about(out, "hangs").contains("canceled after 1 s")
         assert about(out, "hangs_without_a_check").contains("ignored the cancel")
         assert out.contains("the server did not start with") && out.contains("work_mem=nonsense")
+    }
+}
+/// Whether there is a stack depends on the machine: on Linux on its settings, on macOS on how many reports it has written lately.
+priv fn unreported(out: str) -> bool { std.os.target() is .Linux || out.contains("  stack   unknown: macOS has written no report") }
+test "a crash after aorta run says where it was" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        defer { let _ = command(["stop", "-C", "broken"]) }
+        let (status, out) = command(["run", "-C", "broken", "-c", "select crash()"])
+        assert status == "code(2)" && out.contains("pg18  the backend died\n  stack   ") && out.contains("was terminated by signal")
+        assert unreported(out) || out.contains("  stack   broken.writes\n  stack   broken.crash\n")
     }
 }
 test "tests that pass alone give 0, and what stops at the first failure says so" {

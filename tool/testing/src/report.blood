@@ -20,8 +20,8 @@ pub fn tidy(why: str, package: str) -> str {
     "${first[open + package.len() + 3..first.len() - 1]}: ${first["blood failure: ".len()..end]}${why[first.len()..why.len()]}"
 }
 
-/// `log` holds the server's log lines for a test, by its index.
-pub fn report(h: Heading, pure: Pure, items: Vec<source.Export>, all: Vec<(Ran, Verdict)>, selected: u64, ms: u64, log: Map<u64, Vec<str>>) -> str {
+/// `log` holds the server's log lines for a test, by its index, and `stacks` where it crashed.
+pub fn report(h: Heading, pure: Pure, items: Vec<source.Export>, all: Vec<(Ran, Verdict)>, selected: u64, ms: u64, log: Map<u64, Vec<str>>, stacks: Map<u64, Vec<str>>) -> str {
     let out = "pg${h.major}  ${h.project}  ${if h.release { "release" } else { "dev" }}  seed ${h.seed}\n"
     out.push("  pure     ${pure.passed} passed (${pure.cached} cached)")
     if !pure.failed.is_empty() { out.push(", ${pure.failed.len()} failed") }
@@ -39,6 +39,7 @@ pub fn report(h: Heading, pure: Pure, items: Vec<source.Export>, all: Vec<(Ran, 
         let i = items[r.index]
         out.push("\n$word  pg${h.major}  ${i.full_name()}   ${i.file}:${i.line}\n  ${indented(why)}\n")
         if source_line(why, h.project, h.files) is .Some(l) { out.push("  source  $l\n") }
+        if stacks.lookup(r.index) is .Some(lines) { for l in lines { out.push("  stack   $l\n") } }
         if log.lookup(r.index) is .Some(lines) { for l in lines { out.push("  log     $l\n") } }
         out.push("  rerun   aorta test pg${h.major} ${i.name}${if h.release { " --release" } else { "" }} --seed ${h.seed}\n")
     }

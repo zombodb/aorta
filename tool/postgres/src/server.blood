@@ -1,7 +1,8 @@
 /// A private Postgres server for one run: a new cluster, one Unix socket, stopped and deleted at the end.
 namespace postgres
 
-pub struct Server { pub dir: str, pub socket: str, pub log: str, pub pid: u32 }
+/// `began`: before its first process.
+pub struct Server { pub dir: str, pub socket: str, pub log: str, pub pid: u32, pub program: str, pub began: std.time.Timestamp }
 pub const PORT: u16 = 5432        // only the name of the socket
 
 /// Everything but PG*, which would change what the server and initdb do.
@@ -45,7 +46,8 @@ pub fn start(p: base.Paths, i: Install, image: Image, home: str, sessions: u64, 
     let socket = "/tmp/aorta-${std.sys.Process.pid()}-${i.major}"
     std.sys.Fs.create_dir_mode(socket, 0o700)?
     let log = "$home/server.log"
-    let argv: Vec<str> = ["${image.bin}/postgres", "-D", data.clone(), "-k", socket.clone(), "-p", "$PORT"]
+    let program = "${image.bin}/postgres"
+    let argv: Vec<str> = [program.clone(), "-D", data.clone(), "-k", socket.clone(), "-p", "$PORT"]
     for s in ["listen_addresses=", "fsync=off", "full_page_writes=off", "restart_after_crash=on", "log_line_prefix=%p ", "max_connections=${sessions + 10}"] { argv.push("-c"); argv.push(s.clone()) }
     for s in settings { argv.push("-c"); argv.push(s.clone()) }
     let c = std.sys.argv_command(argv)
@@ -57,9 +59,10 @@ pub fn start(p: base.Paths, i: Install, image: Image, home: str, sessions: u64, 
         env.push("BLOOD_RT_NOCACHE=1")
     }
     c.env = .Some(env)
+    let first = std.sys.Clock.wall()
     // In our process group, so that an interrupt from the terminal stops it too.
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone() }, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: false })?
-    let s = Server { dir: home.clone(), socket, log: log.clone(), pid: child.pid() }
+    let s = Server { dir: home.clone(), socket, log: log.clone(), pid: child.pid(), program, began: first }
     let with = if settings.is_empty() { "" } else { " with ${std.text.join(settings, ", ")}" }
     // Only its parent can tell that it is gone, and how.
     let began = std.sys.Clock.now()
@@ -72,7 +75,11 @@ pub fn start(p: base.Paths, i: Install, image: Image, home: str, sessions: u64, 
     if ended is .Some(e) {
         child.abort()
         std.sys.Fs.remove_tree(s.socket) catch { _ => {} }
-        let what = if e is .Signal { number } { "the server crashed at start$with: ${signal(number)}${crash_report(s)}" } else { "the server did not start$with" }
+        let own = std.sys.Process.pid()
+        // Most likely the last library that it loads itself: the project's comes after those of its settings.
+        let loaded = ""
+        for x in settings { if x.starts_with("shared_preload_libraries=") { loaded = x[(x.rfind(",") ?? x.find("=") ?? 0) + 1..x.len()].trim().clone() } }
+        let what = if e is .Signal { number } { "the server crashed at start$with: ${signal(number)}${if dumps(number) { std.text.join(["\n  stack   $l" for l in stacks([s.crash(s.pid, own, loaded, "")])[0]], "") } else { "" }}" } else { "the server did not start$with" }
         let said = std.sys.Fs.read_text(log) catch { _ => "" }
         fail base.Stop { code: 1, why: "$what${if said.trim().is_empty() { "" } else { "\n${last_lines(said, 5)}\nlog: $log" }}" }
     }
@@ -85,13 +92,8 @@ pub fn start(p: base.Paths, i: Install, image: Image, home: str, sessions: u64, 
 }
 /// The names of those that a mistake in C or in raw Blood ends with.
 priv fn signal(n: u8) -> str { match n { 11 => "segmentation fault", 10 | 7 => "bus error", 6 => "abort, as after a failed Assert", 4 | 5 => "illegal instruction", 9 => "killed, perhaps because memory ran out", _ => "signal $n" } }
-/// Where this machine describes the crash. macOS writes its report some seconds later, and nobody should wait for that.
-priv fn crash_report(s: Server) -> str needs { std.sys.Host } {
-    if (std.sys.Fs.read_text("/proc/sys/kernel/core_pattern") catch { _ => "" }).contains("systemd-coredump") { return "\n  backtrace: coredumpctl info ${s.pid}" }
-    if std.sys.Fs.exists("/Library/Logs/DiagnosticReports") catch { _ => false } { return "\n  In a few seconds macOS has a report with the backtrace: ~/Library/Logs/DiagnosticReports/postgres-*.ips" }
-    for e in std.sys.Fs.list("${s.dir}/data") catch { _ => [] } { if e.name.starts_with("core") { return "\n  core: ${s.dir}/data/${e.name}" } }
-    ""
-}
+/// One of its processes, or itself, that crashed.
+pub fn Server.crash(s: Server, pid: u32, parent: u32, library: str, entry: str) -> Crash { Crash { pid, parent, since: s.began, program: s.program.clone(), data: "${s.dir}/data", library: library.clone(), entry: entry.clone() } }
 
 /// `pkg/pg` opens TCP only, but takes a descriptor that is already connected.
 pub fn Server.dial(s: Server) -> pg.Conn needs { std.sys.Host } fails { pg.Error } {
@@ -134,7 +136,7 @@ priv fn end_left_over(data: str) needs { std.sys.Host } fails { std.sys.IoError 
     if !std.sys.Fs.exists("$data/postmaster.pid")? { return }
     let lines = (std.sys.Fs.read_text("$data/postmaster.pid") catch { _ => return }).split("\n")
     if lines.len() < 5 { return }
-    let old = Server { dir: base.above(data), socket: lines[4].clone(), log: "", pid: (std.num.parse_u64(lines[0]) ?? 0).to_u32() }
+    let old = Server { dir: base.above(data), socket: lines[4].clone(), log: "", pid: pid_in(lines[0]), program: "", began: std.time.Timestamp { ns: 0 } }
     if old.pid == 0 || !old.socket.starts_with("/tmp/aorta-") { return }
     let answers = try { let c = old.dial()?; c.close(); true } catch { _ => false }
     if answers { old.stop() }
