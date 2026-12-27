@@ -197,8 +197,8 @@ fn first(root: view pgapi.PlannerInfo) -> u32 needs { pgapi.Backend, pgapi.Field
     defer pgapi.done(move rel)
     rel.it().get().relid
 }
-fn emptied(mut rel: pgapi.Exclusive<pgapi.RelOptInfo>) needs { pgapi.Backend } fails { aorta.Error } { pgapi.Backend.mark_dummy_rel(mut rel)? }
-pub fn fresh(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before, cx: pgapi.MemoryContext) -> pgapi.Chained needs { pgapi.Chain, pgapi.Backend, pgapi.Fields } fails { aorta.Error } {
+fn emptied(mut rel: pgapi.Exclusive<pgapi.RelOptInfo>) needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.mark_dummy_rel(mut rel)? }
+pub fn fresh(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before, cx: pgapi.MemoryContext) -> pgapi.Chained needs { pgapi.Chain, pgapi.Transaction, pgapi.Backend, pgapi.Fields } fails { aorta.Error } {
     let n = first(h.root.it())?
     pgapi.Backend.expand_planner_arrays(mut h.root, 1, cx)?
     if h.root.it().get().simple_rel_array_size.to_u32() > n {
@@ -212,12 +212,12 @@ pub fn fresh(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before, cx: pgapi
     done
 }
 /// One that may be missing.
-pub layer FreshOrNone: pgapi.create_upper_paths_hook needs { pgapi.Chain, pgapi.Backend } {
+pub layer FreshOrNone: pgapi.create_upper_paths_hook needs { pgapi.Chain, pgapi.Transaction } {
     fn call(mut h: pgapi.create_upper_paths, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         let done = h.prev(move before)?
         if pgapi.present(mut h.input_rel) is .Some(rel) {
             defer pgapi.done(move rel)
-            pgapi.Backend.mark_dummy_rel(mut rel)?
+            pgapi.Transaction.mark_dummy_rel(mut rel)?
         }
         done
     }

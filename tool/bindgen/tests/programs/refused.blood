@@ -465,19 +465,19 @@ pub fn section_by_hand() needs { pgapi.Backend } { pgapi.Backend.START_CRIT_SECT
 // a WAL record left without its end in a critical section: linear_not_consumed
 pub fn record_left_in_a_section() needs { pgapi.Backend } fails { aorta.Error } { pgapi.critical() { => let record = pgapi.Backend.XLogBeginInsert()? }? }
 // what a planner gave, after a call that changes it: live_view
-pub fn stale_parameter(mut h: pgapi.set_rel_pathlist, cx: pgapi.MemoryContext) needs { pgapi.Backend } fails { aorta.Error } {
+pub fn stale_parameter(mut h: pgapi.set_rel_pathlist, cx: pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let rel = pgapi.Backend.find_base_rel(h.root.it(), 1)?
     defer pgapi.done(move rel)
     pgapi.Backend.expand_planner_arrays(mut h.root, 1, cx)?
-    pgapi.Backend.mark_dummy_rel(mut rel)?
+    pgapi.Transaction.mark_dummy_rel(mut rel)?
 }
 // what a planner gave, after the previous hook had it: live_view
-pub layer StaleAfterPrev: pgapi.set_rel_pathlist_hook needs { pgapi.Chain, pgapi.Backend } {
+pub layer StaleAfterPrev: pgapi.set_rel_pathlist_hook needs { pgapi.Transaction, pgapi.Chain, pgapi.Backend } {
     fn call(mut h: pgapi.set_rel_pathlist, move before: pgapi.Before) -> pgapi.Chained fails { aorta.Error } {
         let rel = pgapi.Backend.find_base_rel(h.root.it(), 1)?
         defer pgapi.done(move rel)
         let done = h.prev(move before)?
-        pgapi.Backend.mark_dummy_rel(mut rel)?
+        pgapi.Transaction.mark_dummy_rel(mut rel)?
         done
     }
 }
@@ -496,10 +496,10 @@ pub fn two_handles(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, cx: pgapi.Memor
     pgapi.Backend.expand_planner_arrays(mut other, 1, cx)?
 }
 // the same in a function of a table: live_view
-pub layer StaleInATable: pgapi.FdwRoutine_GetForeignUpperPaths_calls needs { pgapi.Backend, pgapi.Fields } {
+pub layer StaleInATable: pgapi.FdwRoutine_GetForeignUpperPaths_calls needs { pgapi.Transaction, pgapi.Fields } {
     fn GetForeignUpperPaths(mut root: pgapi.Exclusive<pgapi.PlannerInfo>, stage: pgapi.UpperRelationKind, mut input_rel: pgapi.Exclusive<pgapi.RelOptInfo>, mut output_rel: pgapi.Exclusive<pgapi.RelOptInfo>, extra: Option<view pgapi.Pointer>) fails { aorta.Error } {
         let rel = output_rel.it()
-        pgapi.Backend.mark_dummy_rel(mut output_rel)?
+        pgapi.Transaction.mark_dummy_rel(mut output_rel)?
         if rel.get().relid == 0 { fail aorta.Error.new(1, "no") }
     }
 }

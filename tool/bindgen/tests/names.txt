@@ -620,7 +620,6 @@ ClearTimeZoneAbbrevCache: 18 19
 ClientAuthentication: 15 16 17 18 19
 ClientAuthentication_hook_prev: 15 16 17 18 19
 ClosePipeStream: 15 16 17 18 19
-ClosePostmasterPorts: 15 16 17 18 19
 CloseTransientFile: 15 16 17 18 19
 CollationCreate: 15 16 17 18 19
 CollationGetCollid: 15 16 17 18 19
@@ -2315,7 +2314,6 @@ InitMaterializedSRF: 15 16 17 18 19
 InitNonVacuumableSnapshot: 15 16 17 18 19
 InitPlanCache: 15 16 17 18 19
 InitPostgres: 15 16 17 18 19
-InitPostmasterChild: 15 16 17 18 19
 InitPostmasterChildSlots: 18 19
 InitPredicateLocks: 15 16 17
 InitProcGlobal: 15 16 17 18
@@ -3562,7 +3560,6 @@ RequestNamedLWLockTranche: 15 16 17 18 19
 RequestXLogStreaming: 15 16 17 18 19
 RequestXLogSwitch: 15 16 17 18 19
 RequireTransactionBlock: 15 16 17 18 19
-ReserveExternalFD: 15 16 17 18 19
 ResetAllOptions: 15 16 17 18 19
 ResetAwaitedLock: 18 19
 ResetBackgroundWorkerCrashTimes: 15 16 17 18 19
@@ -9396,13 +9393,9 @@ service LogicalDecodingContext_table: 15 16 17 18 19
 service LogicalDecodingContext_update_progress_calls: 15 16 17 18 19
 service MemoryContextCallback_calls_anytime: 15 16 17 18 19
 service MemoryContextCallback_table: 15 16 17 18 19
-service MemoryContextMethods_alloc_calls: 15 16 17 18 19
+service MemoryContextMethods_alloc_calls: 17 18 19
+service MemoryContextMethods_calls: 15 16 17 18 19
 service MemoryContextMethods_calls_anytime: 15 16 17 18 19
-service MemoryContextMethods_check_calls: 15 16 17 18 19
-service MemoryContextMethods_delete_context_calls: 15 16 17 18 19
-service MemoryContextMethods_is_empty_calls: 15 16 17 18 19
-service MemoryContextMethods_reset_calls: 15 16 17 18 19
-service MemoryContextMethods_stats_calls: 15 16 17 18 19
 service MemoryContextMethods_table: 15 16 17 18 19
 service OAuthValidatorCallbacks_shutdown_cb_calls: 18 19
 service OAuthValidatorCallbacks_startup_cb_calls: 18 19
@@ -9522,9 +9515,6 @@ service TableAmRoutine_scan_bitmap_next_tuple_calls: 15 16 17 18 19
 service TableAmRoutine_scan_getnextslot_tidrange_calls: 15 16 17 18 19
 service TableAmRoutine_scan_set_tidrange_calls: 15 16 17 18 19
 service TableAmRoutine_table: 15 16 17 18 19
-service TableFuncRoutine_SetColumnFilter_calls: 15 16 17 18 19
-service TableFuncRoutine_SetNamespace_calls: 15 16 17 18 19
-service TableFuncRoutine_SetRowFilter_calls: 15 16 17 18 19
 service TableFuncRoutine_calls: 15 16 17 18 19
 service TableFuncRoutine_table: 15 16 17 18 19
 service TsmRoutine_EndSampleScan_calls: 15 16 17 18 19
