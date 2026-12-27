@@ -2,7 +2,7 @@
 
 A framework and toolchain for writing PostgreSQL extensions in the Blood language.
 
-**Status: the tool works, and nothing is released yet.** Safe APIs for queries, settings and memory are there. For background workers, WAL, shared memory and access methods there are the generated bindings, and safe APIs around them come next.
+**Status: experimental. 0.2.0 is the newest release, and later ones will break code again.** Safe APIs for queries, settings and memory are there. For background workers, WAL, shared memory and access methods there are the generated bindings, and safe APIs around them come next.
 
 ## Where things are
 
