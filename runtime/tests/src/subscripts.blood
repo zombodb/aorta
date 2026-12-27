@@ -24,7 +24,7 @@ pub layer SixSubscript: pgapi.SubscriptRoutines_calls needs { pgapi.SubscriptExe
         let (s, p, int4) = (sbsref.raw(), pstate.raw(), pgsys.Oid { v: pgsys.INT4OID.to_u32() })
         if isSlice { fail aorta.Error.new(pgsys.ERRCODE_FEATURE_NOT_SUPPORTED, "a six has no slices") }
         if indirection.raw().read().length != 1 { fail aorta.Error.new(pgsys.ERRCODE_ARRAY_SUBSCRIPT_ERROR, "a six has one subscript") }
-        let i = std.ffi.MutPtr.from_raw<pgsys.A_Indices>(pgsys.list_nth(indirection.raw(), 0)?.raw()).read()
+        let i = std.ffi.MutPtr.from_raw<pgsys.A_Indices>(pgsys.list_nth(indirection.raw(), 0).raw()).read()
         let e = pgsys.transformExpr(p, i.uidx, p.read().p_expr_kind)?
         let e = pgsys.coerce_to_target_type(p, e, pgsys.exprType(e)?, int4, -1, pgsys.COERCION_ASSIGNMENT, pgsys.COERCE_IMPLICIT_CAST, -1)?
         // Null says that there is no cast.

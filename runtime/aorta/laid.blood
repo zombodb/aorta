@@ -242,7 +242,7 @@ priv const FIRST: u64 = 2000
 }
 @cold priv fn fetched_start(d: u64, fixed: u64, sizes: [u64], aligned: bool) -> u64 needs { pgsys.Raw } fails { Error } {
     let size = raw_size(d)?
-    if size <= FIRST || pgsys.toast_get_compression_id(varlena(d))? == pgsys.TOAST_LZ4_COMPRESSION_ID { return pgsys.pg_detoast_datum(varlena(d))?.raw() }
+    if size <= FIRST || pgsys.toast_get_compression_id(varlena(d)) == pgsys.TOAST_LZ4_COMPRESSION_ID { return pgsys.pg_detoast_datum(varlena(d))?.raw() }
     let start = pgsys.pg_detoast_datum_slice(varlena(d), 0, FIRST.to_i32())?.raw()
     let r = laid_in(start, fixed, sizes.len(), aligned)?
     let need = r.at

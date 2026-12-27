@@ -59,15 +59,15 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `strict` | nothing is known, so this is the choice that can only refuse good code |
 
 - `open` lists questions. One about NULL, or about what the result is part of, keeps the function out of `pgapi`. `notes` lists questions that do not; they stand above the function as `OPEN`.
-- `throws` is `no` only if no path that a call can take leads to a jump, an unknown function or a function pointer that can hold one of those. A mere `WARNING` counts as an error. No answer can change it, and none has to.
-- `raises_if` says when it can raise: all conditions of one of its lists hold. If it is missing, no argument shows when.
-- `null_trips_if` of a parameter says when it must not be NULL though `null` is `maybe`: all conditions of one of its lists hold. `bindgen` does not use it yet.
+- `throws` is `no` only if no path that a call can take leads to a jump, an unknown function or a function pointer that can hold one of those. A mere `WARNING` counts as an error. No answer can change it, and none has to. A function for which it is `no` in every major has no guard in `pgsys`, so a call costs what it costs in C, and has no `?`. One major that can raise keeps the guard in all of them, because one source has to compile everywhere.
+- `raises_if` says when it can raise: all conditions of one of its lists hold. If it is missing, no argument shows when. `aorta show` prints short ones.
+- `null_trips_if` of a parameter says when it must not be NULL though `null` is `maybe`: all conditions of one of its lists hold. `pgapi` prints it as "This must hold".
 - `since` and `until` name the minor that added or dropped what the caller links to.
 - **A line with nothing open is still not the whole contract.** What few callers show is missed, and nothing says so.
 - `asserts` is what must be true at the call so that no assertion of Postgres fails, there or below: `that`, `only_if` all of a list hold, and `by`, the function that asserts it. It follows from the code of that major. `asserts_open` says that there can be more, which nobody could follow. `pgapi` prints what the arguments decide, as "This must hold"; nothing checks it. With `index`, an index leaves its array otherwise, in every build.
-- `locking` is what a call does to the server's lightweight locks that C has a name for: `lock`, `does` ("takes", "gives back" or "holds after"), `mode`, `only_if` and `by`, the function that names it. With "takes" the caller must not hold it already, and with "gives back" it must. `answer` says after which answer it is held: "0" is also false and NULL. `maybe` and `locking_open` are what nobody could follow to the end. Nothing checks it.
+- `locking` is what a call does to the server's lightweight locks that C has a name for: `lock`, `does` ("takes", "gives back" or "holds after"), `mode`, `only_if` and `by`, the function that names it. With "takes" the caller must not hold it already, and with "gives back" it must. `answer` says after which answer it is held: "0" is also false and NULL. `maybe` and `locking_open` are what nobody could follow to the end. `pgapi` prints it as sentences. Nothing checks it.
 - `ends_nothing` says that nothing the call can reach frees memory, closes something, takes something from an owner or changes which lightweight locks are held. Counts and spinlocks do not show there. `bindgen` does not use it yet.
-- `reads` and `writes` of a parameter are how many bytes the call touches from the pointer on, beyond what its type says: `bytes`, `only_if` all of a list hold. With `zero`, a string ends it. That is all of it only if `measured` is true. If `measured` is missing, nobody knows. `bindgen` does not use them yet.
+- `reads` and `writes` of a parameter are how many bytes the call touches from the pointer on, beyond what its type says: `bytes`, `only_if` all of a list hold. With `zero`, a string ends it. That is all of it only if `measured` is true. If `measured` is missing, nobody knows. `aorta show` prints them where `measured` is true.
 - Callbacks have lines of their own, by hook, struct member or parameter: whether one is required, what Postgres does without it, whether it may raise an error, and what its arguments are worth. They are inferred only. `reviewed.jsonl` has no form for them, so a mistake there is mended in the analyzer.
 - Every key is explained where it is defined, in `tool/rules/src/contract.blood`.
 
@@ -78,11 +78,13 @@ The first line of `contracts.jsonl` has the versions that were read and the numb
 | `owned`, with `release` | a linear value. The code compiles only if it is given to one of those functions, once |
 | `allocated` | a view that cannot outlive the memory context, which becomes a parameter |
 | `borrowed`, `same` | a view that cannot outlive the arguments in `from` |
-| `maybe` | `Option`. With `never`, the plain type |
+| `maybe`, proved, shown or read | `Option`. With `never`, the plain type |
+| `maybe` as `strict`, and no answer | nobody can say whether C takes NULL there. The function needs `pgsys.Raw`, and all else that is known of it still holds |
 | `kept` in an argument or the result | that one now borrows the argument, so the compiler refuses to end the argument first |
 | `kept` in `session` | `pgapi.Lasting<T>`: it must last as long as the backend, and only `pgsys.Raw` can claim that |
 | `ends` | `move`: the argument is gone after the call |
 | `changes` | `mut` of an `Exclusive<T>`, so earlier results from it can no longer be used |
+| `writes_into` | the same, or `mut` of a `Handle<T>` if nobody has to end the thing, but only for what an extension makes itself. What the server shares, as a relation, nobody has alone, nor what lends parts of itself that stay in use, as the state of an executor. An argument that can be NULL stays an `Option` |
 | `transaction`, `snapshot` | the function needs the service `Transaction`; with `anytime` it needs `Backend` |
 | a lock in `needs` | the argument has to be the guard that locking it gave |
 | `raw` | the function stays in `pgapi`, needs `pgsys.Raw`, and gives bare addresses. Its comment has the reason |

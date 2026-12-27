@@ -47,8 +47,8 @@ pub extern service Handlers {
 @pg.export(name: "expire_main", type: "bgworker_main_type")
 pub fn work(arg: pgsys.Datum) needs { Settings, pgapi.Backend, aorta.Mem, aorta.Log, pgsys.Raw, Handlers } fails { aorta.Error } {
     let reload = std.ffi.CFn.from_raw(Handlers.reload().raw())
-    @pg.only(max: 17) let _ = pgsys.pqsignal(1, reload)?
-    @pg.only(min: 18) pgsys.pqsignal_be(1, reload)?
+    @pg.only(max: 17) let _ = pgsys.pqsignal(1, reload)
+    @pg.only(min: 18) pgsys.pqsignal_be(1, reload)
     pgapi.Backend.BackgroundWorkerUnblockSignals()
     pgsys.BackgroundWorkerInitializeConnection(aorta.c_string(Settings.database())?, std.ffi.MutPtr.null(), 0)?
     loop {
@@ -68,7 +68,7 @@ pub fn work(arg: pgsys.Datum) needs { Settings, pgapi.Backend, aorta.Mem, aorta.
         let latch = pgsys.Globals.MyLatch().read()
         let woken = pgsys.WaitLatch(latch, pgsys.WL_LATCH_SET | pgsys.WL_TIMEOUT | pgsys.WL_POSTMASTER_DEATH, aorta.millis(Settings.every())?.to_i64(), pgsys.PG_WAIT_EXTENSION)?
         if woken & pgsys.WL_POSTMASTER_DEATH != 0 { return }
-        pgsys.ResetLatch(latch)?
+        pgsys.ResetLatch(latch)
         pgsys.CHECK_FOR_INTERRUPTS()?
         // The settings were changed, most likely.
         if woken & pgsys.WL_LATCH_SET != 0 { pgapi.Backend.ProcessConfigFile(pgsys.PGC_SIGHUP)? }
@@ -118,7 +118,7 @@ fn rules() -> Vec<Rule> needs { aorta.Spi, aorta.Mem, pgsys.Raw } fails { aorta.
 fn delete(r: Rule) -> u64 needs { pgapi.Backend, aorta.Spi, aorta.Mem, pgsys.Raw } fails { aorta.Error } {
     let here = aorta.here()
     let (user, context) = (here.cx().place(pgsys.Oid { v: 0 })?, here.cx().place(0i32)?)
-    pgsys.GetUserIdAndSecContext(user, context)?
+    pgsys.GetUserIdAndSecContext(user, context)
     pgapi.Backend.SetUserIdAndSecContext(r.owner, context.read() | pgsys.SECURITY_RESTRICTED_OPERATION)
     let deleted = here.cx().run(r.delete, ())?
     // After an error, the end of the transaction does this.

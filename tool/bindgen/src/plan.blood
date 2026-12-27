@@ -84,6 +84,8 @@ struct Shape {
     pub filled: bool = false
     /// Some call changes what an earlier result points at, so whoever owns one has the only handle for such calls.
     pub changing: bool = false
+    /// Some call writes into it, and some result lives in it.
+    pub written: bool = false, pub lends: bool = false
 }
 
 struct Guard { constant: str, suffix: str }
@@ -101,6 +103,12 @@ fn Shape.other_end(s: Shape, function: str) -> Option<str> {
     let usual = [e.clone() for e in s.enders if s.groups[g].contains(e)]
     if usual.len() == 1 && !s.moded.contains(usual[0]) { .Some(usual[0].clone()) } else { .None }
 }
+
+/// Whether who writes into one needs it for itself. An author has one alone only if functions make new ones. Others are shared, as a
+/// relation is, and who has one may not keep the rest of the server from it. What lends its parts cannot be asked for alone either, as
+/// long as a write does not hurt them: the state of an executor makes a second slot while the first is in use. And where C takes NULL,
+/// such as for no strategy at all, that matters more.
+fn Shape.alone(s: Shape) -> bool { s.new && s.written && !s.lends }
 
 fn Shape.single(s: Shape) -> bool { s.groups.len() == 1 && !s.plain && !s.new }
 
@@ -142,6 +150,8 @@ fn plan(names: Names, all: Vec<rules.Contracts>, own: Vec<rules.Claim>) -> Plan 
             if p.ends != "" && p.ends != "owner" && p.ends != "system" && p.ends != "alone" && c.raw == "" && c.result == "void" && types.len() == 1 && c.open.is_empty() { s.freeing.push((c.function.clone(), c.header.clone(), p.ends.clone())) }
             if p.filled == "object" { s.filled = true; s.changing = true }
             if p.changes is .Some(true) { s.changing = true }
+            if p.writes_into is .Some(true) && p.null != "maybe" { s.written = true }
+            if c.from.contains(p.name) && c.result != "same" { s.lends = true }
             let words = p.needs.split_whitespace()
             if words.len() == 3 && words[0] == "LOCKMODE" { s.demanded.insert(std.num.parse_u64(words[1]) ?? 0, words[2].clone()) }
             out.shapes.insert(base, move s)
@@ -186,6 +196,9 @@ fn plan(names: Names, all: Vec<rules.Contracts>, own: Vec<rules.Claim>) -> Plan 
         }
         out.shapes.insert(name.clone(), move s)
     }
+    // Only now is known whether anybody makes one, and whether it lends.
+    let alone = [k.clone() for k in out.shapes.keys_view() if out.shapes.get_view(k) is .Some(s) && s.alone()]
+    for k in alone { let s = out.shapes.remove(k) ?? Shape {}; s.changing = true; out.shapes.insert(k.clone(), move s) }
     for x in begin_takes.items_view() { if out.end_takes.contains(x) { let words = x.split_whitespace(); out.about.insert(words[0].clone(), words[1].clone()) } }
     out
 }

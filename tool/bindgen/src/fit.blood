@@ -64,6 +64,9 @@ priv fn shape_in(m: headers.Model, f: headers.Facts, t: headers.CType) -> Vec<st
     out
 }
 
+/// Whether two C function types are one to a caller.
+pub fn same_signature(m: headers.Model, f: headers.Facts, a: str, b: str) -> bool { let (x, y) = (shape_of(m, f, a), shape_of(m, f, b)); !x.is_empty() && x == y && !x.contains("?") }
+
 /// What is wrong with `c` for the function `x`, "" if nothing is.
 pub fn misfit(m: headers.Model, f: headers.Facts, c: rules.Claim, x: headers.Function, below: Below) -> str {
     let (learned, here) = (shape_of(m, f, c.c_type), shape_of(m, f, x.typ))

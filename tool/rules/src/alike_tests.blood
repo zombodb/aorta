@@ -55,6 +55,33 @@ test "a caller is told what its arguments decide, the function's own demands fir
     let (_, c) = agreed(PLAIN, "${PLAIN},\"asserts\":[$all]", "")?
     assert c.demands_of_arguments() == ["This must hold: `ok(s)`.", "This must hold: `s->n < 9`, if `s->a != 0`.", "This must hold: `s->a->c > 0`, if `s->n > 1`.", "This must hold: `s->n > 0`."]
 }
+test "what one major leaves open about NULL or about who keeps a pointer is open in all" {
+    let settled = PLAIN.replace("\"null_grade\":\"proved\"", "\"null_grade\":\"proved\",\"settled\":true")
+    let (a, b) = agreed(settled, settled, "")?
+    assert a.unsettled_null() is .None && b.params[0].settled == .Some(true)
+    let (c, d) = agreed(settled, PLAIN.replace("\"null_grade\":\"proved\"", "\"null_grade\":\"strict\""), "")?
+    assert c.unsettled_null() == .Some("s") && d.unsettled_null() == .Some("s")
+    assert c.params[0].settled is .None && d.params[0].settled is .None
+}
+test "a caller is told when an argument that may be NULL may not" {
+    let trips = PLAIN.replace("\"null_grade\":\"proved\"", "\"null_grade\":\"proved\",\"null_trips_if\":[[\"n > 0\",\"m\"],[]]")
+    let (a, b) = agreed(trips, PLAIN, "")?
+    assert a.demands_of_arguments() == ["This must hold: `s != NULL`, if `n > 0` and `m`.", "This must hold: `s != NULL`."]
+    assert b.demands_of_arguments().is_empty()
+}
+test "locks, errors and sizes are put into words" {
+    let locks = "{\"lock\":\"MapLock\",\"does\":\"takes\",\"mode\":\"LW_SHARED\",\"only_if\":[\"n > 0\"],\"by\":\"make\"},{\"lock\":\"MapLock\",\"does\":\"gives back\",\"by\":\"make\"},{\"lock\":\"MapLock\",\"does\":\"holds after\",\"answer\":\"other\",\"by\":\"make\"}"
+    let (a, b) = agreed("${PLAIN.replace("\"no\"", "\"error\"")},\"raises_if\":[[\"n > 0\",\"m\"],[\"n < 0\"]],\"locking\":[$locks]", PLAIN, "")?
+    assert a.about_locks() == ["It takes MapLock (LW_SHARED), if `n > 0`. Whoever calls it must not have that already.", "It gives back MapLock. Whoever calls it must have that.", "Whoever calls it has MapLock afterwards if the answer is not 0, false or NULL."]
+    assert a.about_errors() == "It can raise an error only if `n > 0` and `m`, or if `n < 0`."
+    assert b.about_locks().is_empty() && b.about_errors() == ""
+    let sized = "\"null\":\"maybe\",\"reads\":[{\"bytes\":\"n * 4\",\"by\":\"make\"}],\"writes\":[{\"zero\":\"from there\",\"by\":\"make\"}]"
+    let (c, _) = agreed(PLAIN.replace("\"null\":\"maybe\"", "$sized,\"measured\":true"), PLAIN, "")?
+    assert c.params[0].about_size() == ["the call reads `n * 4` bytes there", "the call writes a string there"]
+    // If that may not be all, it says nothing.
+    let (d, _) = agreed(PLAIN.replace("\"null\":\"maybe\"", sized), PLAIN, "")?
+    assert d.params[0].about_size().is_empty()
+}
 test "each major says how far it goes behind an argument itself" {
     let sized = PLAIN.replace("\"null\":\"maybe\"", "\"null\":\"maybe\",\"reads\":[{\"bytes\":\"n * 4\",\"by\":\"make\"}],\"measured\":true")
     let (a, b) = agreed(sized, PLAIN, "")?

@@ -332,8 +332,9 @@ pub fn Operation.body(o: Operation, kinds: Map<str, Held>, b: Below, mut direct:
         // Whoever found that it raises nothing was wrong. The error waits, and is raised when Blood returns.
         let failed = if o.service == 2 { "e => aorta.pass_on(move e)" } else { "_ => {}" }
         call = if result { "try { $call } catch { _ => wrong<${b.result}>() }" } else { "try { $call } catch { $failed }" }
-        if o.ends && !o.runs && !result && answer == "" { call = "if aorta.waiting().is_null() { $call }" }
     }
+    // The abort ends it, whether this can raise something or not.
+    if !o.throws && o.ends && !o.runs && !result && answer == "" { call = "if aorta.waiting().is_null() { $call }" }
     "$before$within        ${if answer == "" { if result && o.core == "" { "let _ = $call" } else { call } } else if result { "let r_ = $call\n        $answer" } else { "$call\n        $answer" }}\n"
 }
 priv fn lender_type(arguments: Vec<Argument>, name: str) -> str { for a in arguments { if a.name == name { return a.typ.clone() } }; "" }

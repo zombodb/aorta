@@ -12,16 +12,16 @@ pub fn begin_series<T: std.Storable>(f: u64, kind: u64, dropper: u64, move x: T)
     pgsys.FuncCallContext.user_fctx(c).write(std.ffi.MutPtr.from_raw(p))
     p
 }
-pub fn series_at(f: u64) -> u64 needs { pgsys.Raw } fails { Error } { pgsys.per_MultiFuncCall(call_at(f))?.read().user_fctx.raw() }
+pub fn series_at(f: u64) -> u64 needs { pgsys.Raw } fails { Error } { pgsys.per_MultiFuncCall(call_at(f)).read().user_fctx.raw() }
 priv fn say(f: u64, done: u32) needs { std.Unsafe } { pgsys.ReturnSetInfo.isDone(std.ffi.MutPtr.from_raw(call_at(f).read().resultinfo.raw())).write(done) }
 pub fn more_rows(f: u64) needs { std.Unsafe } { say(f, pgsys.ExprMultipleResult) }
 pub fn end_series(f: u64) needs { pgsys.Raw } fails { Error } {
-    pgsys.end_MultiFuncCall(call_at(f), pgsys.per_MultiFuncCall(call_at(f))?)?
+    pgsys.end_MultiFuncCall(call_at(f), pgsys.per_MultiFuncCall(call_at(f)))?
     say(f, pgsys.ExprEndResult)
 }
 /// A row of several columns. Their types are looked up once, and kept with the state.
 pub fn series_row(f: u64) -> Record needs { pgsys.Raw } fails { Error } {
-    let c = pgsys.per_MultiFuncCall(call_at(f))?
+    let c = pgsys.per_MultiFuncCall(call_at(f))
     let at = pgsys.FuncCallContext.tuple_desc(c)
     if at.read().raw() == 0 {
         let was = pgsys.Globals.CurrentMemoryContext().read().raw()

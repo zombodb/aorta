@@ -82,7 +82,7 @@ All that `aorta` itself offers. A `?` behind a signature says that the call can 
 - `Error.new(state: i32, message: view str) -> Error`: An error with an SQLSTATE and a message. `pgsys` has the states: `pgsys.ERRCODE_CHECK_VIOLATION`.
 - `Error.sqlstate(e: Error) -> str`: The SQLSTATE as users see it: "22012".
 - `Error.during(move e: Error, line: view str) -> Error`: Adds a line that says what was going on: `catch { e => fail e.during("while reading row $n") }`. Users see it as CONTEXT.
-- `Error.located(move e: Error, p: std.ffi.MutPtr<pgsys.ParseState>, location: i32) -> Error` ?: Says where in the statement the mistake is, so that psql points at it. `location` is that of a node, such as `pgsys.exprLocation(e)?`; one that is not known is -1, and then nothing is said.
+- `Error.located(move e: Error, p: std.ffi.MutPtr<pgsys.ParseState>, location: i32) -> Error` ?: Says where in the statement the mistake is, so that psql points at it. `location` is that of a node, such as `pgsys.exprLocation(e)`; one that is not known is -1, and then nothing is said.
 - `sqlstate(code: str) -> i32`: The number for an SQLSTATE of your own, such as "MY001".
 - `bad_input(name: view str, text: view str) -> Error`: For a literal that `parse` cannot read, with the words of Postgres: `fail aorta.bad_input("version", text)`.
 - `recover(move e: Error)` ?: Says that the caller has dealt with `e`, so nothing is raised when Blood returns. A cancel stays, and comes back as the failure, so that `?` ends a loop that recovers from bad rows.

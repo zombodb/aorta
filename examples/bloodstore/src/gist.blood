@@ -10,12 +10,12 @@ fn bits(cx: aorta.Context, e: std.ffi.MutPtr<pgsys.GISTENTRY>) -> [u8] from { cx
 /// Makes `siglen` known: Postgres stores it after the four bytes of a length.
 @pg.fn(immutable, parallel_safe)
 pub fn bloodstore_gist_options(options: std.ffi.MutPtr<pgsys.local_relopts>) needs { pgsys.Raw } fails { aorta.Error } {
-    pgsys.init_local_reloptions(options, 8)?
+    pgsys.init_local_reloptions(options, 8)
     pgsys.add_local_int_reloption(options, std.ffi.MutPtr.from_raw(aorta.cstring_out("siglen")?), std.ffi.MutPtr.from_raw(aorta.cstring_out("signature length in bytes")?), SIGLEN, 1, pgsys.GISTMaxIndexTupleSize.to_i32() - 32, 4)?
 }
 fn siglen(call: std.ffi.MutPtr<pgsys.FunctionCallInfoBaseData>) -> u64 needs { pgsys.Raw } fails { aorta.Error } {
     let f = call.read().flinfo
-    if !pgsys.has_fn_opclass_options(f)? { return SIGLEN.to_u64() }
+    if !pgsys.has_fn_opclass_options(f) { return SIGLEN.to_u64() }
     std.ffi.MutPtr.from_raw<i32>(pgsys.get_fn_opclass_options(f)?.raw() + 4).read().to_u64()
 }
 

@@ -212,10 +212,11 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
                 else { m.leave(c.function, "it ends $name, $NO_GIVER"); return }
             } else {
                 let words = a.needs.split_whitespace()
+                let changes = a.changes is .Some(true) || a.writes_into is .Some(true) && a.null != "maybe" && k.alone()
                 if words.len() == 3 && words[0] == "LOCKMODE" { t = "$kind${rules.type_name(mode_words(words[2]))}" }
                 else if words.len() == 3 && k.guards.find_index({ g => g.constant == words[1] }) is .Some(g) { t = "$kind${k.guards[g].suffix}" }
-                else if (a.filled == "object" || a.changes is .Some(true)) && s.plan.changing(kind) { how = "mut "; t = if s.plan.is_plain(kind) { "Handle<$kind>" } else { "Exclusive<$kind>" } }
-                else if a.filled == "object" || a.changes is .Some(true) && k.single() { how = "mut " }
+                else if (a.filled == "object" || changes) && s.plan.changing(kind) { how = "mut "; t = if s.plan.is_plain(kind) { "Handle<$kind>" } else { "Exclusive<$kind>" } }
+                else if a.filled == "object" || changes && k.single() { how = "mut " }
                 else if a.changes is .Some(true) { c_changes = name.clone() }
                 else if a.filled == "filled" { t = "${kind}Filled" }
             }
@@ -326,8 +327,11 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
             else { o.about.push("    /// OPEN: $a keeps a pointer to $what for as long as $a lasts, and no type here says so. Nobody has read it.\n") }
         }
     }
-    if !o.loans.is_empty() && c.read != .Some(true) { o.about.push("    /// OPEN: what its arguments keep after the call was inferred, and nobody has read it.\n") }
+    // Proved: nothing else holds what `kept` does not have.
+    let shown = [rules.argument_name(p.name) for p in c.params if p.settled is .None]
+    if o.loans.any({ x => shown.contains(x.1) }) && c.read != .Some(true) { o.about.push("    /// OPEN: what its arguments keep after the call was inferred, and nobody has read it.\n") }
     if is_raw { o.is_bare = true; if c.bare == "" { o.about.push("    /// Whoever calls it answers for this: ${known.raw}\n") } }
+    else if known.unsettled_null() is .Some(name) { o.is_bare = true; o.about.push("    /// Whoever calls it answers for this: neither the C code nor its callers show whether ${rules.argument_name(name)} can be NULL.\n") }
     for n in c.notes { o.about.push("    /// OPEN: $n.\n") }
     for q in c.open { if q.starts_with(rules.DOUBT) { o.about.push("    /// OPEN: $q.\n") } }
     for u in unchecked { o.about.push("    /// Not checked: $u.\n") }
@@ -340,6 +344,7 @@ priv fn Module.function(mut m: Module, s: Install, known: rules.Claim) {
     let demands = c.demands_of_arguments()
     for d in demands[0..std.num.min(demands.len(), rules.MOST_DEMANDS)] { o.about.push("    /// $d\n") }
     if demands.len() > rules.MOST_DEMANDS { o.about.push("    /// Postgres asserts ${demands.len() - rules.MOST_DEMANDS} more things about its arguments. `aorta show` has them all.\n") }
+    for l in c.about_locks() { o.about.push("    /// $l\n") }
     if c.after_error != "" { o.about.push(if c.after_error == "runs" { "    /// It runs while an error waits.\n" } else { "    /// While an error waits it does nothing: the abort does it.\n" }) }
     if c.if_it_fails == "back" {
         let again = o.clone()

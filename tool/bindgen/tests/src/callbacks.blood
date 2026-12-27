@@ -77,7 +77,7 @@ fn open(r: std.ffi.MutPtr<pgsys.RelationData>, page: u32, write: bool) -> i32 ne
 }
 fn fresh(r: std.ffi.MutPtr<pgsys.RelationData>) -> i32 needs { pgsys.Raw } fails { aorta.Error } {
     let b = open(r, pgsys.InvalidBlockNumber, true)?
-    pgsys.PageInit(std.ffi.MutPtr.from_raw(head(b)?.raw()), 8192, 0)?
+    pgsys.PageInit(std.ffi.MutPtr.from_raw(head(b)?.raw()), 8192, 0)
     b
 }
 /// Appends to the last page, or to a new one.
@@ -246,7 +246,7 @@ pub fn a_callback_that_may_not_raise_does_not() needs { pgapi.MemoryContextCallb
     let its = pgsys.AllocSetContextCreateInternal(here, aorta.c_string("emptied")?, 0, 1024, 8192)?
     let cb = std.ffi.MutPtr.from_raw<pgsys.MemoryContextCallback>(pgsys.MemoryContextAllocZero(its, std.mem.size_of<pgsys.MemoryContextCallback>())?.raw())
     cb.write(pgapi.MemoryContextCallback_table.fill(pgsys.MemoryContextCallback { arg: std.ffi.MutPtr.from_raw(called.raw()), ..cb.read() }))
-    pgsys.MemoryContextRegisterResetCallback(its, cb)?
+    pgsys.MemoryContextRegisterResetCallback(its, cb)
     pgsys.MemoryContextDelete(its)?
     assert called.read() == 1
 }

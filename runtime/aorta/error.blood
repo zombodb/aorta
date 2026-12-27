@@ -55,7 +55,7 @@ pub fn Error.during(move e: Error, line: view str) -> Error {
     e
 }
 /// Says where in the statement the mistake is, so that psql points at it. `location` is that of a node, such as
-/// `pgsys.exprLocation(e)?`; one that is not known is -1, and then nothing is said.
+/// `pgsys.exprLocation(e)`; one that is not known is -1, and then nothing is said.
 pub fn Error.located(move e: Error, p: std.ffi.MutPtr<pgsys.ParseState>, location: i32) -> Error needs { pgsys.Raw } fails { Error } {
     if location < 0 || p.is_null() || p.read().p_sourcetext.is_null() { return e }
     e.cursor = pgsys.pg_mbstrlen_with_len(p.read().p_sourcetext, location)? + 1

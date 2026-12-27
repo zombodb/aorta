@@ -117,7 +117,7 @@ pub fn wrong_end(r: view pgapi.Relation, oid: pgsys.Oid, cx: view pgapi.MemoryCo
 // a pin never released: linear_not_consumed
 pub fn never_unpinned(r: view pgapi.Relation) -> u32 needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
     let b = pgapi.Transaction.ReadBuffer(r, 0)?
-    pgapi.Backend.BufferGetBlockNumber(b)?
+    pgapi.Backend.BufferGetBlockNumber(b)
 }
 // 9. a row used without asking whether the scan found one: type_mismatch
 pub fn row_untested(s: view pgapi.TableScanDesc, mut slot: pgapi.Exclusive<pgapi.TupleTableSlot>, null: view pgapi.bool_pointer) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
@@ -174,7 +174,7 @@ pub fn lock_unsaid(oid: pgsys.Oid, t: view pgapi.HeapTuple) needs { pgapi.Transa
     pgapi.Transaction.CatalogTupleInsert(r.rel(), t)?
 }
 // 17. the LSN of a page that is only pinned: type_mismatch
-pub fn only_pinned(b: view pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.BufferGetLSNAtomic(b)? }
+pub fn only_pinned(b: view pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } { let _ = pgapi.Backend.BufferGetLSNAtomic(b) }
 // 17. a page changed under a share lock: type_mismatch
 pub fn changed_under_share(mut b: pgapi.Buffer) needs { pgapi.Backend } fails { aorta.Error } {
     let l = pgapi.Backend.LockBufferShare(mut b)?
@@ -225,7 +225,11 @@ pub fn flat_copy(all: view pgapi.List, cx: view pgapi.MemoryContext) -> Option<p
 // an open file that outlives the context it is in: view_escapes
 pub fn file_without_its_context(set: view pgapi.FileSet, name: view pgapi.CString, cx: view pgapi.MemoryContext) -> Option<pgapi.BufFile> from { set } needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.BufFileOpenFileSet(set, name, 0, true, cx)? }
 // a slot that outlives the executor state that will drop it: view_escapes
-pub fn slot_without_its_estate(mut estate: view pgapi.EState, desc: view pgapi.TupleDesc, ops: view pgapi.TupleTableSlotOps, cx: view pgapi.MemoryContext) -> view pgapi.TupleTableSlot from { cx, ops, desc } needs { pgapi.Transaction } fails { aorta.Error } { pgapi.Transaction.ExecInitExtraTupleSlot(mut estate, desc, ops, cx)? }
+pub fn slot_without_its_estate(mut estate: view pgapi.EState, desc: view pgapi.TupleDesc, ops: view pgapi.TupleTableSlotOps, cx: view pgapi.MemoryContext) -> view pgapi.TupleTableSlot from { cx, ops, desc } needs { pgapi.Transaction, pgsys.Raw } fails { aorta.Error } { pgapi.Transaction.ExecInitExtraTupleSlot(mut estate, .Some(desc), ops, cx)? }
+// a bitmap written by one who may only look at it: cannot_mutate_immutable_borrow
+pub fn written_by_a_reader(tbm: view pgapi.TIDBitmap) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } { pgapi.Backend.tbm_add_page(mut tbm, 1)? }
+// NULL where nobody can say whether C takes it, by one who does not answer for it: service_wiring
+pub fn perhaps_null(mut estate: view pgapi.EState, ops: view pgapi.TupleTableSlotOps, cx: view pgapi.MemoryContext) needs { pgapi.Transaction } fails { aorta.Error } { let _ = pgapi.Transaction.ExecInitExtraTupleSlot(mut estate, .None, ops, cx)? }
 // an index scan ended by a function that also closes what this one never opened: type_mismatch
 pub fn ended_by_too_much(index: view pgapi.Relation, cx: view pgapi.MemoryContext) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } { pgapi.Transaction.index_endscan(move pgapi.Backend.RelationGetIndexScan(index, 1, 0, cx)?) }
 // a page that comes back locked, which no type says, so pgapi has no such name: closure
@@ -345,9 +349,9 @@ pub layer RaisesAtAbort: callbacks.RegisterSubXactCallback_callback_abort_sub { 
 pub layer WorksAtAbort: callbacks.RegisterSubXactCallback_callback_abort_sub { fn call(mine: u32, parent: u32, arg: Option<view pgapi.Pointer>) { try { pgapi.Transaction.CommandCounterIncrement()? } catch { _ => {} } } }
 // a parallel context never destroyed, which Postgres warns of at the commit: linear_not_consumed
 pub fn parallel_context_left_behind(library: view pgapi.CString, function: view pgapi.CString) needs { pgapi.Transaction, pgapi.Backend } fails { aorta.Error } {
-    pgapi.Backend.EnterParallelMode()
+    pgapi.Transaction.EnterParallelMode()
     let p = pgapi.Transaction.CreateParallelContext(library, function, 2)?
-    pgapi.Backend.ExitParallelMode()
+    pgapi.Transaction.ExitParallelMode()
 }
 // a temporary file never closed: linear_not_consumed
 pub fn tapes_left_behind(cx: view pgapi.MemoryContext) needs { pgapi.Transaction } fails { aorta.Error } { let t = pgapi.Transaction.LogicalTapeSetCreate(false, .None, -1, cx)? }

@@ -1,0 +1,95 @@
+/// What the analyzer proves about a function decides its form: whether a guard is needed, what may be NULL, and who writes.
+namespace bindgen
+
+priv const PROVED_HEADER: str = """
+#include "postgres.h"
+#define PG_VERSION_NUM 180007
+typedef struct MemoryContextData { int id; } MemoryContextData;
+typedef MemoryContextData *MemoryContext;
+extern MemoryContext CurrentMemoryContext;
+extern void *MemoryContextAlloc(MemoryContext c, unsigned long n);
+typedef struct Counter { int n; } Counter;
+typedef struct Shared { int n; } Shared;
+typedef struct Table { int n; } Table;
+typedef struct Row { int n; } Row;
+extern Counter *counter_make(int n);
+extern void counter_free(Counter *counter);
+extern void counter_add(Counter *counter, int n);
+extern int counter_read(Counter *counter);
+extern int counter_risky(Counter *counter);
+extern int counter_other(Counter *counter, int64 n);
+extern void shared_touch(Shared *shared);
+extern Table *table_make(int n);
+extern void table_free(Table *table);
+extern Row *table_row(Table *table);
+extern Counter *unsure(Table *table);
+extern void counter_maybe(Counter *counter);
+extern int allowed(Counter *counter, int n);
+"""
+priv const PROVED_SERVER: str = """
+#include "access/things.h"
+MemoryContext CurrentMemoryContext;
+void *MemoryContextAlloc(MemoryContext c, unsigned long n) { return 0; }
+Counter *counter_make(int n) { return 0; }
+void counter_free(Counter *counter) { }
+void counter_add(Counter *counter, int n) { counter->n += n; }
+int counter_read(Counter *counter) { return counter->n; }
+int counter_risky(Counter *counter) { return counter->n; }
+int counter_other(Counter *counter, int64 n) { return 0; }
+void shared_touch(Shared *shared) { shared->n++; }
+Table *table_make(int n) { return 0; }
+void table_free(Table *table) { }
+Row *table_row(Table *table) { table->n++; return 0; }
+Counter *unsure(Table *table) { return 0; }
+void counter_maybe(Counter *counter) { if (counter) counter->n++; }
+int allowed(Counter *counter, int n) { return n && counter ? counter->n : 0; }
+"""
+/// One contract. `more` are its fields after the usual ones.
+priv fn proved(name: str, c_type: str, result: str, throws: str, params: str, more: str) -> str {
+    "{\"majors\":[18],\"function\":\"$name\",\"header\":\"access/things.h\",\"c_type\":\"$c_type\",\"result\":\"$result\",\"state\":\"anytime\",\"state_grade\":\"proved\",\"throws\":\"$throws\",\"params\":[$params]$more}"
+}
+priv fn never(name: str, more: str) -> str { "{\"name\":\"$name\",\"null\":\"never\",\"null_grade\":\"proved\"$more}" }
+
+test "what is proved decides the guard, the NULL and who may write" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let writes = ",\"writes_into\":true"
+        let lines: Vec<str> = [
+            "{\"format\":1,\"read\":[\"18.1\"],\"modes\":[]}"
+            proved("counter_make", "Counter *(int)", "allocated", "error", "{\"name\":\"n\"}", ",\"null\":\"never\"")
+            proved("counter_free", "void (Counter *)", "void", "error", never("counter", ",\"ends\":\"memory\""), "")
+            proved("counter_add", "void (Counter *, int)", "void", "no", "${never("counter", writes)},{\"name\":\"n\"}", "")
+            proved("counter_read", "int (Counter *)", "value", "no", never("counter", ""), "")
+            proved("counter_risky", "int (Counter *)", "value", "error", never("counter", ""), "")
+            proved("counter_other", "int (Counter *, int)", "value", "no", "${never("counter", "")},{\"name\":\"n\"}", "")
+            proved("shared_touch", "void (Shared *)", "void", "no", never("shared", writes), "")
+            proved("table_make", "Table *(int)", "allocated", "error", "{\"name\":\"n\"}", ",\"null\":\"never\"")
+            proved("table_free", "void (Table *)", "void", "error", never("table", ",\"ends\":\"memory\""), "")
+            proved("table_row", "Row *(Table *)", "borrowed", "error", never("table", writes), ",\"from\":[\"table\"],\"null\":\"maybe\"")
+            proved("unsure", "Counter *(Table *)", "allocated", "error", "{\"name\":\"table\",\"null\":\"maybe\",\"null_grade\":\"strict\"}", ",\"null\":\"never\"")
+            proved("counter_maybe", "void (Counter *)", "void", "no", "{\"name\":\"counter\",\"null\":\"maybe\",\"null_grade\":\"proved\"$writes}", "")
+            proved("allowed", "int (Counter *, int)", "value", "error", "{\"name\":\"counter\",\"null\":\"maybe\",\"null_grade\":\"proved\",\"null_trips_if\":[[\"n > 0\"]]},{\"name\":\"n\"}", "")
+        ]
+        let _ = bind_small(t.path(), Small { headers: [("access/things.h", PROVED_HEADER)], server: PROVED_SERVER, contracts: std.text.join(lines, "\n") })?
+        let said = blood("check", t.path())?
+        if said != "" { std.sys.Stdio.eprintln(said) }
+        assert said == ""
+        let api = std.sys.Fs.read_text("${t.path()}/out/src/pgapi.blood")?
+        let shims = std.sys.Fs.read_text("${t.path()}/out/shims.c")?
+        // Without a guard it is a plain call. A proof for another signature does not count.
+        assert missing(shims, "void pgsys_counter_add(uint64 a0, int32 a1) { counter_add((Counter *) a0, (int) a1); }\nint32 pgsys_counter_read(uint64 a0) { return counter_read((Counter *) a0); }") == []
+        for name in ["counter_risky", "counter_other", "unsure"] { assert shims.contains("ErrorData *pgsys_$name(") }
+        // Who made a counter has it alone. Others share a thing that nobody makes, and a table lends its rows.
+        assert api.contains("fn counter_add(mut counter: Handle<Counter>, n: i32)")
+        assert api.contains("fn shared_touch(shared: Shared)")
+        assert api.contains("fn table_row(table: Table)")
+        assert api.contains("fn counter_maybe(counter: Option<view Counter>)")
+        // Nobody can say whether NULL is right for one, so it needs `pgsys.Raw`, but still gives what is the caller's. The other says when
+        // it is not right.
+        assert api.contains("neither the C code nor its callers show whether table can be NULL")
+        assert api.contains("pub fn Backend.unsure(table: Option<view Table>, cx: MemoryContext) -> OwnedCounter from { cx } needs { Backend, pgsys.Raw }")
+        assert api.contains("fn allowed(counter: Option<view Counter>, n: i32)")
+        assert api.contains("/// This must hold: `counter != NULL`, if `n > 0`.")
+    }
+}

@@ -178,18 +178,18 @@ priv fn delete_child(move c: Child) needs { pgsys.Raw } { let Child { p, .. } = 
 
 pub layer Mem.Live: Mem needs { pgsys.Raw } {
     fn child(cx: Context) -> Child fails { Error } { new_child(cx)? }
-    // An error in the next three is as rare as one can be. It waits, and is raised when Blood returns.
+    // An error in the next two is as rare as one can be. It waits, and is raised when Blood returns.
     fn reset(mut c: Child) { try { pgsys.MemoryContextReset(pointer(c.p))? } catch { _ => {} } }
     fn delete(move c: Child) { delete_child(move c) }
     fn keep(move c: Child, longer: Context) -> view Context {
         let Child { p, .. } = move c
-        try { pgsys.MemoryContextSetParent(pointer(p), longer.raw())? } catch { _ => {} }
+        pgsys.MemoryContextSetParent(pointer(p), longer.raw())
         lend<Context, Context>(longer, p)
     }
     fn lent(c: Child) -> view Context { lend<Child, Context>(c, c.p) }
     fn make_current(cx: Context) -> u64 { entered(cx) }
     fn put_back(was: u64) { left(was) }
-    fn used(cx: Context) -> u64 { try { pgsys.MemoryContextMemAllocated(cx.raw(), true)? } catch { _ => 0 } }
+    fn used(cx: Context) -> u64 { pgsys.MemoryContextMemAllocated(cx.raw(), true) }
     fn text(cx: Context, s: str) -> Text fails { Error } {
         let was = entered(cx)
         defer left(was)

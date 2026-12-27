@@ -80,7 +80,7 @@ pub layer Table: pgapi.FdwRoutine_calls needs { pgapi.Fields, aorta.Mem, pgsys.R
                 to.tts_isnull.add(i).write(text == 0)
             }
             scan.write(Scan { next: s.next + 1, ..s })
-            let _ = pgsys.ExecStoreVirtualTuple(slot)?
+            let _ = pgsys.ExecStoreVirtualTuple(slot)
         }
         pgapi.TupleTableSlot.lent(cx, slot)
     }

@@ -15,7 +15,7 @@ pub fn context_with(parent: std.ffi.MutPtr<pgsys.MemoryContextData>, f: std.ffi.
     let c = pgsys.AllocSetContextCreateInternal(parent, std.ffi.MutPtr.from_raw(c"callback".as_ptr()), 0, 1024, 8192)?
     let b = std.ffi.MutPtr.from_raw<pgsys.MemoryContextCallback>(pgsys.MemoryContextAlloc(c, std.mem.size_of<pgsys.MemoryContextCallback>())?.raw())
     b.write(pgsys.MemoryContextCallback { func: std.ffi.CFn.from_raw(f.raw()), arg: std.ffi.MutPtr.from_raw(b.raw()), next: std.ffi.MutPtr.null() })
-    pgsys.MemoryContextRegisterResetCallback(c, b)?
+    pgsys.MemoryContextRegisterResetCallback(c, b)
     c
 }
 priv const TRAPS: bool = true

@@ -212,7 +212,10 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
         let demands = k.demands_of_arguments()
         for i in (if typed { std.num.min(rules.MOST_DEMANDS, demands.len()) } else { 0u64 })..demands.len() { out.rules.push(demands[i].clone()) }
     }
-    out.rules.push(if n.sig.contains("fails {") { "It can raise an error." } else { "It raises no error." })
+    let when = match c { .Some(k) => k.about_errors(), .None => "" }
+    out.rules.push(if !n.sig.contains("fails {") { "It raises no error." } else if when == "" { "It can raise an error." } else { when })
+    // In pgapi these are in the comment.
+    if !typed && c is .Some(k) { for l in k.about_locks() { out.rules.push(l.clone()) } }
     // The rest is about what C hands out. In Blood's own library the signature says all.
     if n.full.starts_with("std.") { return }
     let given = result_of(n.sig)
@@ -245,6 +248,8 @@ priv fn Names.rules_of(x: Names, n: Name, c: Option<rules.Claim>, typed: bool, m
             if !typed && a.null == "never" { said.push("must not be NULL") }
             if !typed && a.null == "maybe" { said.push("can be NULL") }
             match a.written { "written" => said.push("is filled in by the call"), "read and written" => said.push("is read and changed by the call"), _ => {} }
+            if a.writes_into is .Some(true) && a.written == "" { said.push("is changed by the call") }
+            for s in a.about_size() { said.push(s.clone()) }
             if !a.needs.is_empty() { let w = a.needs.split(" "); said.push("must be locked with at least ${w[w.len() - 1]}") }
             if a.kept.contains("elsewhere") { said.push("is kept after the call, so it must last") }
         } }

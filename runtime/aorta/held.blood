@@ -42,7 +42,7 @@ pub fn Held.park<T: std.Storable>(cx: std.ffi.MutPtr<pgsys.MemoryContextData>, k
     let b = std.ffi.MutPtr.from_raw<Block>(p)
     b.write(Block { callback, next: 0, kind })
     started<T>([.None], h.bytes())
-    pgsys.MemoryContextRegisterResetCallback(cx, std.ffi.MutPtr.from_raw(p))?       // the first field
+    pgsys.MemoryContextRegisterResetCallback(cx, std.ffi.MutPtr.from_raw(p))       // the first field
     h.put(move x)
     h
 }
