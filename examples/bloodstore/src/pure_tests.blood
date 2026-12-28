@@ -47,7 +47,8 @@ test "binary input that is not a map" {
 fn pairs(mut t: std.Tape) -> Vec<(str, Option<str>)> {
     t.vec(12) { mut t =>
         let key = ["", "a", "b", "é", "aa", "ab", "\"", "null", "a b", "\\=>"][t.pick(10)].clone()
-        (key, if t.pick(4) == 0 { .None } else { .Some(t.utf8(3)) })
+        // Postgres text excludes NUL. The binary input test covers its rejection.
+        (key, if t.pick(4) == 0 { .None } else { .Some(t.utf8(3).replace("\0", "")) })
     }
 }
 /// The same map, as the standard library has it.

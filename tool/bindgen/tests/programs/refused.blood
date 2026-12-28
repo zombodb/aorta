@@ -314,7 +314,8 @@ pub fn page_after_the_record(r: view pgapi.Relation, b: view pgapi.BufferExclusi
 pub fn memory_after_the_reset(mut c: pgapi.OwnedMemoryContext, s: view pgapi.CString) -> u64 needs { pgapi.Backend } fails { aorta.Error } {
     let copy = pgapi.Backend.pstrdup(s, c.context())?
     pgapi.Backend.MemoryContextReset(mut c.context)?
-    pgapi.Backend.appendStringInfoString(mut pgapi.Backend.makeStringInfo(c.context())?.buf, copy)?
+    let dest = pgapi.Backend.makeStringInfo(c.context())?
+    pgapi.Backend.appendStringInfoString(mut dest.buf, copy)?
     0
 }
 // a child context, which the reset of its parent deletes: live_view

@@ -4,4 +4,4 @@ namespace wrong
 @pg.fn pub fn third(n: i32) -> f64 { n / 3.0 }
 
 // check src/wrong.blood:3:37: expected `i32`, found `i64`: convert it with `.to_i32()` [type_mismatch]
-// check src/wrong.blood:4:42: expected `i32`, found `f64`: convert it with `.to_i32()` [type_mismatch]
+// check src/wrong.blood:4:42: expected `i32`, found `f64`: convert the `i32` with `.to_f64()` to keep the fraction, or use `.to_i32()` to truncate [type_mismatch]

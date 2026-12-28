@@ -26,7 +26,7 @@ pub fn glue(items: Vec<source.Export>, all: Vec<source.Item>, testing: bool, mor
     g.blood = "/// Written by aorta. The exports of the library: C calls these.\nnamespace glue\n\n@export(\"aorta_trapped\") pub fn trapped(code: i32, msg: [u8]) { provide { ${g.services} } { aorta.trapped(code, msg) } }\n@export(\"aorta_report\") pub fn report() { provide { ${g.services} } { aorta.report() } }\n"
     g.c = "/* Written by aorta. */\n#include \"aorta.h\"\n#include \"funcapi.h\"\n#include \"utils/array.h\"\n#include \"utils/fmgrprotos.h\"\n#include \"utils/lsyscache.h\"\n\nPG_MODULE_MAGIC;\n\nconst char\taorta_library[] = \"${about.library_file()}\";\n"
     g.tests = "create schema aorta_tests;\n"
-    if items.any({ i => i.expects.isolated }) { g.services.push(", std.sys.Unix.Live, std.sys.Net.Live, aorta.testing.Descriptors"); g.typed.push(", aorta.testing.Sessions.Live") }
+    if items.any({ i => i.expects.isolated }) { g.services.push(", std.os.Libc, aorta.testing.Descriptors"); g.typed.push(", aorta.testing.Sessions.Live") }
     for i in items { if i.role == .Addresses { g.services.push(", ${i.full_name()}") } }
     if parks(items, all) { g.services.push(", Parked"); g.add_dropper() }
     // The typed bindings are there for those who say that they need them.

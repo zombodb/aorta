@@ -76,25 +76,36 @@ priv fn value_at(at: Context, b: [u8], i: u64, n: u64) -> Json from { at, b } ne
 /// How many elements it has.
 pub fn JsonList.len(l: JsonList) -> u64 { count(l.b) }
 /// Element `i`, counted from 0, or `.None` behind the last.
-pub fn JsonList.at(move l: JsonList, i: u64) -> Option<Json> from { l } needs { Mem } fails { Error } { if i < count(l.b) { .Some(value_at(l.at, l.b, i, count(l.b))?) } else { .None } }
+pub fn JsonList.at(move l: JsonList, i: u64) -> Option<Json> from { l } needs { Mem } fails { Error } { list_at(l.at, l.b, i)? }
+priv fn list_at(at: Context, b: [u8], i: u64) -> Option<Json> from { at, b } needs { Mem } fails { Error } {
+    let n = count(b)
+    if i < n { .Some(value_at(at, b, i, n)?) } else { .None }
+}
 /// How many keys it has.
 pub fn JsonObject.len(o: JsonObject) -> u64 { count(o.b) }
 /// Key and value number `i`. Postgres keeps short keys before long ones, and those of one length in the order of their bytes.
 pub fn JsonObject.entry(move o: JsonObject, i: u64) -> Option<(view str, Json)> from { o } needs { Mem } fails { Error } {
     let n = count(o.b)
     if i >= n { return .None }
-    let (from, to) = place(o.b, i)
+    .Some((key_at(o.at, o.b, i, n)?, value_at(o.at, o.b, n + i, 2 * n)?))
+}
+priv fn key_at(at: Context, b: [u8], i: u64, n: u64) -> view str from { at, b } needs { Mem } fails { Error } {
+    let (from, to) = place(b, i)
     let first = 4 + 8 * n
-    .Some((Mem.text_of(o.at, o.b[first + from..first + to])?, value_at(o.at, o.b, n + i, 2 * n)?))
+    Mem.text_of(at, b[first + from..first + to])?
 }
 /// The value of a key, found by halving.
-pub fn JsonObject.get(move o: JsonObject, key: view str) -> Option<Json> from { o } needs { Mem } fails { Error } {
-    let n = count(o.b)
+pub fn JsonObject.get(move o: JsonObject, key: view str) -> Option<Json> from { o } needs { Mem } fails { Error } { object_get(o.at, o.b, key)? }
+priv fn object_get(at: Context, b: [u8], key: view str) -> Option<Json> from { at, b } needs { Mem } fails { Error } {
+    let n = count(b)
     let (lo, hi): (u64, u64) = (0, n)
     while lo < hi {
         let mid = (lo + hi) / 2
-        let (k, v) = match o.entry(mid)? { .Some(e) => e, .None => return .None }
-        match before(k, key) { .Equal => return .Some(v), .Less => { lo = mid + 1 }, .Greater => { hi = mid } }
+        match before(key_at(at, b, mid, n)?, key) {
+            .Equal => return .Some(value_at(at, b, n + mid, 2 * n)?)
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+        }
     }
     .None
 }
@@ -124,9 +135,9 @@ pub fn Json.equals(a: Json, b: Json) -> bool needs { Mem } fails { Error } {
 }
 
 /// The value of `key`, or `.None` if this is no object or has no such key.
-pub fn Json.get(move j: Json, key: view str) -> Option<Json> from { j } needs { Mem } fails { Error } { match j { .Object(o) => o.get(key)?, _ => .None } }
+pub fn Json.get(move j: Json, key: view str) -> Option<Json> from { j } needs { Mem } fails { Error } { match j { .Object(o) => object_get(o.at, o.b, key)?, _ => .None } }
 /// Element `i`, or `.None` if this is no list or a shorter one.
-pub fn Json.at(move j: Json, i: u64) -> Option<Json> from { j } needs { Mem } fails { Error } { match j { .List(l) => l.at(i)?, _ => .None } }
+pub fn Json.at(move j: Json, i: u64) -> Option<Json> from { j } needs { Mem } fails { Error } { match j { .List(l) => list_at(l.at, l.b, i)?, _ => .None } }
 /// The text, or `.None` if it is something else.
 pub fn Json.as_str(move j: Json) -> Option<view str> from { j } { match j { .Text(s) => .Some(s), _ => .None } }
 /// The truth value, or `.None` if it is something else.

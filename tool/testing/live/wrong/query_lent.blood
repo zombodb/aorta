@@ -6,5 +6,5 @@ fn entries() -> Vec<Entry> { [Entry { account: "a", amount: 1 }] }
     for e in entries() { let _ = cx.run("select $1, $2", (e.account, e.amount))? }
 }
 
-// check src/wrong.blood:6:59: the tuple would take `e.account` away from where it is lent from [ownership]
+// check src/wrong.blood:6:59: the tuple would take `e.account` away from where it is lent from [view_escapes]
 // also hint: lend it: `let account: view str = e.account` before the call
