@@ -8,7 +8,7 @@ fn asked_told(code: str, why: str, line: str, mark: str) -> str {
     "${f.line}:${f.col}: ${f.why}; ${std.text.join(f.more, "; ")}"
 }
 test "which value of a query has no type in SQL" {
-    let no = "no impl of the required trait for `u64`"
+    let no = "no impl of `Shaped` for `u64`"
     assert asked_told("trait_impl", no, "cx.value(\"a (,\", (name, name.len()))?", "cx") == "2:25: `u64` cannot be an argument of a query: SQL has no unsigned numbers; hint: pass an `i64`: `name.len().to_i64()`"
     assert asked_told("trait_impl", no, "cx.prepared(\"a\").run((name, many))?", "cx").starts_with("2:29: `u64`")
     // It cannot tell which of them. Then it is the tuple.
@@ -17,6 +17,9 @@ test "which value of a query has no type in SQL" {
     assert asked_told("trait_impl", no, "let n: Option<u64> = cx.value(\"a\", (1i32,))?", "cx").starts_with("2:22: a column cannot be read as `u64`")
     assert asked_told("trait_impl", no, "r.get<u64>(1)?", "r") == "2:1: a column cannot be read as `u64`: SQL has no unsigned numbers; hint: read an `i64`, and make it one with `.to_u64()`"
     assert asked_told("trait_impl", no, "other(many)", "other") == "2:1: $no; "
+    assert asked_told("trait_impl", "no impl of the required trait for `u64`", "r.get<u64>(1)?", "r").starts_with("2:1: a column cannot be read as `u64`")
+    let unknown = "no impl of `Shaped` for this type"
+    assert asked_told("trait_impl", unknown, "r.get(1)?", "r") == "2:1: $unknown; "
 }
 test "what is lent does not go into a tuple" {
     assert asked_told("ownership", "BIR", "cx.run(\"a\", (l.name, l.n))?", "l.name").starts_with("2:14: the tuple would take `l.name` away from where it is lent from; hint: lend it: `let name: view str = l.name` before the call")

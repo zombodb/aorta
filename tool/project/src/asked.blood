@@ -26,7 +26,13 @@ pub fn with_query(f: Fault, text: str, aorta: str) -> Fault {
     let quoted = f.why.split("`")
     let typ = if quoted.len() > 1 { quoted[1].clone() } else { "" }
     match f.code {
-        "trait_impl" => with_type(f, all, text, at, typ),
+        "trait_impl" => {
+            // Blood may name the trait first. Only the type after "for" is the SQL value.
+            let value = if quoted.len() >= 5 && quoted[2] == " for " { quoted[3].clone() }
+                else if quoted.len() >= 3 && quoted[0].ends_with(" for ") { typ.clone() }
+                else { return f.clone() }
+            with_type(f, all, text, at, value)
+        }
         "type_argument" => if f.why.starts_with("a heap owner") { with_type(f, all, text, at, "str") } else { f.clone() },
         "view_escapes" => lent_to_a_tuple(f, all, text, at),
         "ownership" => lent_to_a_tuple(f, all, text, at),
