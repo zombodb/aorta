@@ -4,8 +4,8 @@ Lock {
       name: "pg"
       url: "https://github.com/eeeebbbbrrrr/blood.git"
       version: "0.1.0"
-      commit: "253ea98afe9865c79a106ed6a88edb619614cf32"
-      hash: "blake3:568c969bb056ddaeb9901a0496c9a06cf9650f3bd04904c35b6c67b163cbe776"
+      commit: "6aed1f68b24f307276be033230e98f52ada31712"
+      hash: "blake3:854971afead1fa0956477338535c64bc2bf749237a85a15d47c0b27dc4e1f7af"
       path: "pkg/pg"
       deps: ["tls", "tls.io"]
       caps: [.Clock, .Fs, .Net, .Random]
@@ -14,7 +14,7 @@ Lock {
       name: "tar"
       url: "https://github.com/eeeebbbbrrrr/blood.git"
       version: "0.1.0"
-      commit: "253ea98afe9865c79a106ed6a88edb619614cf32"
+      commit: "6aed1f68b24f307276be033230e98f52ada31712"
       hash: "blake3:0793dff2a856bc2dfbad3e01cb8819d193375964300d2e648b3b76d31800b588"
       path: "pkg/tar"
     }
@@ -22,8 +22,8 @@ Lock {
       name: "tls"
       url: "https://github.com/eeeebbbbrrrr/blood.git"
       version: "0.1.0"
-      commit: "253ea98afe9865c79a106ed6a88edb619614cf32"
-      hash: "blake3:db457f8da8459849adaf68b9cf0b01a1ccba421094795c0dd6b8e22b614e0be9"
+      commit: "6aed1f68b24f307276be033230e98f52ada31712"
+      hash: "blake3:d93e44a6d2fa149207fed7d2b40b3f12e86bec681b75b3934ff607aa8d1a4136"
       path: "pkg/tls"
       caps: [.Fs]
     }
@@ -31,8 +31,8 @@ Lock {
       name: "tls.io"
       url: "https://github.com/eeeebbbbrrrr/blood.git"
       version: "0.1.0"
-      commit: "253ea98afe9865c79a106ed6a88edb619614cf32"
-      hash: "blake3:5b889cde0120ac9d0461bdd60bffd7ac3787cf22d3fb78521d266d775a959403"
+      commit: "6aed1f68b24f307276be033230e98f52ada31712"
+      hash: "blake3:3fcfe5968dffca7ee721e4322cd84e04cbe50f74a805190272bb7936d453d69c"
       path: "pkg/tls/io"
       deps: ["tls"]
       caps: [.Fs, .Net]
@@ -41,7 +41,7 @@ Lock {
       name: "toml"
       url: "https://github.com/eeeebbbbrrrr/blood.git"
       version: "0.1.0"
-      commit: "253ea98afe9865c79a106ed6a88edb619614cf32"
+      commit: "6aed1f68b24f307276be033230e98f52ada31712"
       hash: "blake3:8544f6e7adf1b4ea304352f605ac062907ce7dd3cbe77fc09ad2acaf732c179c"
       path: "pkg/toml"
     }
@@ -49,8 +49,8 @@ Lock {
       name: "verify"
       url: "https://github.com/eeeebbbbrrrr/blood.git"
       version: "0.1.0"
-      commit: "253ea98afe9865c79a106ed6a88edb619614cf32"
-      hash: "blake3:dc40d281d9ab28f910596b38fd177a0c8042bfa2a74fbcf88ef51d1455dc1e67"
+      commit: "6aed1f68b24f307276be033230e98f52ada31712"
+      hash: "blake3:aba798d9b2015ce8b0b00bd7c4b261c4eb4dce4e5ebe5681493b44d6226e4b0a"
       path: "pkg/verify"
     }
   ]

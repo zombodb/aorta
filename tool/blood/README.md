@@ -1,14 +1,15 @@
 # The Blood that Aorta needs
 
-Aorta needs a build of Blood that is not in a release yet. It adds `blood build --host-trap`, which calls C at the moment of a trap. In released 0.0.22 a trap returns to C through a jump buffer, and every call from Postgres pays for that: up to three times what pgrx costs. Without it no extension builds.
+Aorta builds extensions with `blood build --emit staticlib --host-trap`. The [0.0.25 release](https://github.com/anomalyco/blood/releases/tag/v0.0.25) lacks this flag.
 
-[`install.sh`](../../install.sh) does all of this for users. In a checkout, [`build.sh`](build.sh) builds the commit that [`pin`](pin) names. You need `git`, clang and Blood 0.0.22, which compiles the new one:
+**VERIFIED** on Blood 0.0.25 with the fork's changes. A single-threaded Postgres backend can handle a trap in C without setting up a jump buffer on every call. See `compiler/llvm/unit/export.blood` (`export_host_boundary_ir`). The two `--host-trap` tests in `compiler/drive/build/targets_tests.blood` compiled and ran on macOS arm64, including nested calls and calls after a trap.
+
+[`install.sh`](../../install.sh) handles this for users. To build the [pinned commit](pin) in a checkout, use `git`, clang and the official Blood 0.0.25 release.
 
 ```sh
-SEED=/path/to/0.0.22/blood tool/blood/build.sh     # a few minutes; BLOOD_JOBS=4 limits the cores
-export PATH="$PWD/.dev/blood-<commit>:$PATH"          # the line that it prints
+SEED=/path/to/0.0.25/blood tool/blood/build.sh
 ```
 
-Both report version 0.0.22. [`tool/linux/run`](../linux/run) builds the same commit in its container.
+Run the `export PATH` command that the build prints. Both compilers report 0.0.25. The `pin` file beside the built executable records the full fork commit. [`tool/linux/run`](../linux/run) builds that same commit in its container.
 
 To move to another commit, change it in `pin`, with the release that compiles it and its checksums if that changes too, and in every `package.blood` under `tool/` that takes a package from Blood, run `blood pkg lock` in `tool/`, then run all tests.
