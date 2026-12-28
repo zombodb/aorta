@@ -16,19 +16,18 @@ pub service Sessions {
 }
 /// As Blood's own library declares them: another signature for the same symbol is refused.
 pub extern service Descriptors {
-    fn dup(fd: i32) -> i32 fails { std.os.Errno } = "dup";
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
     fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
 }
-pub layer Sessions.Live: Sessions needs { pgsys.Raw, Descriptors, std.sys.Unix, std.sys.Net } {
+pub layer Sessions.Live: Sessions needs { pgsys.Raw, Descriptors, std.os.Libc } {
     fn open() -> i32 fails { aorta.Error } {
         let who = asked("select split_part(current_setting('unix_socket_directories'), ',', 1) || '/.s.PGSQL.' || current_setting('port'), current_user, current_database()", 1)?[0]
         commit()?
-        let opened = std.sys.Unix.connect(who[0]) catch { e => fail lost(std.text.show(e)) }
-        // A copy of the descriptor shares this.
-        std.sys.Net.set_nonblocking(opened, true) catch { e => { std.sys.Net.close_quiet(move opened); fail lost(std.text.show(e)) } }
-        let fd = Descriptors.dup(opened.borrow().raw_fd()) catch { _ => -1 }
-        std.sys.Net.close_quiet(move opened)
+        // Keep the task pool out of the single-threaded Postgres backend. Connect directly,
+        // then wait on the backend's latch for subsequent I/O.
+        let opened = std.os.unix_connect(who[0]) catch { e => fail lost(std.text.show(e)) }
+        std.os.fcntl_nonblocking(opened.borrow().raw_fd(), true) catch { e => { std.os.close_quiet(move opened); fail lost(std.text.show(e)) } }
+        let fd = std.os.into_raw(move opened)
         let hello = "user\0${who[1]}\0database\0${who[2]}\0\0"
         let b = std.bytes.Bytes.new()
         b.push_u32_be((hello.len() + 8).to_u32())
